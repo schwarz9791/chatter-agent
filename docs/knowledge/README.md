@@ -29,10 +29,10 @@
 | 右クリックが取れない・たまにしか効かない / 大きさの権威（`character.scale` と `window.json`）/ 値が保存されない・戻る / モデルの差し替え・ファイル選択 / XR パネルの項目構成・確認ダイアログの代わり | [`mascot-settings.md`](./mascot-settings.md) |
 | モデルが映らない・背中が映る・小さい / 表情が変わらない / まばたき / 視線が合わない / モーションが T ポーズになる・固まる / 髪が流れる | [`mascot-vrm.md`](./mascot-vrm.md) |
 | 音が出ない・途切れる / 口が合わない / オーディオデバイスを掴んだまま / 接続が切れる / ack が届かない / 終了時に取りこぼす / JSON のパースがおかしい | [`mascot-speech.md`](./mascot-speech.md) |
-| Android でビルドが通らない / 白飛びする / LAN で繋がらない / XR で何も映らない・位置がおかしい / 背景が黒い / つまめない / 設定パネル・手のひらメニュー・歯車が出ない / Mac の音が鳴らない | [`mascot-android-xr.md`](./mascot-android-xr.md) |
+| Android でビルドが通らない / 白飛びする / LAN で繋がらない / XR で何も映らない・位置がおかしい / 背景が黒い / つまめない / 設定パネル・手のひらメニュー・歯車が出ない / Mac の音が鳴らない / Mac へ送るマイクの音が小さい | [`mascot-android-xr.md`](./mascot-android-xr.md) |
 | **音声合成エンジンが起動しない・二重に起動する** / **GUI を閉じたらエンジンも落ちた** / **ChatterAgent の設定パネルのテスト要約を押すと発話が止まる** / 感情判定がおかしい / **mDNS の広告が Wi-Fi に出ない** / `core/` の設計が設計書と違う / 対応しないと決めたこと | [`core.md`](./core.md) |
 | hook が発火しない・無音になる / プラグインの変更が反映されない / 要約が遅い・タイムアウトする / `final` が来ない | [`plugin.md`](./plugin.md) |
-| ChatterAgent が Dock に出てしまう / ChatterAgent を終えたのに server が残る / メニューバーのアイコンが出ない / マスコットとの依頼箱 / 共有中の Mac の音が届かない | [`agent.md`](./agent.md) |
+| ChatterAgent が Dock に出てしまう / ChatterAgent を終えたのに server が残る / メニューバーのアイコンが出ない / マスコットとの依頼箱 / 共有中の Mac の音が届かない / 端末のマイクが求められない | [`agent.md`](./agent.md) |
 | 同梱モーションを作り直したい / 手の触れる位置がモデルでずれる・手が体にめり込む / Blender のスクリプトが落ちても気づけない / 歩くと足が滑る | [`mascot-motion-authoring.md`](./mascot-motion-authoring.md) |
 | core を Bun で動かす・compile する / Bun で WebSocket の上限が効かない / Bun で診断メッセージから接続先が消える / `bun --bun run verify:phase-a` が落ちる | [`bun.md`](./bun.md) |
 

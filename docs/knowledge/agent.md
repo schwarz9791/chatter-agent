@@ -430,3 +430,21 @@ ChatterAgent は出力機器を入れず、タップだけで集約デバイス�
 
 - 2026-11-29（同じ Mac と XREAL Aura）: タップだけの集約デバイスで IO を始めても端末で鳴り、「端末だけで鳴らす」で Mac は黙った。
   既定の出力を AgoraALD にしても端末で鳴った
+
+## 入力を使っているプロセスは、Core Audio のプロセスオブジェクトで分かる
+
+端末のマイクを求めるかどうかは、「ChatterAgent 以外のプロセスが BlackHole を入力に使っているか」で決める
+（`kAudioHardwarePropertyProcessObjectList` と、入力スコープの `kAudioProcessPropertyDevices`）。
+
+- ★ **ChatterAgent 自身も入力を動かしているように見える。** タップを読む集約デバイスの IO で
+  `kAudioProcessPropertyIsRunningInput` が 1 になる。集約デバイスは非公開なので、入力の機器の一覧には出ない（空）。
+  自分の pid を数えないこと
+- **自分のプロセスオブジェクトは、最初の Core Audio の呼び出しから引ける。** 何も鳴らしていない新しいプロセスでも、
+  `kAudioHardwarePropertyTranslatePIDToProcessObject` で自分の pid を引けた。タップから自分を除けるのはこのため
+- **ブラウザや Electron のアプリは、補助プロセスがマイクを開く。** `responsibility_get_pid_responsible_for_pid`
+  （非公開。`dlsym` で引く）で、補助プロセスから利用者に見えるアプリの pid へ寄せられる（Slack・Obsidian・Claude の
+  `Helper (Renderer)` で、本体の pid が返った）
+- **BlackHole は入れた後に再起動が要る。** `brew install blackhole-2ch` は最後に `You must reboot` と出す
+- 2026-11-29（macOS 27.2.1、BlackHole 2ch、XREAL Aura）: QuickTime Player の「新規オーディオ収録」でマイクを
+  BlackHole 2ch にすると、QuickTime のプロセスが BlackHole を入力に使っているものとして見え、端末へ `on` が届いた。
+  窓を閉じると `off` になり、端末の録音が止まった

@@ -92,9 +92,9 @@ namespace ChatterMascot.Ui
             $"Mac で画面の共有を許可してください\n確認コード {code}";
         public override string XrScreenCertChanged =>
             "Mac の証明書が変わったため、画面を表示できません\nすべての設定をリセットすると、繋ぎ直せます";
-        public override string XrMicOn => "Mac にマイクの音を送っています";
-        public override string XrMicOff => "マイクの音を送るのをやめました";
+        public override string XrMicOn => "マイクの音声を Mac に転送します";
+        public override string XrMicOff => "マイクの転送を停止しました";
         public override string XrMicPermissionDenied =>
-            "マイクの許可がオフのため、Mac はマイクの音を受け取れません\n端末の設定で許可してください";
+            "マイクの許可がオフのため、Mac に音声を転送できません\n端末の設定で許可してください";
     }
 }

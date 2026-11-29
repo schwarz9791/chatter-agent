@@ -136,6 +136,66 @@ fn screen_peers(app: tauri::AppHandle) -> Result<Vec<ScreenPeer>, String> {
         .screen_peers)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Permissions {
+    screen_capture: bool,
+    accessibility: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum PrivacyPane {
+    ScreenCapture,
+    Accessibility,
+}
+
+#[cfg(target_os = "macos")]
+mod tcc {
+    #[link(name = "ApplicationServices", kind = "framework")]
+    extern "C" {
+        /// `Boolean`（`unsigned char`）で返る。
+        pub fn AXIsProcessTrusted() -> u8;
+    }
+}
+
+/// macOS の許可の現況。確かめるだけで、許可のダイアログは出さない。
+#[tauri::command]
+async fn permissions() -> Result<Permissions, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        #[cfg(target_os = "macos")]
+        {
+            // SAFETY: 引数も副作用も無い問い合わせ。
+            let accessibility = unsafe { tcc::AXIsProcessTrusted() } != 0;
+            Ok(Permissions {
+                screen_capture: objc2_core_graphics::CGPreflightScreenCaptureAccess(),
+                accessibility,
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        Err("unsupported".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// URL は WebView から受け取らず、ここで固定する。
+#[tauri::command]
+async fn open_privacy_pane(app: tauri::AppHandle, pane: PrivacyPane) -> Result<(), String> {
+    let anchor = match pane {
+        PrivacyPane::ScreenCapture => "Privacy_ScreenCapture",
+        PrivacyPane::Accessibility => "Privacy_Accessibility",
+    };
+    let url = format!("x-apple.systempreferences:com.apple.preference.security?{anchor}");
+    tauri::async_runtime::spawn_blocking(move || {
+        app.opener()
+            .open_url(url, None::<&str>)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn screen_revoke(app: tauri::AppHandle, fingerprint: String) -> Result<(), String> {
     update_settings(&settings_file(&app)?, |s| {
@@ -222,6 +282,8 @@ fn main() {
             update::update_set_auto,
             screen_peers,
             screen_revoke,
+            permissions,
+            open_privacy_pane,
             about,
         ])
         .setup(|app| {

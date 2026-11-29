@@ -59,7 +59,17 @@ export type Text = {
   hotKeyNeedsModifier: string;
   hotKeyClashRejected(label: string): string;
 
-  sectionScreen: string;
+  tabGeneral: string;
+  tabScreen: string;
+  sectionPermissions: string;
+  sectionPeers: string;
+  permScreenLabel: string;
+  permAxLabel: string;
+  permAllowed: string;
+  permNotAllowed: string;
+  openSystemSettings: string;
+  permScreenNote: string;
+  permAxNote: string;
   screenPeersEmpty: string;
   screenPeersNote: string;
   screenRevoke: string;
@@ -168,7 +178,19 @@ export const JA: Text = {
   hotKeyNeedsModifier: "修飾キー（⌃ ⌥ ⇧ ⌘）を1つ以上選んでください",
   hotKeyClashRejected: (label) => `「${label}」と同じ組み合わせです`,
 
-  sectionScreen: "画面共有",
+  tabGeneral: "一般",
+  tabScreen: "画面共有",
+  sectionPermissions: "macOS の許可",
+  sectionPeers: "許可した端末",
+  permScreenLabel: "画面収録とシステムオーディオ録音",
+  permAxLabel: "デバイスの制御とデータへのアクセス",
+  permAllowed: "許可済み",
+  permNotAllowed: "未許可",
+  openSystemSettings: "システム設定を開く",
+  permScreenNote:
+    "システム設定の一覧の「+」で ChatterAgent を足してオンにし、ChatterAgent を開き直してください。開き直してもオンに見えるのに未許可のときは、その行を「−」で外してから足し直してください",
+  permAxNote:
+    "システム設定の一覧の「+」で ChatterAgent を足し、オンにしてください。オンに見えるのに未許可のときは、その行を「−」で外してから足し直してください",
   screenPeersEmpty: "許可している端末はありません",
   screenPeersNote: "許可した端末は、画面を共有している間、確認なしで画面を見られます",
   screenRevoke: "解除",
@@ -278,7 +300,19 @@ export const EN: Text = {
   hotKeyNeedsModifier: "Choose at least one modifier (⌃ ⌥ ⇧ ⌘).",
   hotKeyClashRejected: (label) => `Already used by "${label}".`,
 
-  sectionScreen: "Screen sharing",
+  tabGeneral: "General",
+  tabScreen: "Screen Sharing",
+  sectionPermissions: "macOS permissions",
+  sectionPeers: "Allowed devices",
+  permScreenLabel: "Screen & System Audio Recording",
+  permAxLabel: "Device Control and Data Access",
+  permAllowed: "Allowed",
+  permNotAllowed: "Not allowed",
+  openSystemSettings: "Open System Settings",
+  permScreenNote:
+    "In the list in System Settings, add ChatterAgent with “+”, turn it on, and reopen ChatterAgent. If it still looks on but shows as not allowed after reopening, remove the row with “−” and add it again.",
+  permAxNote:
+    "In the list in System Settings, add ChatterAgent with “+” and turn it on. If it looks on but shows as not allowed, remove the row with “−” and add it again.",
   screenPeersEmpty: "No devices are allowed",
   screenPeersNote: "Allowed devices can see the screen without asking while you are sharing it",
   screenRevoke: "Revoke",

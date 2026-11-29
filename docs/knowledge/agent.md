@@ -447,4 +447,5 @@ ChatterAgent は出力機器を入れず、タップだけで集約デバイス�
 - **BlackHole は入れた後に再起動が要る。** `brew install blackhole-2ch` は最後に `You must reboot` と出す
 - 2026-11-29（macOS 27.2.1、BlackHole 2ch、XREAL Aura）: QuickTime Player の「新規オーディオ収録」でマイクを
   BlackHole 2ch にすると、QuickTime のプロセスが BlackHole を入力に使っているものとして見え、端末へ `on` が届いた。
-  窓を閉じると `off` になり、端末の録音が止まった
+  窓を閉じると `off` になり、端末の録音が止まった。録音中に設定を外して AUHAL を止めると、BlackHole の入力は
+  無音（−inf dBFS）になり、直前の音は繰り返されなかった

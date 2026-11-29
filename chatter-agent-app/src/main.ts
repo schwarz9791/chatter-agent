@@ -538,7 +538,7 @@ function build(): void {
 
   // リセット
   s = section(general, () => t.sectionReset);
-  const reset = el("button");
+  const reset = el("button", "danger");
   ui.reset = reset;
   updaters.push(() => (reset.textContent = t.resetAll));
   reset.addEventListener("click", () => void resetAll());

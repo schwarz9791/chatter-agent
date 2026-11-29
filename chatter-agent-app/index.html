@@ -14,6 +14,7 @@
         --line: #e5e5ea;
         --accent: #0a84ff;
         --warn: #d70015;
+        --danger: #d70015;
       }
       @media (prefers-color-scheme: dark) {
         :root {
@@ -82,6 +83,19 @@
       select,
       button {
         font: inherit;
+      }
+      button:not([role="tab"]) {
+        padding: 3px 10px;
+        border: none;
+        border-radius: 6px;
+        background: var(--accent);
+        color: #fff;
+      }
+      button:not([role="tab"]):active {
+        filter: brightness(0.9);
+      }
+      button.danger {
+        background: var(--danger);
       }
       input[type="range"] {
         width: 160px;

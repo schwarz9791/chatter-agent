@@ -396,7 +396,7 @@ function build(): void {
   ui.sizeVal = sizeVal;
   row(s, "size", () => t.characterSize, [size, sizeVal]);
 
-  const resetWin = el("button");
+  const resetWin = el("button", "danger-outline");
   ui.resetWin = resetWin;
   updaters.push(() => (resetWin.textContent = t.resetWindow));
   resetWin.addEventListener("click", () => void resetWindow());
@@ -753,7 +753,7 @@ function renderPeers(): void {
   }
   list.replaceChildren(
     ...peers.map((p) => {
-      const revoke = el("button", "", t.screenRevoke);
+      const revoke = el("button", "danger-outline", t.screenRevoke);
       revoke.addEventListener("click", () => void revokePeer(p.fingerprint));
       const ctl = el("div", "ctl");
       ctl.append(revoke);

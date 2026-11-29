@@ -3,6 +3,8 @@ package tech.sukima.chattermascot;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 import android.media.MediaFormat;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
@@ -306,9 +308,17 @@ public final class ScreenReceiver {
             MediaFormat format = MediaFormat.createVideoFormat("video/avc", w, h);
             format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
             format.setInteger(MediaFormat.KEY_PRIORITY, 0);
+            // Qualcomm のデコーダーは、指定しないと数フレーム溜めてから出す。Mac は並べ替えずに符号化するので、
+            // 復号した順に出させても表示の順は崩れない。知らないデコーダーはこのキーを無視する
+            format.setInteger("vendor.qti-ext-dec-picture-order.enable", 1);
             // 文字の多い画面のキーフレームは大きい。入らないと繋ぎ直しを繰り返す
             format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, w * h);
-            final MediaCodec c = MediaCodec.createDecoderByType("video/avc");
+            // KEY_LOW_LATENCY は low-latency を宣言したデコーダーでしか効かないので、宣言している方を探す
+            MediaFormat query = MediaFormat.createVideoFormat("video/avc", w, h);
+            query.setFeatureEnabled(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency, true);
+            String name = new MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(query);
+            final MediaCodec c = name != null ? MediaCodec.createByCodecName(name) : MediaCodec.createDecoderByType("video/avc");
+            Log.i(TAG, LOG + "decoder " + c.getName());
             codec = c;
             c.configure(format, s, null, 0);
             c.start();

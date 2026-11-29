@@ -61,9 +61,14 @@ export const mascotRequest = (kind: "resetWindow" | "playMotion", id?: string) =
   invoke<void>("mascot_request", { kind, id });
 export const screenPeers = () => invoke<ScreenPeer[]>("screen_peers");
 export const screenRevoke = (fingerprint: string) => invoke<void>("screen_revoke", { fingerprint });
+export type ScreenAudio = "off" | "remote" | "both";
+export const screenAudio = () => invoke<ScreenAudio>("screen_audio");
+export const screenAudioSet = (mode: ScreenAudio) => invoke<void>("screen_audio_set", { mode });
 export interface Permissions {
   screenCapture: boolean;
   accessibility: boolean;
+  /** 判定できないときは null */
+  audioCapture: boolean | null;
 }
 export const permissions = () => invoke<Permissions>("permissions");
 export const openPrivacyPane = (pane: keyof Permissions) => invoke<void>("open_privacy_pane", { pane });

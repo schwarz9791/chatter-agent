@@ -70,6 +70,13 @@ export type Text = {
   openSystemSettings: string;
   permScreenNote: string;
   permAxNote: string;
+  permAudioLabel: string;
+  permAudioNote: string;
+  screenAudioLabel: string;
+  screenAudioOff: string;
+  screenAudioRemote: string;
+  screenAudioBoth: string;
+  screenAudioNote: string;
   screenPeersEmpty: string;
   screenPeersNote: string;
   screenRevoke: string;
@@ -191,6 +198,15 @@ export const JA: Text = {
     "システム設定の一覧の「+」で ChatterAgent を足してオンにし、ChatterAgent を開き直してください。開き直してもオンに見えるのに未許可のときは、その行を「−」で外してから足し直してください",
   permAxNote:
     "システム設定の一覧の「+」で ChatterAgent を足し、オンにしてください。オンに見えるのに未許可のときは、その行を「−」で外してから足し直してください",
+  permAudioLabel: "システムオーディオ録音のみ",
+  permAudioNote:
+    "システム設定の「画面収録とシステムオーディオ録音」にある「システムオーディオ録音のみ」の一覧で、ChatterAgent をオンにしてください",
+  screenAudioLabel: "共有中の音",
+  screenAudioOff: "送らない",
+  screenAudioRemote: "端末だけで鳴らす",
+  screenAudioBoth: "端末とこちらの両方で鳴らす",
+  screenAudioNote:
+    "「端末だけで鳴らす」では、端末が繋がっている間はこちらから音が出ません。切れるとこちらで鳴るので、こちらをミュートしておくと確実です",
   screenPeersEmpty: "許可している端末はありません",
   screenPeersNote: "許可した端末は、画面を共有している間、確認なしで画面を見られます",
   screenRevoke: "解除",
@@ -313,6 +329,15 @@ export const EN: Text = {
     "In the list in System Settings, add ChatterAgent with “+”, turn it on, and reopen ChatterAgent. If it still looks on but shows as not allowed after reopening, remove the row with “−” and add it again.",
   permAxNote:
     "In the list in System Settings, add ChatterAgent with “+” and turn it on. If it looks on but shows as not allowed, remove the row with “−” and add it again.",
+  permAudioLabel: "System Audio Recording Only",
+  permAudioNote:
+    "In System Settings, under “Screen & System Audio Recording”, turn on ChatterAgent in the “System Audio Recording Only” list.",
+  screenAudioLabel: "Sound while sharing",
+  screenAudioOff: "Don't send",
+  screenAudioRemote: "Play on the device only",
+  screenAudioBoth: "Play on the device and here",
+  screenAudioNote:
+    "With “Play on the device only”, this side is silent while the device is connected. If it disconnects, the sound plays here, so mute this side to be sure.",
   screenPeersEmpty: "No devices are allowed",
   screenPeersNote: "Allowed devices can see the screen without asking while you are sharing it",
   screenRevoke: "Revoke",

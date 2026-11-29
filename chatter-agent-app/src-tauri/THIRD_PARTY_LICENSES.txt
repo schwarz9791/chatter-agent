@@ -6,7 +6,7 @@ generated from Cargo.lock by cargo-about; do not edit it by hand.
 To regenerate it, run `npm run licenses` in chatter-agent-app/.
 
 Licenses
-  MIT License: 262 crates
+  MIT License: 265 crates
   Unicode License v3: 19 crates
   ISC License: 18 crates
   Apache License 2.0: 7 crates
@@ -4955,6 +4955,9 @@ Used by:
   - dpi 0.1.2
   - minisign-verify 0.3.0
   - objc2-app-kit 0.3.2
+  - objc2-audio-toolbox 0.3.2
+  - objc2-core-audio-types 0.3.2
+  - objc2-core-audio 0.3.2
   - objc2-core-foundation 0.3.2
   - objc2-core-graphics 0.3.2
   - objc2-core-media 0.3.2

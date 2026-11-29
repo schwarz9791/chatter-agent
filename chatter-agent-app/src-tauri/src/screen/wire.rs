@@ -5,14 +5,17 @@ use std::collections::VecDeque;
 pub const HELLO: u8 = 0;
 pub const VIDEO: u8 = 1;
 pub const KEEPALIVE: u8 = 2;
+pub const AUDIO: u8 = 3;
 
 /// 出力の画素数の上限。これを超える画面は縦横比を保って縮める。
 pub const MAX_PIXELS: u64 = 1920 * 1200;
 pub const FPS: i32 = 30;
-pub const BITRATE: i32 = 12_000_000;
+pub const BITRATE: i32 = 8_000_000;
 pub const KEYFRAME_INTERVAL_SECS: f64 = 10.0;
 /// 詰まったときに古い映像を持ち続けないための上限。
 pub const QUEUE_LIMIT: usize = 6;
+/// 送れずに溜まった音は、遅れて届けるより古い方から捨てる。AAC の 1 フレームは約 21 ミリ秒。
+pub const AUDIO_QUEUE_LIMIT: usize = 10;
 
 /// `u32be 本文の長さ | u8 種別 | 本文`
 pub fn frame(kind: u8, payload: &[u8]) -> Vec<u8> {
@@ -71,9 +74,16 @@ pub struct Frame {
     pub keyframe: bool,
 }
 
+/// 送信待ちから取り出した 1 件。
+pub enum Outgoing {
+    Audio(Vec<u8>),
+    Video(Frame),
+}
+
 /// 視聴者ごとの送信待ち。P フレームだけが欠けた列を渡さないよう、捨てたらキーフレームまで待つ。
 pub struct SendQueue {
     frames: VecDeque<Frame>,
+    audio: VecDeque<Vec<u8>>,
     waiting_keyframe: bool,
     needs_keyframe: bool,
 }
@@ -82,6 +92,7 @@ impl SendQueue {
     pub fn new() -> Self {
         SendQueue {
             frames: VecDeque::new(),
+            audio: VecDeque::new(),
             waiting_keyframe: true,
             needs_keyframe: false,
         }
@@ -104,8 +115,19 @@ impl SendQueue {
         self.frames.push_back(f);
     }
 
-    pub fn pop(&mut self) -> Option<Frame> {
-        self.frames.pop_front()
+    pub fn push_audio(&mut self, frame: Vec<u8>) {
+        if self.audio.len() >= AUDIO_QUEUE_LIMIT {
+            self.audio.pop_front();
+        }
+        self.audio.push_back(frame);
+    }
+
+    /// 音は映像より先に出す。
+    pub fn pop(&mut self) -> Option<Outgoing> {
+        if let Some(a) = self.audio.pop_front() {
+            return Some(Outgoing::Audio(a));
+        }
+        self.frames.pop_front().map(Outgoing::Video)
     }
 
     /// 読んだら下ろす。
@@ -117,6 +139,13 @@ impl SendQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn video(o: Option<Outgoing>) -> Option<Frame> {
+        match o {
+            Some(Outgoing::Video(f)) => Some(f),
+            _ => None,
+        }
+    }
 
     fn f(keyframe: bool) -> Frame {
         Frame {
@@ -176,8 +205,8 @@ mod tests {
         assert!(q.pop().is_none());
         q.push(f(true));
         q.push(f(false));
-        assert!(q.pop().unwrap().keyframe);
-        assert!(!q.pop().unwrap().keyframe);
+        assert!(video(q.pop()).unwrap().keyframe);
+        assert!(!video(q.pop()).unwrap().keyframe);
     }
 
     #[test]
@@ -196,8 +225,8 @@ mod tests {
         assert!(q.pop().is_none());
         q.push(f(true));
         q.push(f(false));
-        assert!(q.pop().unwrap().keyframe);
-        assert!(!q.pop().unwrap().keyframe);
+        assert!(video(q.pop()).unwrap().keyframe);
+        assert!(!video(q.pop()).unwrap().keyframe);
     }
 
     #[test]
@@ -209,7 +238,33 @@ mod tests {
         }
         q.push(f(true));
         assert!(!q.take_needs_keyframe());
-        assert!(q.pop().unwrap().keyframe);
+        assert!(video(q.pop()).unwrap().keyframe);
         assert!(q.pop().is_none());
+    }
+
+    #[test]
+    fn audio_goes_out_before_video() {
+        let mut q = SendQueue::new();
+        q.push(f(true));
+        q.push_audio(vec![1]);
+        q.push_audio(vec![2]);
+        assert!(matches!(q.pop(), Some(Outgoing::Audio(a)) if a == [1]));
+        assert!(matches!(q.pop(), Some(Outgoing::Audio(a)) if a == [2]));
+        assert!(video(q.pop()).unwrap().keyframe);
+        assert!(q.pop().is_none());
+    }
+
+    #[test]
+    fn audio_overflow_drops_the_oldest_and_leaves_video_alone() {
+        let mut q = SendQueue::new();
+        q.push(f(true));
+        for i in 0..AUDIO_QUEUE_LIMIT as u8 + 3 {
+            q.push_audio(vec![i]);
+        }
+        assert!(!q.take_needs_keyframe());
+        for i in 3..AUDIO_QUEUE_LIMIT as u8 + 3 {
+            assert!(matches!(q.pop(), Some(Outgoing::Audio(a)) if a == [i]));
+        }
+        assert!(video(q.pop()).unwrap().keyframe);
     }
 }

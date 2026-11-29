@@ -2,8 +2,13 @@ package tech.sukima.chattermascot;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioTrack;
 import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
+import android.os.Build;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Log;
@@ -33,6 +38,7 @@ import javax.security.auth.x500.X500Principal;
 
 /**
  * Mac の画面（ChatterAgent が配る H.264）を TLS で受け、MediaCodec で Surface へ描く。
+ * 同じ接続で届く Mac の音（AAC）は MediaCodec で復号して AudioTrack で鳴らす。音は遅れを溜めず、追いつけない分は捨てる。
  * 契約は docs/protocol.md「画面の配信」。
  *
  * C# から state() などを引いて使う。start 1 回が接続 1 回で、切れたら IDLE に戻る。
@@ -61,11 +67,18 @@ public final class ScreenReceiver {
     private static final long SURFACE_TIMEOUT_MS = 15000;
     private static final long OUTPUT_POLL_US = 10000;
     private static final int MAX_FRAME = 16 * 1024 * 1024;
+    private static final int AUDIO_SAMPLE_RATE = 48000;
+    private static final int AUDIO_CHANNELS = 2;
+    // AudioTrack に溜めてよい長さ。超えた分は古さより追従を優先して捨てる
+    private static final int AUDIO_MAX_QUEUED_MS = 150;
+    // AAC の 1 フレーム。これだけ溜まれば鳴らし始める
+    private static final int AUDIO_START_FRAMES = 1024;
 
     private static final String[] STATE_NAMES = {"IDLE", "CONNECTING", "WAITING_APPROVAL", "READY", "STREAMING", "CERT_MISMATCH"};
 
     private static volatile Session current;
     private static volatile String confirmCode = "";
+    private static volatile boolean muted;
 
     private ScreenReceiver() {}
 
@@ -93,6 +106,11 @@ public final class ScreenReceiver {
     public static int height() {
         Session s = current;
         return s == null ? 0 : s.height;
+    }
+
+    // ミュート中は復号した音を書かずに捨てる。接続と復号は続けるので、解除すればすぐ鳴る
+    public static void setMuted(boolean value) {
+        muted = value;
     }
 
     public static String confirmCode() {
@@ -153,10 +171,14 @@ public final class ScreenReceiver {
         volatile Socket raw;
         volatile SSLSocket tls;
         volatile MediaCodec codec;
+        volatile MediaCodec audioCodec;
+        volatile boolean audioDisabled;
 
         Surface surface;
         String candidateFingerprint;
         Thread outputThread;
+        Thread audioThread;
+        AudioTrack audioTrack;
 
         Session(Context context, String host, int port, Session previous) {
             this.context = context;
@@ -223,6 +245,7 @@ public final class ScreenReceiver {
             } catch (Exception e) {
                 if (!stopped) Log.w(TAG, LOG + "session ended: " + e);
             } finally {
+                releaseAudio();
                 releaseCodec();
                 closeQuietly(tls);
                 closeQuietly(raw);
@@ -264,7 +287,150 @@ public final class ScreenReceiver {
                 } else if (kind == 1) {
                     if (codec == null) throw new IOException("video before hello");
                     feed(body);
+                } else if (kind == 3) {
+                    onAudio(body);
                 }
+            }
+        }
+
+        // 読み取りスレッドは映像も運ぶので、音のために待たない。入力に空きが無ければそのフレームを捨てる
+        void onAudio(byte[] data) {
+            if (audioDisabled || codec == null) return;
+            try {
+                MediaCodec c = audioCodec;
+                if (c == null) c = createAudioCodec();
+                int idx = c.dequeueInputBuffer(0);
+                if (idx < 0) return;
+                ByteBuffer b = c.getInputBuffer(idx);
+                b.clear();
+                b.put(data);
+                c.queueInputBuffer(idx, 0, data.length, System.nanoTime() / 1000, 0);
+            } catch (Exception e) {
+                disableAudio(e);
+            }
+        }
+
+        MediaCodec createAudioCodec() throws Exception {
+            MediaFormat format = MediaFormat.createAudioFormat("audio/mp4a-latm", AUDIO_SAMPLE_RATE, AUDIO_CHANNELS);
+            format.setByteBuffer("csd-0", ByteBuffer.wrap(new byte[] {0x11, (byte) 0x90}));
+            format.setInteger(MediaFormat.KEY_IS_ADTS, 0);
+            format.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
+            final MediaCodec c = MediaCodec.createDecoderByType("audio/mp4a-latm");
+            audioCodec = c;
+            c.configure(format, null, null, 0);
+            c.start();
+            Thread t = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    playAudio(c);
+                }
+            }, "ScreenReceiverAudio");
+            t.setDaemon(true);
+            audioThread = t;
+            t.start();
+            return c;
+        }
+
+        void playAudio(MediaCodec c) {
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            long written = 0;
+            long maxQueued = 0;
+            byte[] pcm = new byte[0];
+            try {
+                while (audioCodec == c && !audioDisabled) {
+                    int idx = c.dequeueOutputBuffer(info, OUTPUT_POLL_US);
+                    if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        MediaFormat f = c.getOutputFormat();
+                        if (audioTrack != null) audioTrack.release();
+                        written = 0;
+                        audioTrack = createAudioTrack(f.getInteger(MediaFormat.KEY_SAMPLE_RATE), f.getInteger(MediaFormat.KEY_CHANNEL_COUNT));
+                        // 上限が鳴り始める量より小さいと、溜まるのを待ったまま鳴らない
+                        long start = Build.VERSION.SDK_INT >= 31 ? audioTrack.getStartThresholdInFrames() : audioTrack.getBufferSizeInFrames();
+                        maxQueued = Math.max((long) f.getInteger(MediaFormat.KEY_SAMPLE_RATE) * AUDIO_MAX_QUEUED_MS / 1000, start);
+                        Log.i(TAG, LOG + "audio track " + audioTrack.getSampleRate() + " Hz, start at " + start + " frames");
+                        continue;
+                    }
+                    if (idx < 0) continue;
+                    AudioTrack track = audioTrack;
+                    if (track != null && info.size > 0) {
+                        long queued = written - (track.getPlaybackHeadPosition() & 0xFFFFFFFFL);
+                        if (!muted && queued <= maxQueued) {
+                            if (pcm.length < info.size) pcm = new byte[info.size];
+                            ByteBuffer out = c.getOutputBuffer(idx);
+                            out.position(info.offset);
+                            out.get(pcm, 0, info.size);
+                            // 2 byte × チャンネル数で 1 フレーム
+                            int n = track.write(pcm, 0, info.size);
+                            if (n < 0) throw new IllegalStateException("AudioTrack.write " + n);
+                            written += n / (2 * track.getChannelCount());
+                        }
+                    }
+                    c.releaseOutputBuffer(idx, false);
+                }
+            } catch (Exception e) {
+                disableAudio(e);
+            }
+        }
+
+        AudioTrack createAudioTrack(int rate, int channels) {
+            int mask;
+            if (channels == 1) mask = AudioFormat.CHANNEL_OUT_MONO;
+            else if (channels == 2) mask = AudioFormat.CHANNEL_OUT_STEREO;
+            else throw new IllegalStateException("audio channels " + channels);
+            int min = AudioTrack.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT);
+            AudioTrack t = new AudioTrack.Builder()
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                            .build())
+                    .setAudioFormat(new AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(rate)
+                            .setChannelMask(mask)
+                            .build())
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                    .setBufferSizeInBytes(min * 2)
+                    .build();
+            // 既定ではバッファが満ちるまで鳴り始めないので、溜めずに鳴らせるよう閾値を下げる
+            if (Build.VERSION.SDK_INT >= 31) t.setStartThresholdInFrames(Math.min(AUDIO_START_FRAMES, t.getBufferSizeInFrames()));
+            t.play();
+            return t;
+        }
+
+        // 音の失敗で映像を巻き込まない。セッションの残りは音なしで続ける
+        synchronized void disableAudio(Exception e) {
+            if (audioDisabled) return;
+            audioDisabled = true;
+            if (!stopped) Log.w(TAG, LOG + "audio disabled: " + e);
+        }
+
+        void releaseAudio() {
+            MediaCodec c = audioCodec;
+            if (c == null) return;
+            audioCodec = null;
+            Thread t = audioThread;
+            if (t != null) {
+                try {
+                    t.join();
+                } catch (InterruptedException ignored) {
+                }
+            }
+            try {
+                c.stop();
+            } catch (Exception ignored) {
+            }
+            try {
+                c.release();
+            } catch (Exception ignored) {
+            }
+            AudioTrack track = audioTrack;
+            if (track != null) {
+                try {
+                    track.stop();
+                } catch (Exception ignored) {
+                }
+                track.release();
             }
         }
 

@@ -1541,6 +1541,23 @@ Mac のストリームの SPS。ChatterAgent と同じ設定（RealTime、並べ
 ★ `Buffer item consumer returned null buffer` は、板を作った直後（デコーダーを作る前）から、アプリのプロセスが毎秒 30〜40 回出す。
 どの構成でも出て、遅れが縮んでも減らないので、遅れとは関係ない。
 
+### Mac の音を鳴らす（[#270](https://github.com/schwarz9791/chatter-agent/issues/270)）
+
+**Aura の `AudioTrack` は、既定ではバッファが満杯になるまで鳴り始めない。** 遅れの上限をバッファより小さく取ると、
+満杯にならないまま 1 フレームも鳴らない（エラーも出ない）。`setStartThresholdInFrames`（API 31）で閾値を AAC の
+1 フレーム（1024）に下げ、上限が閾値を下回らないようにして直した。
+
+測定条件（2026-11-29）: XREAL Aura（Android 14）。音は Mac から届く AAC-LC（48kHz、ステレオ）。`AudioTrack` は
+`USAGE_MEDIA`、`PERFORMANCE_MODE_LOW_LATENCY`、バッファは `getMinBufferSize` の 2 倍。遅れの上限は 150ms。
+
+- 鳴らなかったときの `dumpsys media.audio_flinger`: `FrmCnt` 10260（約 214ms）、`FrmRdy` 8192、`Server` 0（1 フレームも
+  消費していない）。作ってから約 170ms で `AT::remove`。書いた量が上限（7200 フレーム）を超えたところで、書くのをやめていた
+- そのとき `dumpsys audio` の `AudioPlaybackConfiguration` は `state:started` のまま `deviceId:0`。鳴っている Unity の音は
+  `deviceId:349` だった
+- low-latency を指定しても FAST は付かず（`Flags 0x000`）、`XrSpatialMixer` のトラックに入った（`Low-latency mode: XR_SPATIALIZER_ULL`）
+- AAC のデコーダーは、最初の入力の後に `INFO_OUTPUT_FORMAT_CHANGED` を出す（トラックはそこで作る）
+- 直した後は鳴り、遅れは気にならなかった（耳で）。マスコットのミュートで止まり、解除ですぐ戻った
+
 ### Spatial Containers で既製アプリと並べる（[#243](https://github.com/schwarz9791/chatter-agent/issues/243)）
 
 **並べられない。他のアプリを開くと、システムがマスコットのタスクを最小化する。** managed にしても、他のアプリに対する振る舞いは

@@ -39,6 +39,19 @@ struct Settings {
     /// 画面の表示を許可した端末。
     #[serde(default)]
     screen_peers: Vec<ScreenPeer>,
+    /// 画面を共有している間の、Mac の音の扱い。
+    #[serde(default)]
+    screen_audio: ScreenAudio,
+}
+
+/// 共有中の音。`Remote` は端末だけで鳴らし、`Both` は Mac でも鳴らす。
+#[derive(Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum ScreenAudio {
+    Off,
+    #[default]
+    Remote,
+    Both,
 }
 
 /// 許可した端末。`label` は許可したときの IP。
@@ -62,6 +75,7 @@ impl Default for Settings {
             check_updates: true,
             dev_update_repo: None,
             screen_peers: Vec::new(),
+            screen_audio: ScreenAudio::default(),
         }
     }
 }
@@ -136,11 +150,40 @@ fn screen_peers(app: tauri::AppHandle) -> Result<Vec<ScreenPeer>, String> {
         .screen_peers)
 }
 
+#[tauri::command]
+fn screen_audio(app: tauri::AppHandle) -> Result<ScreenAudio, String> {
+    Ok(Settings::read(&settings_file(&app)?)
+        .map_err(|e| e.to_string())?
+        .screen_audio)
+}
+
+#[tauri::command]
+async fn screen_audio_set(app: tauri::AppHandle, mode: ScreenAudio) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut before = mode;
+        update_settings(&settings_file(&app)?, |s| {
+            before = std::mem::replace(&mut s.screen_audio, mode)
+        })
+        .map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        if let Some(screen) = app.try_state::<screen::Screen>() {
+            screen.audio_changed(before, mode);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = before;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Permissions {
     screen_capture: bool,
     accessibility: bool,
+    /// 判定できないときは `None`。
+    audio_capture: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -148,6 +191,7 @@ struct Permissions {
 enum PrivacyPane {
     ScreenCapture,
     Accessibility,
+    AudioCapture,
 }
 
 #[cfg(target_os = "macos")]
@@ -170,6 +214,7 @@ async fn permissions() -> Result<Permissions, String> {
             Ok(Permissions {
                 screen_capture: objc2_core_graphics::CGPreflightScreenCaptureAccess(),
                 accessibility,
+                audio_capture: screen::audio_permission(),
             })
         }
         #[cfg(not(target_os = "macos"))]
@@ -185,6 +230,7 @@ async fn open_privacy_pane(app: tauri::AppHandle, pane: PrivacyPane) -> Result<(
     let anchor = match pane {
         PrivacyPane::ScreenCapture => "Privacy_ScreenCapture",
         PrivacyPane::Accessibility => "Privacy_Accessibility",
+        PrivacyPane::AudioCapture => "Privacy_AudioCapture",
     };
     let url = format!("x-apple.systempreferences:com.apple.preference.security?{anchor}");
     tauri::async_runtime::spawn_blocking(move || {
@@ -282,6 +328,8 @@ fn main() {
             update::update_set_auto,
             screen_peers,
             screen_revoke,
+            screen_audio,
+            screen_audio_set,
             permissions,
             open_privacy_pane,
             about,

@@ -1,5 +1,6 @@
 //! Mac の画面を XR の板へ送る。server は通らず、共有している間だけ `port + 1` で待ち受ける。
 
+mod audio;
 mod capture;
 mod tls;
 mod wire;
@@ -20,10 +21,10 @@ use tauri_plugin_dialog::{DialogExt as _, MessageDialogKind};
 
 use crate::control::Failure;
 use crate::server::{lock, Manager};
-use crate::{text, update_settings, ScreenPeer, Settings};
+use crate::{text, update_settings, ScreenAudio, ScreenPeer, Settings};
 use capture::Capture;
 use tls::Decision;
-use wire::{Frame, SendQueue};
+use wire::{Frame, Outgoing, SendQueue};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -79,6 +80,9 @@ pub struct Hub {
     has_viewer: AtomicBool,
     asking: AtomicBool,
     encode_failure_logged: AtomicBool,
+    audio_failure_logged: AtomicBool,
+    /// 動いている取得とその時のモード。視聴者が居て共有中のときだけ置く。
+    audio: Mutex<Option<(ScreenAudio, audio::Tap)>>,
     next_id: AtomicU64,
     connections: AtomicUsize,
 }
@@ -105,6 +109,8 @@ impl Screen {
             has_viewer: AtomicBool::new(false),
             asking: AtomicBool::new(false),
             encode_failure_logged: AtomicBool::new(false),
+            audio_failure_logged: AtomicBool::new(false),
+            audio: Mutex::new(None),
             next_id: AtomicU64::new(0),
             connections: AtomicUsize::new(0),
         })))
@@ -137,6 +143,7 @@ impl Screen {
                 return;
             }
             hub.encode_failure_logged.store(false, Ordering::SeqCst);
+            hub.audio_failure_logged.store(false, Ordering::SeqCst);
             *share = Some(Share {
                 id: hub.next_id.fetch_add(1, Ordering::SeqCst) + 1,
                 capture: capture.clone(),
@@ -151,6 +158,19 @@ impl Screen {
         }
         hub.changed();
         capture.present();
+        // ここならユーザーは Mac の前に居る。
+        if Settings::load(&hub.settings_path).screen_audio != ScreenAudio::Off {
+            hub.ask_audio_access();
+        }
+    }
+
+    /// 設定が変わったときに、取得を合わせる。
+    pub fn audio_changed(&self, from: ScreenAudio, to: ScreenAudio) {
+        let hub = &self.0;
+        if from == ScreenAudio::Off && to != ScreenAudio::Off && lock(&hub.share).is_some() {
+            hub.ask_audio_access();
+        }
+        hub.sync_audio();
     }
 
     /// 解除した端末が映っていれば切る。
@@ -200,6 +220,65 @@ impl Hub {
         }
     }
 
+    pub(crate) fn audio_failed(&self, reason: &str) {
+        if !self.audio_failure_logged.swap(true, Ordering::SeqCst) {
+            self.log(&format!("System audio capture failed: {reason}"));
+        }
+    }
+
+    pub(crate) fn push_audio(&self, frame: Vec<u8>) {
+        if let Some(v) = lock(&self.viewer).as_ref() {
+            lock(&v.queue.0).push_audio(frame);
+            v.queue.1.notify_one();
+        }
+    }
+
+    /// 許可が未決のときだけダイアログを出す。答えが出たら取得を張り直す。
+    fn ask_audio_access(self: &Arc<Self>) {
+        if !audio::available() || audio::access() != audio::Access::Undetermined {
+            return;
+        }
+        let hub = self.clone();
+        audio::request(move || {
+            let hub = hub.clone();
+            thread::spawn(move || {
+                // 答えが出る前に張ったタップは、許可の無いまま無音を流し続けうる
+                *lock(&hub.audio) = None;
+                hub.sync_audio();
+            });
+        });
+    }
+
+    /// 取得を「共有中で視聴者が居て、設定が送る」ときだけ動かす。誰も聞いていないのに
+    /// タップを残すと、Mac だけが黙ってしまう。
+    pub(crate) fn sync_audio(self: &Arc<Self>) {
+        let mut current = lock(&self.audio);
+        let want = if lock(&self.share).is_some() && self.has_viewer() {
+            Some(Settings::load(&self.settings_path).screen_audio)
+                .filter(|m| *m != ScreenAudio::Off)
+        } else {
+            None
+        };
+        if current.as_ref().map(|(m, _)| *m) == want {
+            return;
+        }
+        *current = None;
+        let Some(mode) = want else {
+            return;
+        };
+        if !audio::available() {
+            return;
+        }
+        if audio::access() == audio::Access::Denied {
+            self.audio_failed("System Audio Recording is not allowed");
+            return;
+        }
+        match audio::Tap::start(self.clone(), mode) {
+            Ok(tap) => *current = Some((mode, tap)),
+            Err(e) => self.audio_failed(&e),
+        }
+    }
+
     pub(crate) fn push_frame(&self, frame: Frame) {
         if let Some(v) = lock(&self.viewer).as_ref() {
             lock(&v.queue.0).push(frame);
@@ -243,13 +322,14 @@ impl Hub {
         }
     }
 
-    fn stop_sharing(&self) {
+    fn stop_sharing(self: &Arc<Self>) {
         let share = lock(&self.share).take();
         if let Some(share) = share {
             share.stop.store(true, Ordering::SeqCst);
             share.capture.stop();
         }
         self.disconnect_viewer();
+        self.sync_audio();
         self.changed();
     }
 
@@ -314,7 +394,7 @@ impl Hub {
         }
     }
 
-    fn serve_inner(&self, id: u64, tcp: TcpStream, ip: IpAddr) -> Result<(), String> {
+    fn serve_inner(self: &Arc<Self>, id: u64, tcp: TcpStream, ip: IpAddr) -> Result<(), String> {
         let e = |e: std::io::Error| e.to_string();
         tcp.set_nonblocking(false).map_err(e)?;
         tcp.set_nodelay(true).map_err(e)?;
@@ -401,7 +481,7 @@ impl Hub {
     }
 
     fn attach(
-        &self,
+        self: &Arc<Self>,
         id: u64,
         out: &mut impl Write,
         socket: TcpStream,
@@ -443,13 +523,14 @@ impl Hub {
             }
             self.has_viewer.store(false, Ordering::SeqCst);
             drop(guard);
+            self.sync_audio();
             self.changed();
         }
         result
     }
 
     fn write_loop(
-        &self,
+        self: &Arc<Self>,
         generation: u64,
         out: &mut impl Write,
         queue: &Queue,
@@ -469,6 +550,7 @@ impl Hub {
         let hello = format!("{{\"width\":{width},\"height\":{height}}}");
         send(out, wire::HELLO, hello.as_bytes())?;
         capture.request_keyframe();
+        self.sync_audio();
 
         let mut last_write = Instant::now();
         while current() {
@@ -490,7 +572,8 @@ impl Hub {
                 capture.request_keyframe();
             }
             match next {
-                Some(f) => send(out, wire::VIDEO, &f.data)?,
+                Some(Outgoing::Audio(a)) => send(out, wire::AUDIO, &a)?,
+                Some(Outgoing::Video(f)) => send(out, wire::VIDEO, &f.data)?,
                 None if last_write.elapsed() >= KEEPALIVE_AFTER => send(out, wire::KEEPALIVE, &[])?,
                 None => continue,
             }
@@ -509,5 +592,17 @@ fn set_send_buffer(tcp: &TcpStream) {
             &SEND_BUFFER as *const _ as *const libc::c_void,
             std::mem::size_of_val(&SEND_BUFFER) as libc::socklen_t,
         );
+    }
+}
+
+/// 設定窓に出す、システムオーディオ録音の許可。判定できないときは `None`。
+pub fn audio_permission() -> Option<bool> {
+    if !audio::available() {
+        return None;
+    }
+    match audio::access() {
+        audio::Access::Allowed => Some(true),
+        audio::Access::Denied => Some(false),
+        _ => None,
     }
 }

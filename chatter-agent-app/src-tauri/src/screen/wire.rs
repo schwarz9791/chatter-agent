@@ -9,7 +9,7 @@ pub const KEEPALIVE: u8 = 2;
 /// 出力の画素数の上限。これを超える画面は縦横比を保って縮める。
 pub const MAX_PIXELS: u64 = 1920 * 1200;
 pub const FPS: i32 = 30;
-pub const BITRATE: i32 = 12_000_000;
+pub const BITRATE: i32 = 8_000_000;
 pub const KEYFRAME_INTERVAL_SECS: f64 = 10.0;
 /// 詰まったときに古い映像を持ち続けないための上限。
 pub const QUEUE_LIMIT: usize = 6;

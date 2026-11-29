@@ -59,6 +59,9 @@ connects, the Mac asks for permission and the device shows a confirmation code; 
 allowed devices under "Screen Sharing" in the settings window. The screen is encrypted with TLS and sent only to allowed devices.
 If the macOS firewall is on, it asks you to allow incoming connections on the first connection.
 
+The sound playing on your Mac can be sent to the device too (macOS 14.2 or later). Under "Screen Sharing" in the settings window, "Sound while sharing" lets you choose not to send it, to play it on the device only (the default; the Mac is silent while sharing), or to play it on both.
+The first time it is sent, macOS asks for System Audio Recording permission.
+
 ### Updates
 
 ChatterAgent asks GitHub for new releases at launch and every 6 hours (you can turn this off under "About Chatter Agent" in the settings window).

@@ -16,7 +16,7 @@
 | `src-tauri/src/mascot_app.rs` | Chatter Mascot（Unity アプリ）の探索・起動・終了要求・実行中の pid（macOS 依存部） |
 | `src-tauri/src/mascot.rs` | `mascot/settings.json`・VRM・マスコットへの依頼（`mascot/requests/`）・モーション一覧（`mascot/motions.json`）の読み取り |
 | `src-tauri/src/update.rs` | 新しい版の検知（GitHub Releases）・署名の検証・ChatterAgent（updater）とマスコット（自前）の入れ替え・自動確認の監視 |
-| `src-tauri/src/screen/` | Mac の画面を XR の板へ送る。`capture.rs`（取得とエンコード）・`tls.rs`（TLS と端末の承認）・`wire.rs`（線上の形と定数）・`mod.rs`（待ち受けと流れ） |
+| `src-tauri/src/screen/` | Mac の画面を XR の板へ送る。`capture.rs`（取得とエンコード）・`audio.rs`（音の取得と AAC エンコード）・`tls.rs`（TLS と端末の承認）・`wire.rs`（線上の形と定数）・`mod.rs`（待ち受けと流れ） |
 | `src-tauri/src/text.rs` | 日英の文言（OS のロケールが `ja` で始まれば日本語、それ以外は英語）と、画面へ渡す言語 |
 | `index.html` | 設定窓（CSS も中に持つ） |
 | `pairing.html` | ペアリング窓（Android とペアリング…。CSS も中に持つ） |
@@ -304,10 +304,11 @@ Finder から起動したアプリは薄い環境しか持たないので、同�
 ### タブ
 
 「一般」と「画面共有」の 2 タブ。起動時は「一般」で、選んだタブは覚えない。切り替えは `hidden` の付け替えだけ（読み直しで描き直さないので、フォーカスで戻らない）。
-「画面共有」は上から「macOS の許可」「許可した端末」。
+「画面共有」は上から「macOS の許可」「オーディオ」「許可した端末」。
 
 - **macOS の許可:** 「画面収録とシステムオーディオ録音」は `CGPreflightScreenCaptureAccess()`、「デバイスの制御とデータへのアクセス」は `AXIsProcessTrusted()` で確かめる（Rust の `permissions`。ダイアログは出さない）。読めなければ「—」
-- **開く先:** 「システム設定を開く」が `Privacy_ScreenCapture` / `Privacy_Accessibility` のページを開く（Rust の `open_privacy_pane`。URL は Rust で固定）
+- **システムオーディオ録音:** 「システムオーディオ録音のみ」の行。公開された確認手段が無いので、非公開の TCC（`TCCAccessPreflight`。`screen/audio.rs`）を実行時に引いて確かめる。引けない・未決のときは「—」で、未許可のときだけ注記を出す
+- **開く先:** 「システム設定を開く」が `Privacy_ScreenCapture` / `Privacy_Accessibility` / `Privacy_AudioCapture` のページを開く（Rust の `open_privacy_pane`。URL は Rust で固定）
 - **未許可の注記:** 「+」で足してオンにする案内と、オンに見えるのに未許可のときは「−」で外して足し直す案内。画面収録は、オンにしたら ChatterAgent を開き直す案内を先に置く
 - **読み直し:** 窓のフォーカスで他の項目と一緒に確かめ直す。アクセシビリティはシステム設定から戻れば変わるが、★ **画面収録は ChatterAgent を開き直すまで変わらない**（→ [`knowledge/agent.md`](./knowledge/agent.md)「画面収録の許可は、開き直すまで反映されない」）
 
@@ -324,6 +325,12 @@ Finder から起動したアプリは薄い環境しか持たないので、同�
 | AI要約 | `aiSummaryEnabled` | |
 | 要約エンジン | `aiSummaryBackend` | |
 | 感情判定 | `emotionClassifier` | |
+
+ChatterAgent 自身の設定（`settings.json`。Rust の `screen_audio` / `screen_audio_set`）:
+
+| 項目 | キー | 備考 |
+|---|---|---|
+| 共有中の音 | `screenAudio` | `off`（送らない）/ `remote`（端末だけで鳴らす。既定）/ `both`（端末と Mac の両方）。「画面共有」タブ。→「画面共有」 |
 
 マスコットの設定（`mascot/settings.json`。マスコットが1秒ごとに読み直して反映する）:
 
@@ -448,6 +455,12 @@ Finder から起動したアプリは薄い環境しか持たないので、同�
 - **同時接続:** 上限（`MAX_CONNECTIONS`）を超えた接続はすぐ切る。認証の前の相手にアプリ全体の記述子を食い潰されないため
 - **承認:** 知らない端末が繋ぐとダイアログで IP と確認コードを出して尋ねる。許可した端末は `settings.json` の `screenPeers` に入り、
   設定窓の「画面共有」タブの「許可した端末」に並ぶ（高さを超えるとスクロール）。「解除」で切れて、次の接続でまた尋ねる。端末がコードを出すのは待っている 120 秒の間だけなので、それより後にダイアログを見つけたら、拒否して共有をやり直す。端末でアプリを離れて戻ったときも、承認待ちのままなら端末はコードを出さない（同じく拒否してやり直す）
+- **音:** 共有中に端末が繋がっている間だけ、Mac 全体の音を Core Audio のプロセスタップで取り、AAC-LC にして同じ接続で送る（契約は `protocol.md`「音声」）。
+  - **モード:** 設定の `screenAudio`。`remote` は取っている間 Mac のスピーカーが鳴らない（タップのミュート）。`both` は鳴ったまま
+  - **止め時:** 端末が居なくなる・共有を止める・設定を `off` にする、のどれかで止める。誰も聞いていないのにタップを残すと Mac だけが黙るので、必ず止まる側へ倒す。端末が入れ替わっても取得は続ける。設定の変更は取得中でも反映する
+  - **古い macOS:** タップは macOS 14.2 から。生成と破棄は `dlsym` で実行時に引き（静的に参照すると、それより古い macOS で起動できない）、14.2 未満では送らず映像だけ流す
+  - **許可:** システムオーディオ録音（`kTCCServiceAudioCapture`）。メニューから共有を始めたときと、設定を `off` から変えたときに、未決なら非公開の TCC でダイアログを出す。**未許可と分かっているときはタップを作らず、ログに 1 回だけ書く**。失敗しても映像は止めない
+  - **エンコード:** AudioToolbox の `AudioConverter`。入力の形・レートは問わず、48kHz のステレオに揃える。タップが返した分は無音も含めて止めずに符号化する（何も鳴っていない間は、タップが何も返さないことがある）。溜まった分は古い方から捨てる（`screen/wire.rs`）
 - **選び直し:** ストリームを作り直して接続を切るだけ。繋ぎ直した端末に新しい解像度が届く（macOS のメニューからウインドウを足したときも同じ）
 - **止まったとき:** macOS のメニューから止めた、共有中のウインドウを閉じた、のどちらも利用者の操作として届くので（`UserStopped`）、警告を出さずに共有をやめる。それ以外で止まると固定の文言で知らせ、理由はログに書く
 - **終了:** 子プロセスが無いので、終了の順序には入らない。プロセスと一緒に止まる

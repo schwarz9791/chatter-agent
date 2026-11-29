@@ -31,11 +31,14 @@ import {
   openPrivacyPane,
   permissions,
   pickVrm,
+  screenAudio,
+  screenAudioSet,
   screenPeers,
   screenRevoke,
   updateInfo,
   updateSetAuto,
   type Permissions,
+  type ScreenAudio,
   type UpdateInfo,
   serverJson,
   serverRequest,
@@ -60,6 +63,7 @@ let motions: string[] | null = null;
 let selectedMotion = "";
 let peers: ScreenPeer[] = [];
 let perms: Permissions | null = null;
+let audioMode: ScreenAudio = "remote";
 
 /** 行ごとの一時的な注記（失敗理由など）。成功すると消える */
 const flash: Record<string, string> = {};
@@ -266,6 +270,23 @@ async function revokePeer(fingerprint: string): Promise<void> {
   render();
 }
 
+async function loadAudioMode(): Promise<void> {
+  audioMode = await screenAudio().catch(() => audioMode);
+}
+
+async function setAudioMode(mode: ScreenAudio): Promise<void> {
+  try {
+    await screenAudioSet(mode);
+    delete flash.screenAudio;
+    warn.delete("screenAudio");
+  } catch (e) {
+    flash.screenAudio = String(e);
+    warn.add("screenAudio");
+  }
+  await Promise.all([loadAudioMode(), loadPerms()]);
+  render();
+}
+
 async function loadPerms(): Promise<void> {
   perms = await permissions().catch(() => null);
 }
@@ -279,6 +300,7 @@ async function reloadAll(): Promise<void> {
     loadUpdateInfo(),
     loadPeers(),
     loadPerms(),
+    loadAudioMode(),
   ]);
   render();
 }
@@ -506,6 +528,7 @@ function build(): void {
   const panes: [string, keyof Permissions, () => string, () => string][] = [
     ["permScreen", "screenCapture", () => t.permScreenLabel, () => t.permScreenNote],
     ["permAx", "accessibility", () => t.permAxLabel, () => t.permAxNote],
+    ["permAudio", "audioCapture", () => t.permAudioLabel, () => t.permAudioNote],
   ];
   for (const [id, pane, label, note] of panes) {
     const state = el("span", "perm-state");
@@ -513,7 +536,7 @@ function build(): void {
     const denied = () => perms?.[pane] === false;
     updaters.push(() => {
       const ok = perms?.[pane];
-      state.textContent = ok === undefined ? "—" : ok ? t.permAllowed : t.permNotAllowed;
+      state.textContent = ok == null ? "—" : ok ? t.permAllowed : t.permNotAllowed;
       state.classList.toggle("warn", denied());
     });
     updaters.push(() => (open.textContent = t.openSystemSettings));
@@ -529,6 +552,11 @@ function build(): void {
     });
     row(s, id, label, [state, open], { staticNote: () => (denied() ? note() : "") });
   }
+
+  s = section(screen, () => t.sectionAudio);
+  const audioSelect = select((v) => void setAudioMode(v as ScreenAudio));
+  ui.screenAudio = audioSelect;
+  row(s, "screenAudio", () => t.screenAudioLabel, [audioSelect], { staticNote: () => t.screenAudioNote });
 
   s = section(screen, () => t.sectionPeers);
   const peerList = el("div", "peers");
@@ -672,6 +700,15 @@ function render(): void {
   const volume = mascotGet(mascot, "audio.volume");
   setRange(ui.vol as HTMLInputElement, ui.volVal, volume, (x) => `${Math.round(x * 100)}%`);
 
+  fillSelect(
+    ui.screenAudio as HTMLSelectElement,
+    [
+      { value: "off", label: t.screenAudioOff },
+      { value: "remote", label: t.screenAudioRemote },
+      { value: "both", label: t.screenAudioBoth },
+    ],
+    audioMode,
+  );
   (ui.autoCheck as HTMLInputElement).checked = updates.auto;
   (ui.idle as HTMLInputElement).checked = mascotGet(mascot, "character.idleMotion");
   (ui.gaze as HTMLInputElement).checked = mascotGet(mascot, "character.cursorGaze");

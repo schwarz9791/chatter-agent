@@ -14,6 +14,7 @@
         --line: #e5e5ea;
         --accent: #0a84ff;
         --warn: #d70015;
+        --danger: #d70015;
       }
       @media (prefers-color-scheme: dark) {
         :root {
@@ -83,6 +84,25 @@
       button {
         font: inherit;
       }
+      button:not([role="tab"]) {
+        padding: 3px 10px;
+        border: none;
+        border-radius: 6px;
+        background: var(--accent);
+        color: #fff;
+      }
+      button:not([role="tab"]):active {
+        filter: brightness(0.9);
+      }
+      button.danger {
+        background: var(--danger);
+      }
+      button.danger-outline {
+        padding: 2px 9px;
+        border: 1px solid var(--warn);
+        background: transparent;
+        color: var(--warn);
+      }
       input[type="range"] {
         width: 160px;
         accent-color: var(--accent);
@@ -98,6 +118,44 @@
         align-items: center;
         gap: 2px;
         margin-right: 6px;
+      }
+      [role="tablist"] {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        display: flex;
+        justify-content: center;
+        padding: 20px 0 4px;
+        margin: -20px -20px 0;
+        background: var(--bg);
+      }
+      [role="tablist"] button {
+        padding: 3px 16px;
+        border: 1px solid var(--line);
+        background: var(--card);
+        color: var(--text);
+      }
+      [role="tablist"] button:first-child {
+        border-radius: 6px 0 0 6px;
+      }
+      [role="tablist"] button:last-child {
+        margin-left: -1px;
+        border-radius: 0 6px 6px 0;
+      }
+      [role="tablist"] button[aria-selected="true"] {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+      }
+      .peers {
+        max-height: 240px;
+        overflow-y: auto;
+      }
+      .perm-state {
+        color: var(--sub);
+      }
+      .perm-state.warn {
+        color: var(--warn);
       }
       summary {
         cursor: pointer;

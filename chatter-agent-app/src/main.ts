@@ -342,12 +342,24 @@ function build(): void {
   const show = (i: number) =>
     tabs.forEach((x, j) => {
       x.tab.setAttribute("aria-selected", String(i === j));
+      x.tab.tabIndex = i === j ? 0 : -1;
       x.panel.hidden = i !== j;
     });
   tabs.forEach((x, i) => x.tab.addEventListener("click", () => show(i)));
   show(0);
   const tablist = el("div");
   tablist.setAttribute("role", "tablist");
+  updaters.push(() => tablist.setAttribute("aria-label", t.title));
+  tablist.addEventListener("keydown", (e) => {
+    const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+    if (!step) return;
+    const cur = tabs.findIndex((x) => x.tab === document.activeElement);
+    if (cur < 0) return;
+    const next = (cur + step + tabs.length) % tabs.length;
+    show(next);
+    tabs[next].tab.focus();
+    e.preventDefault();
+  });
   tablist.append(...tabs.map((x) => x.tab));
   app.append(tablist, ...tabs.map((x) => x.panel));
   const general = tabs[0].panel;
@@ -491,14 +503,19 @@ function build(): void {
 
   // 画面共有タブ
   s = section(screen, () => t.sectionPermissions);
-  const panes: [string, "screenCapture" | "accessibility", () => string, () => string][] = [
+  const panes: [string, keyof Permissions, () => string, () => string][] = [
     ["permScreen", "screenCapture", () => t.permScreenLabel, () => t.permScreenNote],
     ["permAx", "accessibility", () => t.permAxLabel, () => t.permAxNote],
   ];
   for (const [id, pane, label, note] of panes) {
     const state = el("span", "perm-state");
     const open = el("button");
-    ui[id] = state;
+    const denied = () => perms?.[pane] === false;
+    updaters.push(() => {
+      const ok = perms?.[pane];
+      state.textContent = ok === undefined ? "—" : ok ? t.permAllowed : t.permNotAllowed;
+      state.classList.toggle("warn", denied());
+    });
     updaters.push(() => (open.textContent = t.openSystemSettings));
     open.addEventListener("click", () => {
       delete flash[id];
@@ -510,7 +527,7 @@ function build(): void {
         })
         .then(render);
     });
-    row(s, id, label, [state, open], { staticNote: () => (perms && !perms[pane] ? note() : "") });
+    row(s, id, label, [state, open], { staticNote: () => (denied() ? note() : "") });
   }
 
   s = section(screen, () => t.sectionPeers);
@@ -696,15 +713,6 @@ function render(): void {
 
   const vrm = mascotGet(mascot, "character.vrm");
   ui.vrmName.textContent = vrm || t.bundledModelNote;
-
-  for (const [id, pane] of [
-    ["permScreen", "screenCapture"],
-    ["permAx", "accessibility"],
-  ] as const) {
-    const ok = perms?.[pane];
-    ui[id].textContent = ok === undefined ? "—" : ok ? t.permAllowed : t.permNotAllowed;
-    ui[id].classList.toggle("warn", ok === false);
-  }
 
   renderPeers();
 

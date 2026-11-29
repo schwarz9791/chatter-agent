@@ -66,7 +66,7 @@ export interface Permissions {
   accessibility: boolean;
 }
 export const permissions = () => invoke<Permissions>("permissions");
-export const openPrivacyPane = (pane: "screenCapture" | "accessibility") => invoke<void>("open_privacy_pane", { pane });
+export const openPrivacyPane = (pane: keyof Permissions) => invoke<void>("open_privacy_pane", { pane });
 export const about = () => invoke<{ version: string; notice: string }>("about");
 export interface UpdateInfo {
   agent: string | null;

@@ -152,13 +152,10 @@ enum PrivacyPane {
 
 #[cfg(target_os = "macos")]
 mod tcc {
-    #[link(name = "CoreGraphics", kind = "framework")]
-    extern "C" {
-        pub fn CGPreflightScreenCaptureAccess() -> bool;
-    }
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
-        pub fn AXIsProcessTrusted() -> bool;
+        /// `Boolean`（`unsigned char`）で返る。
+        pub fn AXIsProcessTrusted() -> u8;
     }
 }
 
@@ -169,14 +166,9 @@ async fn permissions() -> Result<Permissions, String> {
         #[cfg(target_os = "macos")]
         {
             // SAFETY: 引数も副作用も無い問い合わせ。
-            let (screen_capture, accessibility) = unsafe {
-                (
-                    tcc::CGPreflightScreenCaptureAccess(),
-                    tcc::AXIsProcessTrusted(),
-                )
-            };
+            let accessibility = unsafe { tcc::AXIsProcessTrusted() } != 0;
             Ok(Permissions {
-                screen_capture,
+                screen_capture: objc2_core_graphics::CGPreflightScreenCaptureAccess(),
                 accessibility,
             })
         }

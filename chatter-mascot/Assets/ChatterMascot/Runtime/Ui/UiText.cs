@@ -104,5 +104,8 @@ namespace ChatterMascot.Ui
         public abstract string Cancel { get; }
         public abstract string XrScreenApprove(string code);
         public abstract string XrScreenCertChanged { get; }
+        public abstract string XrMicOn { get; }
+        public abstract string XrMicOff { get; }
+        public abstract string XrMicPermissionDenied { get; }
     }
 }

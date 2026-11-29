@@ -6,6 +6,11 @@ pub const HELLO: u8 = 0;
 pub const VIDEO: u8 = 1;
 pub const KEEPALIVE: u8 = 2;
 pub const AUDIO: u8 = 3;
+pub const MIC: u8 = 4;
+/// クライアント → ChatterAgent。
+pub const MIC_AUDIO: u8 = 5;
+/// クライアントから受ける 1 フレームの本文の上限。
+pub const MAX_INCOMING_BODY: usize = 64 * 1024;
 
 /// 出力の画素数の上限。これを超える画面は縦横比を保って縮める。
 pub const MAX_PIXELS: u64 = 1920 * 1200;
@@ -24,6 +29,43 @@ pub fn frame(kind: u8, payload: &[u8]) -> Vec<u8> {
     out.push(kind);
     out.extend_from_slice(payload);
     out
+}
+
+#[derive(Debug, PartialEq)]
+pub struct BodyTooLarge;
+
+/// クライアントから届く `u32be 長さ | u8 種別 | 本文` を、バイト列の切れ目に関わらず取り出す。
+#[derive(Default)]
+pub struct FrameReader {
+    buf: Vec<u8>,
+}
+
+impl FrameReader {
+    /// 1 フレームを取り出すたびに `on_frame` を呼ぶ。本文が上限を超えたら、揃うのを待たずに `Err`。
+    pub fn push(
+        &mut self,
+        bytes: &[u8],
+        mut on_frame: impl FnMut(u8, &[u8]),
+    ) -> Result<(), BodyTooLarge> {
+        self.buf.extend_from_slice(bytes);
+        let mut at = 0;
+        let result = loop {
+            let Some(head) = self.buf[at..].first_chunk::<5>() else {
+                break Ok(());
+            };
+            let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+            if len > MAX_INCOMING_BODY {
+                break Err(BodyTooLarge);
+            }
+            let Some(body) = self.buf[at + 5..].get(..len) else {
+                break Ok(());
+            };
+            on_frame(head[4], body);
+            at += 5 + len;
+        };
+        self.buf.drain(..at);
+        result
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -76,6 +118,8 @@ pub struct Frame {
 
 /// 送信待ちから取り出した 1 件。
 pub enum Outgoing {
+    /// 種別 4 の本文。
+    Mic(Vec<u8>),
     Audio(Vec<u8>),
     Video(Frame),
 }
@@ -84,6 +128,7 @@ pub enum Outgoing {
 pub struct SendQueue {
     frames: VecDeque<Frame>,
     audio: VecDeque<Vec<u8>>,
+    control: VecDeque<Vec<u8>>,
     waiting_keyframe: bool,
     needs_keyframe: bool,
 }
@@ -93,6 +138,7 @@ impl SendQueue {
         SendQueue {
             frames: VecDeque::new(),
             audio: VecDeque::new(),
+            control: VecDeque::new(),
             waiting_keyframe: true,
             needs_keyframe: false,
         }
@@ -122,8 +168,16 @@ impl SendQueue {
         self.audio.push_back(frame);
     }
 
+    /// 状態の通知は音と映像より先に出す。溜まっても捨てない（数が増えるのは状態が変わったときだけ）。
+    pub fn push_mic(&mut self, body: Vec<u8>) {
+        self.control.push_back(body);
+    }
+
     /// 音は映像より先に出す。
     pub fn pop(&mut self) -> Option<Outgoing> {
+        if let Some(c) = self.control.pop_front() {
+            return Some(Outgoing::Mic(c));
+        }
         if let Some(a) = self.audio.pop_front() {
             return Some(Outgoing::Audio(a));
         }
@@ -266,5 +320,68 @@ mod tests {
             assert!(matches!(q.pop(), Some(Outgoing::Audio(a)) if a == [i]));
         }
         assert!(video(q.pop()).unwrap().keyframe);
+    }
+
+    #[test]
+    fn mic_state_goes_out_first() {
+        let mut q = SendQueue::new();
+        q.push(f(true));
+        q.push_audio(vec![1]);
+        q.push_mic(vec![9]);
+        assert!(matches!(q.pop(), Some(Outgoing::Mic(m)) if m == [9]));
+        assert!(matches!(q.pop(), Some(Outgoing::Audio(_))));
+    }
+
+    fn read_all(r: &mut FrameReader, chunks: &[&[u8]]) -> Vec<(u8, Vec<u8>)> {
+        let mut got = Vec::new();
+        for c in chunks {
+            r.push(c, |k, b| got.push((k, b.to_vec()))).unwrap();
+        }
+        got
+    }
+
+    #[test]
+    fn reader_joins_frames_split_anywhere() {
+        let mut bytes = frame(MIC_AUDIO, &[1, 2, 3]);
+        bytes.extend(frame(KEEPALIVE, &[]));
+        bytes.extend(frame(MIC_AUDIO, &[4]));
+        for step in 1..bytes.len() {
+            let mut r = FrameReader::default();
+            let chunks: Vec<&[u8]> = bytes.chunks(step).collect();
+            let got = read_all(&mut r, &chunks);
+            assert_eq!(
+                got,
+                [
+                    (MIC_AUDIO, vec![1, 2, 3]),
+                    (KEEPALIVE, vec![]),
+                    (MIC_AUDIO, vec![4])
+                ],
+                "step {step}"
+            );
+        }
+    }
+
+    #[test]
+    fn reader_keeps_a_partial_frame_for_the_next_push() {
+        let mut r = FrameReader::default();
+        assert!(read_all(&mut r, &[&[0, 0, 0, 2, 5, 7]]).is_empty());
+        assert_eq!(read_all(&mut r, &[&[8]]), [(5, vec![7, 8])]);
+    }
+
+    #[test]
+    fn reader_rejects_an_oversized_body_without_waiting_for_it() {
+        let mut r = FrameReader::default();
+        let len = (MAX_INCOMING_BODY as u32 + 1).to_be_bytes();
+        let head = [len[0], len[1], len[2], len[3], 5];
+        assert_eq!(r.push(&head, |_, _| {}), Err(BodyTooLarge));
+        let mut ok = FrameReader::default();
+        let max = frame(5, &vec![0; MAX_INCOMING_BODY]);
+        assert_eq!(read_all(&mut ok, &[&max]).len(), 1);
+    }
+
+    #[test]
+    fn reader_passes_unknown_kinds_through() {
+        let mut r = FrameReader::default();
+        assert_eq!(read_all(&mut r, &[&frame(99, &[1])]), [(99, vec![1])]);
     }
 }

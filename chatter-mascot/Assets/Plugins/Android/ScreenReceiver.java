@@ -4,10 +4,12 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
+import android.media.AudioRecord;
 import android.media.AudioTrack;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
+import android.media.MediaRecorder;
 import android.os.Build;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
@@ -19,6 +21,7 @@ import org.json.JSONObject;
 import java.io.BufferedInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.ByteBuffer;
@@ -39,6 +42,8 @@ import javax.security.auth.x500.X500Principal;
 /**
  * Mac の画面（ChatterAgent が配る H.264）を TLS で受け、MediaCodec で Surface へ描く。
  * 同じ接続で届く Mac の音（AAC）は MediaCodec で復号して AudioTrack で鳴らす。音は遅れを溜めず、追いつけない分は捨てる。
+ * Mac が求めている間（かつ録音の許可がある間）だけ、端末のマイクを AudioRecord で録り、AAC に符号化して
+ * 同じ接続で Mac へ返す。マイクの失敗はそのセッションのマイクを止めるだけで、映像と接続は巻き込まない。
  * 契約は docs/protocol.md「画面の配信」。
  *
  * C# から state() などを引いて使う。start 1 回が接続 1 回で、切れたら IDLE に戻る。
@@ -73,12 +78,27 @@ public final class ScreenReceiver {
     private static final int AUDIO_MAX_QUEUED_MS = 150;
     // AAC の 1 フレーム。これだけ溜まれば鳴らし始める
     private static final int AUDIO_START_FRAMES = 1024;
+    // 耳元のマイクを通話に使うので、端末の通話向けの処理（ノイズ抑制・エコー除去）を掛けて録る
+    private static final int MIC_SOURCE = MediaRecorder.AudioSource.VOICE_COMMUNICATION;
+    private static final int MIC_SAMPLE_RATE = 48000;
+    private static final int MIC_BIT_RATE = 64000;
+    // 通話向けの経路は小さく録れるので、符号化の前に持ち上げる。端末で聞いて合わせる値
+    private static final float MIC_GAIN = 8f;
+    // これより大きい音は、上限へなめらかに寄せて割れを防ぐ（振幅の比）
+    private static final float MIC_LIMIT_KNEE = 0.5f;
+    // AAC の 1 フレーム分のサンプル数。PCM を同じ単位で符号化器へ渡す
+    private static final int MIC_FRAME_SAMPLES = 1024;
+    private static final int MIC_RECORD_BUFFER_FRAMES = 8;
+    private static final int KIND_MIC_CONTROL = 4;
+    private static final int KIND_MIC_AUDIO = 5;
+    private static final long MIC_JOIN_MS = 1000;
 
     private static final String[] STATE_NAMES = {"IDLE", "CONNECTING", "WAITING_APPROVAL", "READY", "STREAMING", "CERT_MISMATCH"};
 
     private static volatile Session current;
     private static volatile String confirmCode = "";
     private static volatile boolean muted;
+    private static volatile boolean micAllowed;
 
     private ScreenReceiver() {}
 
@@ -111,6 +131,28 @@ public final class ScreenReceiver {
     // ミュート中は復号した音を書かずに捨てる。接続と復号は続けるので、解除すればすぐ鳴る
     public static void setMuted(boolean value) {
         muted = value;
+    }
+
+    public static boolean micRequested() {
+        Session s = current;
+        return s != null && !s.stopped && s.micRequested;
+    }
+
+    public static boolean micIndicator() {
+        Session s = current;
+        return s != null && s.micIndicator;
+    }
+
+    public static boolean micActive() {
+        Session s = current;
+        return s != null && !s.stopped && s.micRunning;
+    }
+
+    // 録音の許可が下りたら C# が呼ぶ。値はセッションをまたいで残る
+    public static void setMicAllowed(boolean value) {
+        micAllowed = value;
+        Session s = current;
+        if (s != null) s.updateMic();
     }
 
     public static String confirmCode() {
@@ -153,6 +195,10 @@ public final class ScreenReceiver {
         return ks;
     }
 
+    private static final class MicRun {
+        volatile boolean stop;
+    }
+
     private static final class Session implements Runnable, X509TrustManager {
         final Context context;
         final String host;
@@ -173,6 +219,14 @@ public final class ScreenReceiver {
         volatile MediaCodec codec;
         volatile MediaCodec audioCodec;
         volatile boolean audioDisabled;
+        volatile boolean micRequested;
+        volatile boolean micIndicator;
+        volatile boolean micRunning;
+        volatile boolean micDisabled;
+        final Object micLock = new Object();
+        final Object writeLock = new Object();
+        Thread micThread;
+        MicRun micRun;
 
         Surface surface;
         String candidateFingerprint;
@@ -212,6 +266,7 @@ public final class ScreenReceiver {
 
         void halt() {
             stopped = true;
+            updateMic();
             // TLS の close は後始末で待つことがあるので、呼び出し側（Unity のメインスレッド）を止めない
             Thread closer = new Thread(new Runnable() {
                 @Override
@@ -224,6 +279,22 @@ public final class ScreenReceiver {
             closer.start();
             synchronized (surfaceLock) {
                 surfaceLock.notifyAll();
+            }
+        }
+
+        // 16 bit リトルエンディアンの PCM に倍率を掛ける。膝より上は tanh で上限へ寄せ、折り返しも頭打ちの角も作らない
+        static void amplify(byte[] pcm, int length) {
+            float room = 1f - MIC_LIMIT_KNEE;
+            for (int i = 0; i + 1 < length; i += 2) {
+                float x = (short) ((pcm[i] & 0xFF) | (pcm[i + 1] << 8)) / 32768f * MIC_GAIN;
+                float a = Math.abs(x);
+                if (a > MIC_LIMIT_KNEE) {
+                    a = MIC_LIMIT_KNEE + room * (float) Math.tanh((a - MIC_LIMIT_KNEE) / room);
+                    x = Math.copySign(a, x);
+                }
+                int s = Math.round(x * 32767f);
+                pcm[i] = (byte) s;
+                pcm[i + 1] = (byte) (s >> 8);
             }
         }
 
@@ -245,6 +316,12 @@ public final class ScreenReceiver {
             } catch (Exception e) {
                 if (!stopped) Log.w(TAG, LOG + "session ended: " + e);
             } finally {
+                // 先に止めてから閉じる。マイクの書き込みが詰まっていても、ソケットを閉じれば抜ける
+                stopped = true;
+                updateMic();
+                closeQuietly(tls);
+                closeQuietly(raw);
+                joinMic();
                 releaseAudio();
                 releaseCodec();
                 closeQuietly(tls);
@@ -289,6 +366,8 @@ public final class ScreenReceiver {
                     feed(body);
                 } else if (kind == 3) {
                     onAudio(body);
+                } else if (kind == KIND_MIC_CONTROL) {
+                    onMicControl(body);
                 }
             }
         }
@@ -396,6 +475,170 @@ public final class ScreenReceiver {
             if (Build.VERSION.SDK_INT >= 31) t.setStartThresholdInFrames(Math.min(AUDIO_START_FRAMES, t.getBufferSizeInFrames()));
             t.play();
             return t;
+        }
+
+        // hello より前の種別 4 は無視する
+        void onMicControl(byte[] body) {
+            if (!helloReceived) return;
+            try {
+                JSONObject json = new JSONObject(new String(body, "UTF-8"));
+                micIndicator = json.optBoolean("indicator", false);
+                micRequested = json.optBoolean("on", false);
+            } catch (Exception e) {
+                Log.w(TAG, LOG + "bad mic control: " + e);
+                return;
+            }
+            updateMic();
+        }
+
+        // 録音は、セッションが生きていて、Mac が求め、許可がある間だけ走らせる
+        void updateMic() {
+            synchronized (micLock) {
+                boolean want = !stopped && micRequested && micAllowed && !micDisabled;
+                if (want && micRun == null) {
+                    final MicRun run = new MicRun();
+                    Thread t = new Thread(new Runnable() {
+                        @Override
+                        public void run() {
+                            recordMic(run);
+                        }
+                    }, "ScreenReceiverMic");
+                    t.setDaemon(true);
+                    micRun = run;
+                    micThread = t;
+                    t.start();
+                } else if (!want && micRun != null) {
+                    micRun.stop = true;
+                    micRun = null;
+                }
+            }
+        }
+
+        void joinMic() {
+            Thread t = micThread;
+            if (t == null) return;
+            try {
+                t.join(MIC_JOIN_MS);
+            } catch (InterruptedException ignored) {
+            }
+        }
+
+        // マイクの失敗で映像を巻き込まない。セッションの残りはマイクなしで続ける
+        void disableMic(Exception e) {
+            synchronized (micLock) {
+                if (micDisabled) return;
+                micDisabled = true;
+                if (micRun != null) {
+                    micRun.stop = true;
+                    micRun = null;
+                }
+            }
+            if (!stopped) Log.w(TAG, LOG + "mic disabled: " + e);
+        }
+
+        void recordMic(MicRun run) {
+            AudioRecord record = null;
+            MediaCodec encoder = null;
+            try {
+                int channels = AudioFormat.CHANNEL_IN_MONO;
+                int encoding = AudioFormat.ENCODING_PCM_16BIT;
+                int chunk = MIC_FRAME_SAMPLES * 2;
+                int min = AudioRecord.getMinBufferSize(MIC_SAMPLE_RATE, channels, encoding);
+                if (min <= 0) throw new IllegalStateException("AudioRecord.getMinBufferSize " + min);
+                record = new AudioRecord(MIC_SOURCE, MIC_SAMPLE_RATE, channels, encoding,
+                        Math.max(min, chunk * MIC_RECORD_BUFFER_FRAMES));
+                if (record.getState() != AudioRecord.STATE_INITIALIZED) throw new IllegalStateException("AudioRecord not initialized");
+
+                MediaFormat format = MediaFormat.createAudioFormat("audio/mp4a-latm", MIC_SAMPLE_RATE, 1);
+                format.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
+                format.setInteger(MediaFormat.KEY_BIT_RATE, MIC_BIT_RATE);
+                format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, chunk);
+                encoder = MediaCodec.createEncoderByType("audio/mp4a-latm");
+                encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                encoder.start();
+                record.startRecording();
+                micRunning = true;
+                Log.i(TAG, LOG + "mic started");
+
+                SSLSocket t = tls;
+                if (t == null) throw new IOException("no socket");
+                OutputStream out = t.getOutputStream();
+                MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+                byte[] pcm = new byte[chunk];
+                long samples = 0;
+                while (!run.stop && !stopped) {
+                    int got = 0;
+                    while (got < chunk && !run.stop) {
+                        int n = record.read(pcm, got, chunk - got);
+                        if (n < 0) throw new IllegalStateException("AudioRecord.read " + n);
+                        got += n;
+                    }
+                    if (got < chunk) break;
+                    amplify(pcm, chunk);
+                    // 空きが無ければその分は捨てる。詰まった分の音を溜めない
+                    int idx = encoder.dequeueInputBuffer(0);
+                    if (idx >= 0) {
+                        ByteBuffer b = encoder.getInputBuffer(idx);
+                        b.clear();
+                        b.put(pcm, 0, chunk);
+                        encoder.queueInputBuffer(idx, 0, chunk, samples * 1000000L / MIC_SAMPLE_RATE, 0);
+                    }
+                    samples += MIC_FRAME_SAMPLES;
+                    drainMic(encoder, info, out);
+                }
+            } catch (Exception e) {
+                disableMic(e);
+            } finally {
+                micRunning = false;
+                if (record != null) {
+                    try {
+                        record.stop();
+                    } catch (Exception ignored) {
+                    }
+                    record.release();
+                }
+                if (encoder != null) {
+                    try {
+                        encoder.stop();
+                    } catch (Exception ignored) {
+                    }
+                    try {
+                        encoder.release();
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (!stopped) Log.i(TAG, LOG + "mic stopped");
+            }
+        }
+
+        // 設定用の出力は送らない（ASC は契約で固定）。1 フレーム 1 メッセージ
+        void drainMic(MediaCodec encoder, MediaCodec.BufferInfo info, OutputStream out) throws IOException {
+            while (true) {
+                int idx = encoder.dequeueOutputBuffer(info, 0);
+                if (idx < 0) {
+                    if (idx == MediaCodec.INFO_TRY_AGAIN_LATER) return;
+                    continue;
+                }
+                try {
+                    if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0 || info.size <= 0) continue;
+                    ByteBuffer ob = encoder.getOutputBuffer(idx);
+                    ob.position(info.offset);
+                    byte[] frame = new byte[5 + info.size];
+                    int len = info.size;
+                    frame[0] = (byte) (len >>> 24);
+                    frame[1] = (byte) (len >>> 16);
+                    frame[2] = (byte) (len >>> 8);
+                    frame[3] = (byte) len;
+                    frame[4] = (byte) KIND_MIC_AUDIO;
+                    ob.get(frame, 5, len);
+                    synchronized (writeLock) {
+                        out.write(frame);
+                        out.flush();
+                    }
+                } finally {
+                    encoder.releaseOutputBuffer(idx, false);
+                }
+            }
         }
 
         // 音の失敗で映像を巻き込まない。セッションの残りは音なしで続ける

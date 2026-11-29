@@ -62,6 +62,8 @@ If the macOS firewall is on, it asks you to allow incoming connections on the fi
 The sound playing on your Mac can be sent to the device too (macOS 14.2 or later). Under "Screen Sharing" in the settings window, "Sound while sharing" lets you choose not to send it, to play it on the device only (the default), or to play it on both. With "play on the device only", the Mac is silent while the device is connected, but plays the sound if the device disconnects. The device plays it even when your Mac is muted, at the device's volume, so muting the Mac is the safe choice.
 The first time it is sent, macOS asks for System Audio Recording permission.
 
+The device's microphone can also be used by a meeting app on your Mac (Zoom, Meet, and so on; macOS 14.2 or later). Install [BlackHole](https://github.com/ExistentialAudio/BlackHole) yourself (`brew install blackhole-2ch`, or the installer on its page); ChatterAgent does not bundle it. Restart your Mac after installing it. Turn on "Send the device's microphone to the Mac" under "Screen Sharing" in the settings window, then choose BlackHole as the microphone in the meeting app. The device sends its microphone only while a meeting app is using BlackHole.
+
 ### Updates
 
 ChatterAgent asks GitHub for new releases at launch and every 6 hours (you can turn this off under "About Chatter Agent" in the settings window).

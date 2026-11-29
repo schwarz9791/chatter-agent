@@ -73,6 +73,19 @@ namespace ChatterMascot.Tests
         }
 
         [Test]
+        public void AddsRecordAudioToABareManifest()
+        {
+            var document = BuildManifest();
+
+            AndroidManifestPostProcessor.Apply(document);
+
+            Assert.That(
+                document.Root.Elements("uses-permission")
+                    .Any(e => e.Attribute(AndroidNs + "name")?.Value == "android.permission.RECORD_AUDIO"),
+                Is.True);
+        }
+
+        [Test]
         public void SecondApplyIsANoOp()
         {
             var document = BuildManifest();
@@ -103,11 +116,13 @@ namespace ChatterMascot.Tests
                 "uses-permission", new XAttribute(AndroidNs + "name", "android.permission.INTERNET")));
             document.Root.Add(new XElement(
                 "uses-permission", new XAttribute(AndroidNs + "name", "android.permission.HAND_TRACKING")));
+            document.Root.Add(new XElement(
+                "uses-permission", new XAttribute(AndroidNs + "name", "android.permission.RECORD_AUDIO")));
 
             var changed = AndroidManifestPostProcessor.Apply(document);
 
             Assert.That(changed, Is.False);
-            Assert.That(document.Root.Elements("uses-permission").Count(), Is.EqualTo(2));
+            Assert.That(document.Root.Elements("uses-permission").Count(), Is.EqualTo(3));
         }
 
         [Test]
@@ -159,6 +174,8 @@ namespace ChatterMascot.Tests
                 "uses-permission", new XAttribute(AndroidNs + "name", "android.permission.INTERNET")));
             document.Root.Add(new XElement(
                 "uses-permission", new XAttribute(AndroidNs + "name", "android.permission.HAND_TRACKING")));
+            document.Root.Add(new XElement(
+                "uses-permission", new XAttribute(AndroidNs + "name", "android.permission.RECORD_AUDIO")));
 
             var changed = AndroidManifestPostProcessor.Apply(document);
 

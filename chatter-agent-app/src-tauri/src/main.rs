@@ -42,6 +42,9 @@ struct Settings {
     /// 画面を共有している間の、Mac の音の扱い。
     #[serde(default)]
     screen_audio: ScreenAudio,
+    /// 共有中、端末のマイクを Mac の BlackHole へ流す。
+    #[serde(default)]
+    screen_mic: bool,
 }
 
 /// 共有中の音。`Remote` は端末だけで鳴らし、`Both` は Mac でも鳴らす。
@@ -76,6 +79,7 @@ impl Default for Settings {
             dev_update_repo: None,
             screen_peers: Vec::new(),
             screen_audio: ScreenAudio::default(),
+            screen_mic: false,
         }
     }
 }
@@ -177,6 +181,43 @@ async fn screen_audio_set(app: tauri::AppHandle, mode: ScreenAudio) -> Result<()
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+fn screen_mic(app: tauri::AppHandle) -> Result<bool, String> {
+    Ok(Settings::read(&settings_file(&app)?)
+        .map_err(|e| e.to_string())?
+        .screen_mic)
+}
+
+#[tauri::command]
+async fn screen_mic_set(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        update_settings(&settings_file(&app)?, |s| s.screen_mic = enabled)
+            .map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        if let Some(screen) = app.try_state::<screen::Screen>() {
+            screen.mic_changed();
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// URL は WebView から受け取らず、ここで固定する。
+#[tauri::command]
+async fn open_blackhole_page(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.opener()
+            .open_url(
+                "https://github.com/ExistentialAudio/BlackHole",
+                None::<&str>,
+            )
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Permissions {
@@ -184,6 +225,8 @@ struct Permissions {
     accessibility: bool,
     /// 判定できないときは `None`。
     audio_capture: Option<bool>,
+    /// マイクの転送先にできる BlackHole が入っているか。
+    blackhole: bool,
 }
 
 #[derive(Deserialize)]
@@ -215,6 +258,7 @@ async fn permissions() -> Result<Permissions, String> {
                 screen_capture: objc2_core_graphics::CGPreflightScreenCaptureAccess(),
                 accessibility,
                 audio_capture: screen::audio_permission(),
+                blackhole: screen::blackhole_present(),
             })
         }
         #[cfg(not(target_os = "macos"))]
@@ -330,6 +374,9 @@ fn main() {
             screen_revoke,
             screen_audio,
             screen_audio_set,
+            screen_mic,
+            screen_mic_set,
+            open_blackhole_page,
             permissions,
             open_privacy_pane,
             about,

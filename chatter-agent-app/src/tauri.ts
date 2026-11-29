@@ -64,14 +64,20 @@ export const screenRevoke = (fingerprint: string) => invoke<void>("screen_revoke
 export type ScreenAudio = "off" | "remote" | "both";
 export const screenAudio = () => invoke<ScreenAudio>("screen_audio");
 export const screenAudioSet = (mode: ScreenAudio) => invoke<void>("screen_audio_set", { mode });
+export const screenMic = () => invoke<boolean>("screen_mic");
+export const screenMicSet = (enabled: boolean) => invoke<void>("screen_mic_set", { enabled });
+export const openBlackholePage = () => invoke<void>("open_blackhole_page");
 export interface Permissions {
   screenCapture: boolean;
   accessibility: boolean;
   /** 判定できないときは null */
   audioCapture: boolean | null;
+  /** マイクの転送先にできる BlackHole が入っているか */
+  blackhole: boolean;
 }
+export type PermissionPane = "screenCapture" | "accessibility" | "audioCapture";
 export const permissions = () => invoke<Permissions>("permissions");
-export const openPrivacyPane = (pane: keyof Permissions) => invoke<void>("open_privacy_pane", { pane });
+export const openPrivacyPane = (pane: PermissionPane) => invoke<void>("open_privacy_pane", { pane });
 export const about = () => invoke<{ version: string; notice: string }>("about");
 export interface UpdateInfo {
   agent: string | null;

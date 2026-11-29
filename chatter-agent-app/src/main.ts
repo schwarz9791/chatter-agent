@@ -28,15 +28,19 @@ import {
   mascotSettingsSet,
   mascotState,
   mascotVersion,
+  openBlackholePage,
   openPrivacyPane,
   permissions,
   pickVrm,
   screenAudio,
   screenAudioSet,
+  screenMic,
+  screenMicSet,
   screenPeers,
   screenRevoke,
   updateInfo,
   updateSetAuto,
+  type PermissionPane,
   type Permissions,
   type ScreenAudio,
   type UpdateInfo,
@@ -64,6 +68,7 @@ let selectedMotion = "";
 let peers: ScreenPeer[] = [];
 let perms: Permissions | null = null;
 let audioMode: ScreenAudio = "remote";
+let micOn = false;
 
 /** 行ごとの一時的な注記（失敗理由など）。成功すると消える */
 const flash: Record<string, string> = {};
@@ -287,6 +292,23 @@ async function setAudioMode(mode: ScreenAudio): Promise<void> {
   render();
 }
 
+async function loadMic(): Promise<void> {
+  micOn = await screenMic().catch(() => micOn);
+}
+
+async function setMic(enabled: boolean): Promise<void> {
+  try {
+    await screenMicSet(enabled);
+    delete flash.screenMic;
+    warn.delete("screenMic");
+  } catch (e) {
+    flash.screenMic = String(e);
+    warn.add("screenMic");
+  }
+  await loadMic();
+  render();
+}
+
 async function loadPerms(): Promise<void> {
   perms = await permissions().catch(() => null);
 }
@@ -301,6 +323,7 @@ async function reloadAll(): Promise<void> {
     loadPeers(),
     loadPerms(),
     loadAudioMode(),
+    loadMic(),
   ]);
   render();
 }
@@ -525,7 +548,7 @@ function build(): void {
 
   // 画面共有タブ
   s = section(screen, () => t.sectionPermissions);
-  const panes: [string, keyof Permissions, () => string, () => string][] = [
+  const panes: [string, PermissionPane, () => string, () => string][] = [
     ["permScreen", "screenCapture", () => t.permScreenLabel, () => t.permScreenNote],
     ["permAx", "accessibility", () => t.permAxLabel, () => t.permAxNote],
     ["permAudio", "audioCapture", () => t.permAudioLabel, () => t.permAudioNote],
@@ -557,6 +580,32 @@ function build(): void {
   const audioSelect = select((v) => void setAudioMode(v as ScreenAudio));
   ui.screenAudio = audioSelect;
   row(s, "screenAudio", () => t.screenAudioLabel, [audioSelect], { staticNote: () => t.screenAudioNote });
+
+  const micCheck = checkbox((v) => void setMic(v));
+  ui.screenMic = micCheck;
+  row(s, "screenMic", () => t.screenMicLabel, [micCheck], { staticNote: () => t.screenMicNote });
+
+  // BlackHole が無いと、マイクは送られても行き先が無い
+  const blackholeState = el("span", "perm-state");
+  const blackholeOpen = el("button");
+  updaters.push(() => {
+    const missing = perms?.blackhole === false;
+    blackholeState.textContent = perms == null ? "—" : missing ? t.blackholeMissing : t.blackholeFound;
+    blackholeState.classList.toggle("warn", missing);
+    blackholeOpen.textContent = t.blackholeGet;
+    blackholeOpen.hidden = !missing;
+  });
+  blackholeOpen.addEventListener("click", () => {
+    delete flash.screenMicDevice;
+    warn.delete("screenMicDevice");
+    void openBlackholePage()
+      .catch((e) => {
+        flash.screenMicDevice = String(e);
+        warn.add("screenMicDevice");
+      })
+      .then(render);
+  });
+  row(s, "screenMicDevice", () => t.blackholeLabel, [blackholeState, blackholeOpen]);
 
   s = section(screen, () => t.sectionPeers);
   const peerList = el("div", "peers");
@@ -709,6 +758,7 @@ function render(): void {
     ],
     audioMode,
   );
+  (ui.screenMic as HTMLInputElement).checked = micOn;
   (ui.autoCheck as HTMLInputElement).checked = updates.auto;
   (ui.idle as HTMLInputElement).checked = mascotGet(mascot, "character.idleMotion");
   (ui.gaze as HTMLInputElement).checked = mascotGet(mascot, "character.cursorGaze");

@@ -37,16 +37,16 @@ use objc2_foundation::{NSArray, NSNumber};
 use super::Hub;
 use crate::ScreenAudio;
 
-const SAMPLE_RATE: f64 = 48_000.0;
+pub(super) const SAMPLE_RATE: f64 = 48_000.0;
 const CHANNELS: u32 = 2;
 const BIT_RATE: u32 = 128_000;
 /// `kMPEG4Object_AAC_LC`
-const AAC_LC: u32 = 2;
-const AAC_FRAME_SAMPLES: u32 = 1024;
+pub(super) const AAC_LC: u32 = 2;
+pub(super) const AAC_FRAME_SAMPLES: u32 = 1024;
 /// 1 パケットの上限（2ch の AAC の最大長に余裕を足した値）。
 const PACKET_CAPACITY: usize = 2048;
 /// 入力が尽きたことをコンバータへ伝える私的な状態値。エラーではない。
-const NEED_MORE_INPUT: i32 = 0x6e6d_6474;
+pub(super) const NEED_MORE_INPUT: i32 = 0x6e6d_6474;
 
 pub fn available() -> bool {
     objc2::available!(macos = 14.2)
@@ -120,9 +120,10 @@ pub fn request(done: impl Fn() + 'static) {
 
 // ── エンコード ──
 
-/// 取得した PCM をステレオの AAC-LC にする。
-struct Aac {
+/// 取得した PCM を AAC-LC にする。画面の音はステレオ。
+pub(super) struct Aac {
     converter: AudioConverterRef,
+    channels: u32,
     /// 入力は常に float32 のインターリーブ。
     pending: Vec<f32>,
     vbr: bool,
@@ -131,6 +132,7 @@ struct Aac {
 unsafe impl Send for Aac {}
 
 struct Feed {
+    channels: u32,
     data: *const f32,
     frames: usize,
     used: usize,
@@ -153,9 +155,9 @@ unsafe extern "C-unwind" fn feed(
     }
     list.mNumberBuffers = 1;
     list.mBuffers[0] = AudioBuffer {
-        mNumberChannels: CHANNELS,
-        mDataByteSize: (n * CHANNELS as usize * 4) as u32,
-        mData: unsafe { feed.data.add(feed.used * CHANNELS as usize) } as *mut c_void,
+        mNumberChannels: feed.channels,
+        mDataByteSize: (n * feed.channels as usize * 4) as u32,
+        mData: unsafe { feed.data.add(feed.used * feed.channels as usize) } as *mut c_void,
     };
     feed.used += n;
     unsafe { *packets.as_ptr() = n as u32 };
@@ -164,14 +166,18 @@ unsafe extern "C-unwind" fn feed(
 
 impl Aac {
     fn new(sample_rate: f64) -> Result<Self, String> {
+        Self::with_channels(sample_rate, CHANNELS)
+    }
+
+    pub(super) fn with_channels(sample_rate: f64, channels: u32) -> Result<Self, String> {
         let mut source = AudioStreamBasicDescription {
             mSampleRate: sample_rate,
             mFormatID: kAudioFormatLinearPCM,
             mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
-            mBytesPerPacket: CHANNELS * 4,
+            mBytesPerPacket: channels * 4,
             mFramesPerPacket: 1,
-            mBytesPerFrame: CHANNELS * 4,
-            mChannelsPerFrame: CHANNELS,
+            mBytesPerFrame: channels * 4,
+            mChannelsPerFrame: channels,
             mBitsPerChannel: 32,
             mReserved: 0,
         };
@@ -182,7 +188,7 @@ impl Aac {
             mBytesPerPacket: 0,
             mFramesPerPacket: AAC_FRAME_SAMPLES,
             mBytesPerFrame: 0,
-            mChannelsPerFrame: CHANNELS,
+            mChannelsPerFrame: channels,
             mBitsPerChannel: 0,
             mReserved: 0,
         };
@@ -199,6 +205,7 @@ impl Aac {
         }
         let mut aac = Aac {
             converter,
+            channels,
             pending: Vec::new(),
             vbr: false,
         };
@@ -229,12 +236,17 @@ impl Aac {
         }
     }
 
-    /// インターリーブのステレオを渡し、できあがったパケットを 1 つずつ `sink` に渡す。
-    fn encode(&mut self, samples: &[f32], mut sink: impl FnMut(&[u8])) -> Result<(), String> {
+    /// インターリーブの PCM を渡し、できあがったパケットを 1 つずつ `sink` に渡す。
+    pub(super) fn encode(
+        &mut self,
+        samples: &[f32],
+        mut sink: impl FnMut(&[u8]),
+    ) -> Result<(), String> {
         self.pending.extend_from_slice(samples);
         let mut feed_state = Feed {
             data: self.pending.as_ptr(),
-            frames: self.pending.len() / CHANNELS as usize,
+            channels: self.channels,
+            frames: self.pending.len() / self.channels as usize,
             used: 0,
         };
         let mut packet = [0u8; PACKET_CAPACITY];
@@ -242,7 +254,7 @@ impl Aac {
             let mut list = AudioBufferList {
                 mNumberBuffers: 1,
                 mBuffers: [AudioBuffer {
-                    mNumberChannels: CHANNELS,
+                    mNumberChannels: self.channels,
                     mDataByteSize: PACKET_CAPACITY as u32,
                     mData: packet.as_mut_ptr().cast(),
                 }],
@@ -276,7 +288,8 @@ impl Aac {
                 e => break Err(format!("AudioConverterFillComplexBuffer failed ({e})")),
             }
         };
-        self.pending.drain(..feed_state.used * CHANNELS as usize);
+        self.pending
+            .drain(..feed_state.used * self.channels as usize);
         result
     }
 
@@ -345,7 +358,7 @@ type IoBlock = dyn Fn(
 );
 type DestroyTap = unsafe extern "C-unwind" fn(AudioObjectID) -> i32;
 
-fn symbol(name: &CStr) -> Option<NonNull<c_void>> {
+pub(super) fn symbol(name: &CStr) -> Option<NonNull<c_void>> {
     NonNull::new(unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) })
 }
 
@@ -409,7 +422,13 @@ impl Tap {
             _queue: None,
         };
 
-        let excluded: Retained<NSArray<NSNumber>> = NSArray::new();
+        // 自分の出力（BlackHole へ書く音）を取り直して端末へ返さず、タップのミュートで黙らせもしない。
+        // プロセスオブジェクトが引けないときは除外しない。
+        let excluded: Retained<NSArray<NSNumber>> =
+            match super::hal::process_object(std::process::id() as i32) {
+                Some(own) => NSArray::from_retained_slice(&[NSNumber::new_u32(own)]),
+                None => NSArray::new(),
+            };
         let description = unsafe {
             CATapDescription::initStereoGlobalTapButExcludeProcesses(
                 CATapDescription::alloc(),

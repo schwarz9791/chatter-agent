@@ -28,11 +28,14 @@ import {
   mascotSettingsSet,
   mascotState,
   mascotVersion,
+  openPrivacyPane,
+  permissions,
   pickVrm,
   screenPeers,
   screenRevoke,
   updateInfo,
   updateSetAuto,
+  type Permissions,
   type UpdateInfo,
   serverJson,
   serverRequest,
@@ -56,6 +59,7 @@ let mascotRunning = false;
 let motions: string[] | null = null;
 let selectedMotion = "";
 let peers: ScreenPeer[] = [];
+let perms: Permissions | null = null;
 
 /** 行ごとの一時的な注記（失敗理由など）。成功すると消える */
 const flash: Record<string, string> = {};
@@ -84,11 +88,11 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""):
   return e;
 }
 
-function section(title: () => string): HTMLElement {
+function section(parent: HTMLElement, title: () => string): HTMLElement {
   const h = el("h2");
   const s = el("section");
   updaters.push(() => (h.textContent = title()));
-  document.getElementById("app")!.append(h, s);
+  parent.append(h, s);
   return s;
 }
 
@@ -262,6 +266,10 @@ async function revokePeer(fingerprint: string): Promise<void> {
   render();
 }
 
+async function loadPerms(): Promise<void> {
+  perms = await permissions().catch(() => null);
+}
+
 async function reloadAll(): Promise<void> {
   await Promise.all([
     loadConfig(),
@@ -270,6 +278,7 @@ async function reloadAll(): Promise<void> {
     loadMascotVersion(),
     loadUpdateInfo(),
     loadPeers(),
+    loadPerms(),
   ]);
   render();
 }
@@ -314,8 +323,38 @@ async function setMascot(key: MascotKey, value: unknown, rowId: string): Promise
 const ui: Record<string, HTMLInputElement | HTMLSelectElement | HTMLButtonElement | HTMLElement> = {};
 
 function build(): void {
+  const app = document.getElementById("app")!;
+  const tabs = [
+    { id: "general", label: () => t.tabGeneral },
+    { id: "screen", label: () => t.tabScreen },
+  ].map((d) => {
+    const tab = el("button");
+    tab.id = `tab-${d.id}`;
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-controls", `panel-${d.id}`);
+    const panel = el("div");
+    panel.id = `panel-${d.id}`;
+    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("aria-labelledby", tab.id);
+    updaters.push(() => (tab.textContent = d.label()));
+    return { tab, panel };
+  });
+  const show = (i: number) =>
+    tabs.forEach((x, j) => {
+      x.tab.setAttribute("aria-selected", String(i === j));
+      x.panel.hidden = i !== j;
+    });
+  tabs.forEach((x, i) => x.tab.addEventListener("click", () => show(i)));
+  show(0);
+  const tablist = el("div");
+  tablist.setAttribute("role", "tablist");
+  tablist.append(...tabs.map((x) => x.tab));
+  app.append(tablist, ...tabs.map((x) => x.panel));
+  const general = tabs[0].panel;
+  const screen = tabs[1].panel;
+
   // キャラクター
-  let s = section(() => t.sectionCharacter);
+  let s = section(general, () => t.sectionCharacter);
   const vrmBtn = el("button");
   const vrmName = el("span");
   ui.vrmBtn = vrmBtn;
@@ -352,7 +391,7 @@ function build(): void {
   row(s, "resetWin", () => "", [resetWin]);
 
   // オーディオ
-  s = section(() => t.sectionAudio);
+  s = section(general, () => t.sectionAudio);
   const engine = select((v) => void onEngine(v));
   ui.engine = engine;
   row(s, "engine", () => t.ttsEngine, [engine], { server: true, envKey: () => "ttsEngine" });
@@ -395,7 +434,7 @@ function build(): void {
   row(s, "test", () => "", [test], { server: true });
 
   // モーション
-  s = section(() => t.sectionMotion);
+  s = section(general, () => t.sectionMotion);
   const flags: [string, MascotKey, () => string][] = [
     ["idle", "character.idleMotion", () => t.idleMotion],
     ["gaze", "character.cursorGaze", () => t.cursorGaze],
@@ -419,7 +458,7 @@ function build(): void {
   row(s, "motion", () => t.previewMotion, [motion, play], { staticNote: () => t.previewNote });
 
   // AI要約
-  s = section(() => t.sectionAiSummary);
+  s = section(general, () => t.sectionAiSummary);
   const sum = checkbox((v) => void patch("aiSummaryEnabled", v, "sum"));
   ui.sum = sum;
   row(s, "sum", () => t.summarizeLongMessages, [sum], {
@@ -436,7 +475,7 @@ function build(): void {
   });
 
   // 感情判定
-  s = section(() => t.sectionEmotion);
+  s = section(general, () => t.sectionEmotion);
   const emo = select((v) => void patch("emotionClassifier", v, "emo"));
   ui.emo = emo;
   row(s, "emo", () => t.emotionEngine, [emo], {
@@ -446,19 +485,42 @@ function build(): void {
   });
 
   // ショートカット
-  s = section(() => t.sectionShortcuts);
+  s = section(general, () => t.sectionShortcuts);
   hotKeyRow(s, "mute", "audio.muteHotKey", "ui.hideHotKey", () => t.hotKeyMute, () => t.hotKeyHide);
   hotKeyRow(s, "hide", "ui.hideHotKey", "audio.muteHotKey", () => t.hotKeyHide, () => t.hotKeyMute);
 
-  // 画面共有
-  s = section(() => t.sectionScreen);
-  const peerList = el("div");
+  // 画面共有タブ
+  s = section(screen, () => t.sectionPermissions);
+  const panes: [string, "screenCapture" | "accessibility", () => string, () => string][] = [
+    ["permScreen", "screenCapture", () => t.permScreenLabel, () => t.permScreenNote],
+    ["permAx", "accessibility", () => t.permAxLabel, () => t.permAxNote],
+  ];
+  for (const [id, pane, label, note] of panes) {
+    const state = el("span", "perm-state");
+    const open = el("button");
+    ui[id] = state;
+    updaters.push(() => (open.textContent = t.openSystemSettings));
+    open.addEventListener("click", () => {
+      delete flash[id];
+      warn.delete(id);
+      void openPrivacyPane(pane)
+        .catch((e) => {
+          flash[id] = String(e);
+          warn.add(id);
+        })
+        .then(render);
+    });
+    row(s, id, label, [state, open], { staticNote: () => (perms && !perms[pane] ? note() : "") });
+  }
+
+  s = section(screen, () => t.sectionPeers);
+  const peerList = el("div", "peers");
   ui.peers = peerList;
   s.append(peerList);
   row(s, "screenPeers", () => "", [], { staticNote: () => t.screenPeersNote });
 
   // リセット
-  s = section(() => t.sectionReset);
+  s = section(general, () => t.sectionReset);
   const reset = el("button");
   ui.reset = reset;
   updaters.push(() => (reset.textContent = t.resetAll));
@@ -466,7 +528,7 @@ function build(): void {
   row(s, "reset", () => "", [reset], { staticNote: () => t.resetAllNote });
 
   // について。節は常に出る。マスコットの行は .app が見つからなければ「—」。
-  s = section(() => t.sectionAbout);
+  s = section(general, () => t.sectionAbout);
   const version = el("span", "val");
   row(s, "aboutVersion", () => t.aboutVersion, [version], {
     staticNote: () => (updates.agent ? t.aboutNewVersion(updates.agent) : ""),
@@ -634,6 +696,15 @@ function render(): void {
 
   const vrm = mascotGet(mascot, "character.vrm");
   ui.vrmName.textContent = vrm || t.bundledModelNote;
+
+  for (const [id, pane] of [
+    ["permScreen", "screenCapture"],
+    ["permAx", "accessibility"],
+  ] as const) {
+    const ok = perms?.[pane];
+    ui[id].textContent = ok === undefined ? "—" : ok ? t.permAllowed : t.permNotAllowed;
+    ui[id].classList.toggle("warn", ok === false);
+  }
 
   renderPeers();
 

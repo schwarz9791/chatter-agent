@@ -61,6 +61,12 @@ export const mascotRequest = (kind: "resetWindow" | "playMotion", id?: string) =
   invoke<void>("mascot_request", { kind, id });
 export const screenPeers = () => invoke<ScreenPeer[]>("screen_peers");
 export const screenRevoke = (fingerprint: string) => invoke<void>("screen_revoke", { fingerprint });
+export interface Permissions {
+  screenCapture: boolean;
+  accessibility: boolean;
+}
+export const permissions = () => invoke<Permissions>("permissions");
+export const openPrivacyPane = (pane: "screenCapture" | "accessibility") => invoke<void>("open_privacy_pane", { pane });
 export const about = () => invoke<{ version: string; notice: string }>("about");
 export interface UpdateInfo {
   agent: string | null;

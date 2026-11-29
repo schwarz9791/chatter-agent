@@ -1461,7 +1461,7 @@ OPAQUE で値を届けて戻せば、部屋だけを暗くできる。5 段す�
 遅延の測り方と、数字に含まれていないもの:
 
 - 検証ページのミリ秒時計とエミュレータの窓を同じ `screencapture` に写し、時計の差を読んだ
-- エミュレータは同じ Mac の上なので、ffmpeg を `127.0.0.1` で待ち受けて `10.0.2.2` から繋いだ。**LAN は通っていない。** 実機の遅れは [#254](https://github.com/schwarz9791/chatter-agent/issues/254)
+- エミュレータは同じ Mac の上なので、ffmpeg を `127.0.0.1` で待ち受けて `10.0.2.2` から繋いだ。**LAN は通っていない。** 実機の遅れは下「実機の遅れ」
 - 受信側は次のフレームの先頭が届いてから今のフレームを送るので、1フレーム分の遅れを含む
 - `-framerate 30` だけで計測用の PNG も同時に書き出した最初の配信は、受信が 55fps 前後で回り、44 秒遅れた。`fps=30` フィルタを足して PNG の出力を外すと解消した。同時に変えたので、どちらが原因かは切り分けていない
 
@@ -1486,6 +1486,60 @@ Mac が黙ったときの 6 秒の期限（`kill -STOP`）がすべて通った�
 キューの規則は `screen/wire.rs` のテストだけで見ている（LAN と実機では確かめていない）。
 
 ★ エミュレータのマスコットも server に繋がるので、Mac のマスコットと文を取り合う。確認の間だけにして、後で片方に戻す。
+
+### 実機の遅れ（[#254](https://github.com/schwarz9791/chatter-agent/issues/254)）
+
+**Aura の `c2.qti.avc` は、`vendor.qti-ext-dec-picture-order.enable` を指定しないと 5 フレーム前後溜めてから出す**（1 台で測った結果）。
+Mac のストリームが並べ替えなしを宣言していないので、規格上は溜めてよい（→ 下「Mac のストリームの SPS」）。picture-order は、それを無視して復号した順に出させる Qualcomm 独自の指定で、指定すると受け取ってすぐに出る。
+low-latency を宣言したデコーダーを選んで `KEY_LOW_LATENCY` を渡すだけでは、縮まなかった。
+
+測定条件（2026-11-29）:
+
+| 項目 | 値 |
+|---|---|
+| 端末 | XREAL Aura（adb では `Android_XR_Puck`、Android 14） |
+| Mac | MacBook Pro（Apple M1 Max）、macOS 27.2.1、ChatterAgent の開発ビルド（`screen/` は a395d5e と同じ） |
+| 映像 | ブラウザの窓（ミリ秒の時計）、H.264 Main、並べ替えなし、約 30fps |
+| 回線 | Wi-Fi の LAN |
+
+Aura の H.264 デコーダー（`/vendor/etc/media_codecs_niobe*.xml`）。`createDecoderByType` は先頭の通常版を選ぶ:
+
+| デコーダー | `low-latency` |
+|---|---|
+| `c2.qti.avc.decoder` | なし |
+| `c2.qti.avc.decoder.low_latency` | あり |
+| `c2.qti.avc.decoder.secure` | あり（`secure-playback` が必須なので `REGULAR_CODECS` に入らない） |
+
+フレームを読み終えてから `dequeueOutputBuffer` で出てくるまでの時間（60 フレームごとの平均）:
+
+| 構成 | 平均 |
+|---|---|
+| `c2.qti.avc.decoder` + `KEY_LOW_LATENCY` | 167〜174ms |
+| `c2.qti.avc.decoder.low_latency` + `KEY_LOW_LATENCY` | 167〜174ms |
+| `c2.qti.avc.decoder` + `KEY_LOW_LATENCY` + picture-order | 5〜10ms（ほとんどは 5〜6ms） |
+| `c2.qti.avc.decoder.low_latency` + `KEY_LOW_LATENCY` + picture-order | 3〜5ms |
+
+- `KEY_LOW_LATENCY` は「規格が求める以上には溜めない」という指定なので、並べ替えなしを宣言していないストリームには効かない。low_latency 版には `algo.low-latency.value = 1` として届いていた（`CCodecConfig` のログ）が、縮まなかった
+- `vendor.qti-ext-dec-low-latency.enable` は、low_latency 版の `getSupportedVendorParameters()` に無い。渡しても反映されない
+- Mac は並べ替えずに符号化する（`AllowFrameReordering` が false）ので、復号した順に出させても表示の順は崩れない
+- **low_latency 版は選ばない。** 速くなるのは 2ms ほどで、フレームの間隔（約 33ms）より十分小さい。`createDecoderByType` は確保に失敗すると次の候補を試すが、`createByCodecName` で名指しすると試さない（Aura の `libstagefright.so` にも `try next one` のログがある）。low_latency 版はシステムも使う（スクリーンショットを撮ると、システムのプロセスが `c2.qti.hevc.decoder.low_latency` を確保した）
+- `XR_Glasses`（`c2.goldfish.h264.decoder`）では、picture-order は設定の差分に出ず（無視される）、映像は今までどおり映る
+- 測ったのは一時的なコード（main には入れていない）。PTS を受け取った時刻にして、出力の `presentationTimeUs` との差を取った
+- グラスのスクリーンショットで Mac の画面と板の時計を比べると、板は通常版で 135ms、low_latency 版で 84ms 遅れていた。low_latency 版に picture-order を足すと、逆に板が 102ms 先を表示した。Mac の画面はパススルーのカメラ越しに写るので、カメラの遅れのぶん古く見える。どれも 1 枚だけなので、差の大きさは比べる根拠にしない
+- low_latency 版に picture-order を足した後、ターミナルの窓を映して打鍵すると、反映の遅れは気にならなかった（目視）
+
+Mac のストリームの SPS。ChatterAgent と同じ設定（RealTime、並べ替えなし、Main、約 30fps）で、ffmpeg の `h264_videotoolbox` から 1920×1200 を符号化し、`trace_headers` で見た:
+
+| 入力 | `vui_parameters_present_flag` | `bitstream_restriction_flag` |
+|---|---|---|
+| 色の情報なし | 0 | （VUI が無い） |
+| BT.709 の色の情報あり | 1 | 0 |
+
+どちらも Main（`profile_idc` 77）、`level_idc` 50、`max_num_ref_frames` 1。ffmpeg 経由なので ChatterAgent の実ストリームそのものではないが、SPS は VideoToolbox が書く。
+`AllowFrameReordering` を false にしても、`max_num_reorder_frames` は書かれない。Qualcomm 以外のデコーダーで同じ遅れが出たら、Mac 側で SPS に足す（[#284](https://github.com/schwarz9791/chatter-agent/issues/284)）。
+
+★ `Buffer item consumer returned null buffer` は、板を作った直後（デコーダーを作る前）から、アプリのプロセスが毎秒 30〜40 回出す。
+どの構成でも出て、遅れが縮んでも減らないので、遅れとは関係ない。
 
 ### Spatial Containers で既製アプリと並べる（[#243](https://github.com/schwarz9791/chatter-agent/issues/243)）
 

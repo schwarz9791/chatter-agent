@@ -306,9 +306,13 @@ public final class ScreenReceiver {
             MediaFormat format = MediaFormat.createVideoFormat("video/avc", w, h);
             format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
             format.setInteger(MediaFormat.KEY_PRIORITY, 0);
+            // Mac のストリームは並べ替えなしを宣言しないので、デコーダーは規格上フレームを溜めてよい。Qualcomm には
+            // 復号した順に出させる。Mac は並べ替えずに符号化するので、表示の順は崩れない。知らないデコーダーはこのキーを無視する
+            format.setInteger("vendor.qti-ext-dec-picture-order.enable", 1);
             // 文字の多い画面のキーフレームは大きい。入らないと繋ぎ直しを繰り返す
             format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, w * h);
             final MediaCodec c = MediaCodec.createDecoderByType("video/avc");
+            Log.i(TAG, LOG + "decoder " + c.getName());
             codec = c;
             c.configure(format, s, null, 0);
             c.start();

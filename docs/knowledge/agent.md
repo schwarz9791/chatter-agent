@@ -385,3 +385,21 @@ TCC（画面収録・アクセシビリティ）は、許可した時点の desi
 macOS の `openssl req -x509`（LibreSSL）は、拡張を指定しないと X.509 **v1** を作る。rustls の検証は v1 を
 `UnsupportedCertVersion` で拒否する。動作確認に使う自作の証明書は `x509_extensions` で v3 にすること。
 Android Keystore の証明書はそのまま通る。
+
+## プロセスタップは、何かが鳴り出すまで何も返さない
+
+Mac 全体の音を取るタップ（→ [`../agent.md`](../agent.md)「画面共有」の「音」）は、集約デバイスを作って IOProc を
+始めた時点では、バッファを 1 つも返さない。どこかのプロセスが音を出し始めてから届き始める。coreaudiod のログでは、
+`Starting tap after waiting for writers` の後に IO が始まる。設定を切り替えてタップを作り直すと、そのたびにまた待つ。
+**「届かない＝取れていない」と決めつけないこと。** Mac で音を鳴らしてから確かめる。
+
+- 2026-11-29（macOS 27.2.1。MacBook Pro（Apple M1 Max）の内蔵スピーカー。自己署名の証明書で署名したワークツリーのビルド。
+  端末は XREAL Aura、同じ LAN の Wi-Fi）:
+  - 端末が繋がって集約デバイスが有効になってから、Mac で音を鳴らすまでの約 3 分、何も届かなかった
+  - システムオーディオ録音の許可は、coreaudiod が ChatterAgent の代わりに tccd へ問い合わせる
+    （`function="TCCAccessRequest"`、`service="kTCCServiceAudioCapture"`、`target_token` が ChatterAgent の pid）。
+    許可済みなら `AUTHREQ_RESULT` が `authValue=2`
+  - 「端末だけで鳴らす」「両方で鳴らす」「送らない」の切り替え、共有を止めたときの戻り、設定窓の許可の表示と
+    `Privacy_AudioCapture` のページはすべて期待どおりだった。端末で聞こえる遅れは気にならなかった
+- `AudioConverter` の AAC-LC（128kbps）は VariableConstrained を受け付ける。単体テストの入力では、無音のパケットが
+  6 バイト、440Hz の正弦波が 98 バイトだった

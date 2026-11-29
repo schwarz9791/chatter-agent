@@ -205,7 +205,8 @@ export const JA: Text = {
   screenAudioOff: "送らない",
   screenAudioRemote: "端末だけで鳴らす",
   screenAudioBoth: "端末とこちらの両方で鳴らす",
-  screenAudioNote: "「端末だけで鳴らす」と、共有している間はこちらから音が出ません",
+  screenAudioNote:
+    "「端末だけで鳴らす」では、端末が繋がっている間はこちらから音が出ません。切れるとこちらで鳴るので、こちらをミュートしておくと確実です",
   screenPeersEmpty: "許可している端末はありません",
   screenPeersNote: "許可した端末は、画面を共有している間、確認なしで画面を見られます",
   screenRevoke: "解除",
@@ -335,7 +336,8 @@ export const EN: Text = {
   screenAudioOff: "Don't send",
   screenAudioRemote: "Play on the device only",
   screenAudioBoth: "Play on the device and here",
-  screenAudioNote: "With “Play on the device only”, this side is silent while you are sharing.",
+  screenAudioNote:
+    "With “Play on the device only”, this side is silent while the device is connected. If it disconnects, the sound plays here, so mute this side to be sure.",
   screenPeersEmpty: "No devices are allowed",
   screenPeersNote: "Allowed devices can see the screen without asking while you are sharing it",
   screenRevoke: "Revoke",

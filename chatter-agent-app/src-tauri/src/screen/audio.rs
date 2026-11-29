@@ -17,17 +17,14 @@ use objc2_audio_toolbox::{
     AudioConverterNew, AudioConverterRef, AudioConverterSetProperty,
 };
 use objc2_core_audio::{
-    kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceMainSubDeviceKey,
-    kAudioAggregateDeviceNameKey, kAudioAggregateDeviceSubDeviceListKey,
+    kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceNameKey,
     kAudioAggregateDeviceTapAutoStartKey, kAudioAggregateDeviceTapListKey,
-    kAudioAggregateDeviceUIDKey, kAudioDevicePropertyDeviceUID,
-    kAudioHardwarePropertyDefaultSystemOutputDevice, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal, kAudioSubDeviceUIDKey, kAudioSubTapDriftCompensationKey,
-    kAudioSubTapUIDKey, kAudioTapPropertyFormat, AudioDeviceCreateIOProcIDWithBlock,
-    AudioDeviceDestroyIOProcID, AudioDeviceIOProcID, AudioDeviceStart, AudioDeviceStop,
-    AudioHardwareCreateAggregateDevice, AudioHardwareDestroyAggregateDevice,
-    AudioObjectGetPropertyData, AudioObjectID, AudioObjectPropertyAddress, CATapDescription,
-    CATapMuteBehavior,
+    kAudioAggregateDeviceUIDKey, kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
+    kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey, kAudioTapPropertyFormat,
+    AudioDeviceCreateIOProcIDWithBlock, AudioDeviceDestroyIOProcID, AudioDeviceIOProcID,
+    AudioDeviceStart, AudioDeviceStop, AudioHardwareCreateAggregateDevice,
+    AudioHardwareDestroyAggregateDevice, AudioObjectGetPropertyData, AudioObjectID,
+    AudioObjectPropertyAddress, CATapDescription, CATapMuteBehavior,
 };
 use objc2_core_audio_types::{
     kAudioFormatFlagIsFloat, kAudioFormatFlagIsNonInterleaved, kAudioFormatFlagIsPacked,
@@ -312,8 +309,13 @@ impl Drop for Aac {
 }
 
 /// 取得したバッファをインターリーブのステレオにして `out` へ足す。形が合わなければ `false`。
+/// 集約デバイスの入力は、タップのぶんが末尾に並ぶ。
 fn interleave_into(out: &mut Vec<f32>, buffers: &[&[f32]], non_interleaved: bool) -> bool {
-    match (non_interleaved, buffers) {
+    let tap = if non_interleaved { 2 } else { 1 };
+    let Some(at) = buffers.len().checked_sub(tap) else {
+        return false;
+    };
+    match (non_interleaved, &buffers[at..]) {
         (true, [left, right]) => {
             let n = left.len().min(right.len());
             out.reserve(n * 2);
@@ -378,7 +380,7 @@ fn cf(s: &CStr) -> CFRetained<CFString> {
 /// 動いている間だけ Mac の音を取り、AAC のフレームを `Hub::push_audio` へ流す。
 /// 破棄すると止まり、ミュートも戻る。
 pub struct Tap {
-    destroy_tap: Option<DestroyTap>,
+    destroy_tap: DestroyTap,
     tap: AudioObjectID,
     aggregate: AudioObjectID,
     io_proc: AudioDeviceIOProcID,
@@ -398,7 +400,7 @@ impl Tap {
             .map(|p| unsafe { std::mem::transmute::<*mut c_void, DestroyTap>(p.as_ptr()) })
             .ok_or("process taps are unavailable")?;
         let mut this = Tap {
-            destroy_tap: Some(destroy),
+            destroy_tap: destroy,
             tap: 0,
             aggregate: 0,
             io_proc: None,
@@ -428,24 +430,8 @@ impl Tap {
         }
         let tap_uid = CFString::from_str(&unsafe { description.UUID().UUIDString() }.to_string());
 
-        let mut output: AudioObjectID = 0;
-        property(
-            1, // kAudioObjectSystemObject
-            kAudioHardwarePropertyDefaultSystemOutputDevice,
-            &mut output,
-        )?;
-        let mut uid_ptr: *const CFString = null();
-        property(output, kAudioDevicePropertyDeviceUID, &mut uid_ptr)?;
-        let output_uid = NonNull::new(uid_ptr as *mut CFString)
-            .map(|p| unsafe { CFRetained::from_raw(p) })
-            .ok_or("no output device")?;
-
         let yes = CFBoolean::new(true);
         let no = CFBoolean::new(false);
-        let sub_device = CFDictionary::<CFString, CFType>::from_slices(
-            &[&*cf(kAudioSubDeviceUIDKey)],
-            &[output_uid.as_ref()],
-        );
         let sub_tap = CFDictionary::<CFString, CFType>::from_slices(
             &[
                 &*cf(kAudioSubTapDriftCompensationKey),
@@ -453,30 +439,27 @@ impl Tap {
             ],
             &[yes.as_ref(), tap_uid.as_ref()],
         );
-        let devices = CFArray::from_retained_objects(&[sub_device]);
         let taps = CFArray::from_retained_objects(&[sub_tap]);
         let aggregate_uid =
             CFString::from_str(&format!("chatter-agent.tap.{}", std::process::id()));
         let name = CFString::from_static_str("ChatterAgent audio tap");
+        // 出力機器はサブデバイスに入れない。入れるとその機器の入力も IO で開き（マイク付きの機器ならマイクを開く）、
+        // 入力のストリームに混ざる。
         let aggregate_description = CFDictionary::<CFString, CFType>::from_slices(
             &[
                 &*cf(kAudioAggregateDeviceNameKey),
                 &*cf(kAudioAggregateDeviceUIDKey),
-                &*cf(kAudioAggregateDeviceMainSubDeviceKey),
                 &*cf(kAudioAggregateDeviceIsPrivateKey),
                 &*cf(c"stacked"),
                 &*cf(kAudioAggregateDeviceTapAutoStartKey),
-                &*cf(kAudioAggregateDeviceSubDeviceListKey),
                 &*cf(kAudioAggregateDeviceTapListKey),
             ],
             &[
                 name.as_ref(),
                 aggregate_uid.as_ref(),
-                output_uid.as_ref(),
                 yes.as_ref(),
                 no.as_ref(),
                 yes.as_ref(),
-                devices.as_ref(),
                 taps.as_ref(),
             ],
         );
@@ -598,8 +581,8 @@ impl Drop for Tap {
             if self.aggregate != 0 {
                 AudioHardwareDestroyAggregateDevice(self.aggregate);
             }
-            if let (Some(destroy), true) = (self.destroy_tap, self.tap != 0) {
-                destroy(self.tap);
+            if self.tap != 0 {
+                (self.destroy_tap)(self.tap);
             }
         }
     }
@@ -678,7 +661,26 @@ mod tests {
         out.clear();
         assert!(interleave_into(&mut out, &[&[1.0, 2.0, 3.0]], false));
         assert_eq!(out, [1.0, 2.0]);
-        assert!(!interleave_into(&mut out, &[&[1.0], &[2.0], &[3.0]], true));
+        assert!(!interleave_into(&mut out, &[&[1.0]], true));
         assert!(!interleave_into(&mut out, &[], false));
+    }
+
+    #[test]
+    fn takes_the_tap_from_the_end_of_the_inputs() {
+        // タップより前に並んだ機器の入力は使わない
+        let mut out = Vec::new();
+        assert!(interleave_into(
+            &mut out,
+            &[&[9.0, 9.0], &[1.0, 2.0]],
+            false
+        ));
+        assert_eq!(out, [1.0, 2.0]);
+        out.clear();
+        assert!(interleave_into(
+            &mut out,
+            &[&[9.0, 9.0], &[1.0], &[10.0]],
+            true
+        ));
+        assert_eq!(out, [1.0, 10.0]);
     }
 }

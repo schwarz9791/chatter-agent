@@ -6,6 +6,7 @@ use std::ffi::{c_void, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::{null, null_mut, NonNull};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use block2::{Block, RcBlock};
 use dispatch2::{DispatchQueue, DispatchRetained};
@@ -20,14 +21,16 @@ use objc2_core_audio::{
     kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceMainSubDeviceKey,
     kAudioAggregateDeviceNameKey, kAudioAggregateDeviceSubDeviceListKey,
     kAudioAggregateDeviceTapAutoStartKey, kAudioAggregateDeviceTapListKey,
-    kAudioAggregateDeviceUIDKey, kAudioDevicePropertyDeviceUID,
-    kAudioHardwarePropertyDefaultSystemOutputDevice, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal, kAudioSubDeviceUIDKey, kAudioSubTapDriftCompensationKey,
-    kAudioSubTapUIDKey, kAudioTapPropertyFormat, AudioDeviceCreateIOProcIDWithBlock,
-    AudioDeviceDestroyIOProcID, AudioDeviceIOProcID, AudioDeviceStart, AudioDeviceStop,
-    AudioHardwareCreateAggregateDevice, AudioHardwareDestroyAggregateDevice,
-    AudioObjectGetPropertyData, AudioObjectID, AudioObjectPropertyAddress, CATapDescription,
-    CATapMuteBehavior,
+    kAudioAggregateDeviceUIDKey, kAudioDevicePropertyDeviceUID, kAudioDevicePropertyMute,
+    kAudioDevicePropertyVolumeDecibels, kAudioDevicePropertyVolumeScalar,
+    kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDefaultSystemOutputDevice,
+    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
+    kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject, kAudioSubDeviceUIDKey,
+    kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey, kAudioTapPropertyFormat,
+    AudioDeviceCreateIOProcIDWithBlock, AudioDeviceDestroyIOProcID, AudioDeviceIOProcID,
+    AudioDeviceStart, AudioDeviceStop, AudioHardwareCreateAggregateDevice,
+    AudioHardwareDestroyAggregateDevice, AudioObjectGetPropertyData, AudioObjectID,
+    AudioObjectPropertyAddress, CATapDescription, CATapMuteBehavior,
 };
 use objc2_core_audio_types::{
     kAudioFormatFlagIsFloat, kAudioFormatFlagIsNonInterleaved, kAudioFormatFlagIsPacked,
@@ -50,6 +53,10 @@ const AAC_FRAME_SAMPLES: u32 = 1024;
 const PACKET_CAPACITY: usize = 2048;
 /// 入力が尽きたことをコンバータへ伝える私的な状態値。エラーではない。
 const NEED_MORE_INPUT: i32 = 0x6e6d_6474;
+/// Mac の音量とミュートを読み直す間隔。音量キーを押した手応えが遅れない程度に間引く。
+const GAIN_POLL: Duration = Duration::from_millis(100);
+/// 端末の音量とも掛かって小さく聞こえるので、Mac の音量で下げる幅（dB）を縮める。音量の全域は効いたまま残る。
+const MAC_VOLUME_DB_SCALE: f32 = 0.5;
 
 pub fn available() -> bool {
     objc2::available!(macos = 14.2)
@@ -348,10 +355,26 @@ fn symbol(name: &CStr) -> Option<NonNull<c_void>> {
 }
 
 fn property<T>(object: AudioObjectID, selector: u32, out: &mut T) -> Result<(), String> {
+    property_in(
+        object,
+        selector,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain,
+        out,
+    )
+}
+
+fn property_in<T>(
+    object: AudioObjectID,
+    selector: u32,
+    scope: u32,
+    element: u32,
+    out: &mut T,
+) -> Result<(), String> {
     let mut address = AudioObjectPropertyAddress {
         mSelector: selector,
-        mScope: kAudioObjectPropertyScopeGlobal,
-        mElement: kAudioObjectPropertyElementMain,
+        mScope: scope,
+        mElement: element,
     };
     let mut size = std::mem::size_of::<T>() as u32;
     let status = unsafe {
@@ -369,6 +392,80 @@ fn property<T>(object: AudioObjectID, selector: u32, out: &mut T) -> Result<(), 
     } else {
         Err(format!("AudioObjectGetPropertyData failed ({status})"))
     }
+}
+
+/// 主の要素を持たない機器は、チャンネルごとに持つ。
+fn output_property<T: Default>(device: AudioObjectID, selector: u32) -> Option<T> {
+    [kAudioObjectPropertyElementMain, 1]
+        .into_iter()
+        .find_map(|element| {
+            let mut value = T::default();
+            property_in(
+                device,
+                selector,
+                kAudioObjectPropertyScopeOutput,
+                element,
+                &mut value,
+            )
+            .ok()
+            .map(|_| value)
+        })
+}
+
+/// 取れる音は出力機器の音量とミュートより手前なので、同じだけ下げて Mac の操作を端末にも効かせる。
+fn output_gain() -> f32 {
+    let mut device: AudioObjectID = 0;
+    if property(
+        kAudioObjectSystemObject as AudioObjectID,
+        kAudioHardwarePropertyDefaultOutputDevice,
+        &mut device,
+    )
+    .is_err()
+    {
+        return 1.0;
+    }
+    gain_of(
+        output_property::<u32>(device, kAudioDevicePropertyMute),
+        output_property::<f32>(device, kAudioDevicePropertyVolumeScalar),
+        output_property::<f32>(device, kAudioDevicePropertyVolumeDecibels),
+    )
+}
+
+/// 音量を持たない機器では下げない。
+fn gain_of(mute: Option<u32>, scalar: Option<f32>, decibels: Option<f32>) -> f32 {
+    if mute.is_some_and(|m| m != 0) || scalar.is_some_and(|s| s <= 0.0) {
+        return 0.0;
+    }
+    decibels.map_or(1.0, |db| {
+        10f32.powf(db * MAC_VOLUME_DB_SCALE / 20.0).clamp(0.0, 1.0)
+    })
+}
+
+/// インターリーブのステレオに掛ける。段差で音が割れないよう、バッファの中で `from` から `to` へ均す。
+fn apply_gain(samples: &mut [f32], from: f32, to: f32) {
+    if from == 1.0 && to == 1.0 {
+        return;
+    }
+    let frames = samples.len() / CHANNELS as usize;
+    for (i, frame) in samples
+        .as_chunks_mut::<{ CHANNELS as usize }>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        let g = from + (to - from) * (i + 1) as f32 / frames as f32;
+        for s in frame {
+            *s *= g;
+        }
+    }
+}
+
+/// IOProc の中で持ち回る状態。
+struct Io {
+    aac: Aac,
+    scratch: Vec<f32>,
+    gain: f32,
+    gain_read_at: Instant,
 }
 
 fn cf(s: &CStr) -> CFRetained<CFString> {
@@ -519,7 +616,12 @@ impl Tap {
             hub.log("System audio encoder is using a constant bit rate");
         }
 
-        let state = Mutex::new((aac, Vec::<f32>::new()));
+        let state = Mutex::new(Io {
+            aac,
+            scratch: Vec::new(),
+            gain: output_gain(),
+            gain_read_at: Instant::now(),
+        });
         let sink_hub = hub.clone();
         let block = RcBlock::new(
             move |_now: NonNull<AudioTimeStamp>,
@@ -545,14 +647,23 @@ impl Tap {
                     })
                     .collect();
                     let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                    let (aac, scratch) = &mut *guard;
-                    scratch.clear();
-                    if !interleave_into(scratch, &buffers, non_interleaved) {
+                    let io = &mut *guard;
+                    io.scratch.clear();
+                    if !interleave_into(&mut io.scratch, &buffers, non_interleaved) {
                         sink_hub.audio_failed("unexpected buffer layout");
                         return;
                     }
-                    if let Err(e) =
-                        aac.encode(scratch, |packet| sink_hub.push_audio(packet.to_vec()))
+                    let target = if io.gain_read_at.elapsed() >= GAIN_POLL {
+                        io.gain_read_at = Instant::now();
+                        output_gain()
+                    } else {
+                        io.gain
+                    };
+                    apply_gain(&mut io.scratch, io.gain, target);
+                    io.gain = target;
+                    if let Err(e) = io
+                        .aac
+                        .encode(&io.scratch, |packet| sink_hub.push_audio(packet.to_vec()))
                     {
                         sink_hub.audio_failed(&e);
                     }
@@ -664,6 +775,30 @@ mod tests {
         let rest = &cookie[at + 1..];
         let rest = &rest[rest.iter().take_while(|b| **b == 0x80).count()..];
         assert_eq!(&rest[..3], [0x02, 0x11, 0x90], "{cookie:02x?}");
+    }
+
+    #[test]
+    fn gain_follows_mute_and_volume() {
+        assert_eq!(gain_of(Some(1), Some(1.0), Some(0.0)), 0.0);
+        assert_eq!(gain_of(Some(0), Some(0.0), Some(-30.0)), 0.0);
+        assert_eq!(gain_of(Some(0), Some(1.0), Some(0.0)), 1.0);
+        // -40dB の Mac の音量は、半分の -20dB だけ下げる
+        assert!((gain_of(Some(0), Some(0.3), Some(-40.0)) - 0.1).abs() < 1e-6);
+        assert_eq!(gain_of(None, None, None), 1.0);
+        assert_eq!(gain_of(None, None, Some(6.0)), 1.0);
+    }
+
+    #[test]
+    fn gain_ramps_within_a_buffer() {
+        let mut s = vec![1.0; 8];
+        apply_gain(&mut s, 1.0, 0.0);
+        assert_eq!(s, [0.75, 0.75, 0.5, 0.5, 0.25, 0.25, 0.0, 0.0]);
+        let mut s = vec![1.0; 4];
+        apply_gain(&mut s, 0.5, 0.5);
+        assert_eq!(s, [0.5; 4]);
+        let mut s = vec![0.3; 4];
+        apply_gain(&mut s, 1.0, 1.0);
+        assert_eq!(s, [0.3; 4]);
     }
 
     #[test]

@@ -460,8 +460,6 @@ ChatterAgent は出力機器を入れず、タップだけで集約デバイス�
   - mDNS の広告はループバックにしか出ず（`dns-sd -B` の `if` が `1` だけ）、XR のマスコットは server を見つけられなかった。
     nehelper は `Caching 0 UUID(s) for tech.sukima.chatter-agent` を出していた
   - 端末の `connection.serverUrl` に Mac の IP を書くと、mDNS を通らずに繋がり、画面共有と操作も確かめられた
-  - 共有している間、`pmset -g assertions` に ChatterAgent の `PreventUserIdleDisplaySleep` と `PreventUserIdleSystemSleep`
-    （名前は `Sharing the screen to a device`）が出ていた
 
 ## `CGPreflightPostEventAccess()` はシステム設定の切り替えを拾わない
 

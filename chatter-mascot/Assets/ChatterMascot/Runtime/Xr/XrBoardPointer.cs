@@ -106,8 +106,9 @@ namespace ChatterMascot.Xr
             var moved = Vector3.Angle(_direction0, rayDirection) > SlopDegrees;
             if (_phase == Phase.Undecided)
             {
-                if (now - _startedAt >= HoldSeconds) _phase = Phase.Armed;
-                else if (moved) _phase = Phase.Scrolling;
+                // ★ 長押しと移動が同じフレームで決まったら、害の小さいスクロールに倒す
+                if (moved) _phase = Phase.Scrolling;
+                else if (now - _startedAt >= HoldSeconds) _phase = Phase.Armed;
             }
 
             if (_phase == Phase.Armed && moved)

@@ -5,7 +5,6 @@ mod capture;
 mod control;
 mod hal;
 mod mic;
-mod sleep;
 mod tls;
 mod wire;
 
@@ -77,8 +76,6 @@ struct Share {
     denied_ips: HashSet<IpAddr>,
     shared: mic::Shared,
     target: Target,
-    /// 持っている間だけ Mac をスリープさせない。
-    _awake: sleep::Activity,
 }
 
 /// マイクを求めている状態。
@@ -201,7 +198,6 @@ impl Screen {
                 denied_ips: HashSet::new(),
                 shared: mic::Shared::Display,
                 target: Target::Unknown,
-                _awake: sleep::Activity::begin(),
             });
         }
         hub.changed();
@@ -668,10 +664,16 @@ impl Hub {
     /// 確認ダイアログ。メインスレッドでは呼ばない。
     fn ask(&self, ip: IpAddr, fingerprint: &str) -> bool {
         let t = text::current();
+        let mut message = t.screen_confirm(&ip.to_string(), &tls::confirm_code(fingerprint));
+        // 操作の設定は端末ごとではないので、表示のつもりの許可が操作も許すことを伝える
+        if self.screen_control.load(Ordering::SeqCst) {
+            message.push_str("\n\n");
+            message.push_str(t.screen_confirm_control);
+        }
         crate::mascot::confirm_blocking(
             &self.app,
             t.screen_title.into(),
-            t.screen_confirm(&ip.to_string(), &tls::confirm_code(fingerprint)),
+            message,
             t.screen_allow.into(),
             t.screen_deny.into(),
         )

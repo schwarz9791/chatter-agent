@@ -81,6 +81,15 @@ namespace ChatterMascot.Tests
         }
 
         [Test]
+        public void MovingInTheFrameTheHoldIsReachedScrollsInsteadOfDragging()
+        {
+            Step(new Vector2(0.35f, 0.4f), Outside, true, XrBoardPinch.HoldSeconds + 0.01f);
+            Assert.That(_pinch.Armed, Is.False);
+            Assert.That(_events.Count, Is.EqualTo(1));
+            Assert.That(_events[0].Kind, Is.EqualTo(BoardPointerEvent.Type.Scroll));
+        }
+
+        [Test]
         public void HoldingStillArmsAndReleasingIsARightClick()
         {
             Step(Uv0, Inside, true, XrBoardPinch.HoldSeconds + 0.01f);

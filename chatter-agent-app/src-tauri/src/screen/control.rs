@@ -28,6 +28,8 @@ use crate::text;
 
 /// 許可とロックの確認は、移動のたびには呼ばない。
 const GATE_TTL: Duration = Duration::from_secs(1);
+/// 共有しているウインドウのアプリが前面かどうかの確認は、移動のたびには呼ばない。
+const FRONT_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 /// 手のレイは揺れるので、ダブルクリックと見なす距離は macOS の既定より広くとる（ポイント）。
 const DOUBLE_CLICK_RADIUS: f64 = 12.0;
 /// 端末の「正は中身が右・下へ動く向き」を、CGEvent のスクロールの符号へ直す係数。
@@ -58,19 +60,23 @@ impl Target {
                 SCShareableContentStyle::Display
                     if filter.respondsToSelector(sel!(includedDisplays)) =>
                 {
-                    filter
-                        .includedDisplays()
-                        .iter()
-                        .next()
-                        .map_or(Target::Unknown, |d| Target::Display(d.displayID()))
+                    // 映像と座標の基準が決まらないので、ちょうど 1 つのときだけ受ける
+                    let displays = filter.includedDisplays();
+                    match (displays.count() == 1)
+                        .then(|| displays.iter().next())
+                        .flatten()
+                    {
+                        Some(d) => Target::Display(d.displayID()),
+                        None => Target::Unknown,
+                    }
                 }
                 SCShareableContentStyle::Window
                     if filter.respondsToSelector(sel!(includedWindows)) =>
                 {
-                    filter
-                        .includedWindows()
-                        .iter()
-                        .next()
+                    let windows = filter.includedWindows();
+                    (windows.count() == 1)
+                        .then(|| windows.iter().next())
+                        .flatten()
                         .and_then(|w| {
                             Some(Target::Window {
                                 id: w.windowID(),
@@ -399,16 +405,23 @@ fn screen_locked() -> bool {
     }
 }
 
-/// 共有しているウインドウのアプリを前面に出す。
+/// 共有しているウインドウのアプリを前面に出す。`force` でなければ、前面に居るときは何もしない。
 // ponytail: アプリ単位で前面に出すだけで、複数の窓を持つアプリでは対象の窓が奥に残りうる。
-fn bring_to_front(target: Target) {
+fn bring_to_front(target: Target, force: bool) {
     if let Target::Window { pid, .. } = target {
         autoreleasepool(|_| {
             if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
-                app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
+                if force || !app.isActive() {
+                    app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
+                }
             }
         });
     }
+}
+
+/// 前面の確認をするか。押下は、入れる前に必ず確かめる。
+fn front_check_due(last: Option<Instant>, now: Instant, pressing: bool) -> bool {
+    pressing || last.is_none_or(|t| now.saturating_duration_since(t) >= FRONT_CHECK_INTERVAL)
 }
 
 // ── Hub ──
@@ -433,6 +446,7 @@ pub(super) struct Control {
     /// 視聴者の世代と、その状態。
     session: Option<(u64, Session)>,
     gate: Option<(Instant, Gate)>,
+    front_checked: Option<Instant>,
 }
 
 impl Hub {
@@ -446,7 +460,11 @@ impl Hub {
         if !self.is_viewer(generation) {
             return;
         }
-        let Control { session, gate } = &mut *control;
+        let Control {
+            session,
+            gate,
+            front_checked,
+        } = &mut *control;
         if session.as_ref().is_none_or(|(g, _)| *g != generation) {
             *session = Some((generation, Session::default()));
         }
@@ -499,9 +517,15 @@ impl Hub {
                 let Some(at) = to_global(rect, video, p.x, p.y) else {
                     return;
                 };
-                let plan = session.pointer(p.buttons, at, Instant::now(), double_click_interval());
+                let now = Instant::now();
+                let plan = session.pointer(p.buttons, at, now, double_click_interval());
+                let pressing = plan.actions.iter().any(|a| matches!(a, Action::Down(..)));
                 if plan.activate {
-                    bring_to_front(target);
+                    bring_to_front(target, true);
+                    *front_checked = Some(now);
+                } else if front_check_due(*front_checked, now, pressing) {
+                    bring_to_front(target, false);
+                    *front_checked = Some(now);
                 }
                 for action in plan.actions {
                     post_action(action, at);
@@ -590,6 +614,17 @@ mod tests {
 
     fn pointer(body: &str) -> Option<Input> {
         parse(wire::POINTER, body.as_bytes())
+    }
+
+    #[test]
+    fn front_check_is_throttled_except_for_presses() {
+        let t0 = Instant::now();
+        let soon = t0 + FRONT_CHECK_INTERVAL / 2;
+        let later = t0 + FRONT_CHECK_INTERVAL;
+        assert!(front_check_due(None, t0, false));
+        assert!(!front_check_due(Some(t0), soon, false));
+        assert!(front_check_due(Some(t0), later, false));
+        assert!(front_check_due(Some(t0), soon, true));
     }
 
     #[test]

@@ -223,7 +223,7 @@ export const JA: Text = {
   sectionControl: "操作",
   screenControlLabel: "端末から Mac を操作する",
   screenControlNote:
-    "端末で板の中身を指す・つまむと、Mac のマウスとして入ります。共有している間だけ働きます。",
+    "端末で板の中身を指す・つまむと、Mac のマウスとして入ります。共有している間だけ働き、許可した端末のどれからでも操作できます。",
   screenControlNeedsPermission:
     "操作を入れるには「デバイスの制御とデータへのアクセス」の許可が必要です。許可するまで、端末からの操作は捨てられます。",
   blackholeLabel: "BlackHole",
@@ -367,7 +367,7 @@ export const EN: Text = {
   sectionControl: "Control",
   screenControlLabel: "Control the Mac from the device",
   screenControlNote:
-    "Pointing at or pinching the panel's content on the device acts as the Mac's mouse. It works only while the screen is shared.",
+    "Pointing at or pinching the panel's content on the device acts as the Mac's mouse. It works only while the screen is shared, from any device you have allowed.",
   screenControlNeedsPermission:
     "Sending input requires the “Device Control and Data Access” permission. Until it is allowed, input from the device is discarded.",
   blackholeLabel: "BlackHole",

@@ -79,7 +79,7 @@ struct Share {
 #[derive(Default)]
 struct MicState {
     /// 端末へ最後に伝えた `(on, indicator)`。接続の始まりは off。
-    sent: Option<(bool, bool)>,
+    sent: (bool, bool),
     /// 鳴らしている BlackHole。
     device: Option<u32>,
 }
@@ -274,7 +274,7 @@ impl Hub {
         if state.device.take().is_some() {
             self.log("Microphone forwarding stopped");
         }
-        state.sent = None;
+        state.sent = (false, false);
     }
 
     /// マイクを求める条件が揃っていれば、鳴らす先と、板に印を出すかどうか。
@@ -324,7 +324,7 @@ impl Hub {
 
     fn mic_notify(&self, state: &mut MicState, on: bool, indicator: bool) {
         let value = (on, on && indicator);
-        if state.sent.unwrap_or((false, false)) != value {
+        if state.sent != value {
             self.log(&format!(
                 "Microphone requested from the viewer: on={}, indicator={}",
                 value.0, value.1
@@ -335,7 +335,7 @@ impl Hub {
                 v.queue.1.notify_one();
             }
         }
-        state.sent = Some(value);
+        state.sent = value;
     }
 
     /// 端末のマイクの音。求めていない間は捨てる。

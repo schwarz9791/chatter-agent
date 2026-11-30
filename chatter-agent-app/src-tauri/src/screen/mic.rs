@@ -531,9 +531,10 @@ fn match_users(
         if *pid == own {
             continue;
         }
-        if let Some(bh) = inputs.iter().find_map(|d| map.get(d)) {
-            device.get_or_insert(*bh);
-            pids.push(*pid);
+        if let Some(&bh) = inputs.iter().find_map(|d| map.get(d)) {
+            if *device.get_or_insert(bh) == bh {
+                pids.push(*pid);
+            }
         }
     }
     device.map(|d| (d, pids))
@@ -698,8 +699,13 @@ mod tests {
             (300, vec![10]),
             (400, vec![30]),
         ];
-        assert_eq!(match_users(&map, &procs, 300), Some((10, vec![200, 400])));
-        assert_eq!(match_users(&map, &procs, 200).unwrap().1, vec![300, 400]);
+        assert_eq!(match_users(&map, &procs, 300), Some((10, vec![200])));
+        assert_eq!(match_users(&map, &procs, 200).unwrap().1, vec![300]);
+        // 別の BlackHole を使うアプリは数えない
+        assert_eq!(
+            match_users(&map, &[(400, vec![30]), (200, vec![20])], 1),
+            Some((30, vec![400]))
+        );
         // 自分だけが使っているときは求めない
         assert_eq!(match_users(&map, &[(300, vec![10])], 300), None);
         assert_eq!(match_users(&map, &[], 1), None);

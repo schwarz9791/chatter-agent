@@ -168,16 +168,9 @@ pub fn handshake(
 /// 握手を終えた接続。読みと書きを別のスレッドが受け持つので、状態機械を共有する。
 pub type Shared = Arc<Mutex<ServerConnection>>;
 
-/// できあがった TLS レコードをソケットへ流す。
-fn flush_records(conn: &mut ServerConnection, tcp: &mut TcpStream) -> std::io::Result<()> {
-    while conn.wants_write() {
-        conn.write_tls(tcp)?;
-    }
-    Ok(())
-}
-
-/// 平文を積んでレコードにし、送る。ソケットへ書いている間も接続をロックするので、
-/// 読み側のレコード送出（鍵更新や警告）と混ざらない。
+/// 平文を積んでレコードにし、送る。ソケットへ書くのはこのスレッドだけで、
+/// ロックの下で取り出した順にレコードが届く。ソケットが詰まっても接続のロックは
+/// 掴んだままにしないので、読み側は復号を続けられる。
 pub struct Writer {
     conn: Shared,
     tcp: TcpStream,
@@ -189,22 +182,39 @@ impl Writer {
     }
 }
 
+/// 接続が溜めているレコードをすべて取り出す。
+fn take_records(conn: &mut ServerConnection) -> std::io::Result<Vec<u8>> {
+    let mut records = Vec::new();
+    while conn.wants_write() {
+        conn.write_tls(&mut records)?;
+    }
+    Ok(records)
+}
+
 impl Write for Writer {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let mut conn = crate::server::lock(&self.conn);
-        let n = conn.writer().write(buf)?;
-        flush_records(&mut conn, &mut self.tcp)?;
+        let (n, records) = {
+            let mut conn = crate::server::lock(&self.conn);
+            let n = conn.writer().write(buf)?;
+            (n, take_records(&mut conn)?)
+        };
+        self.tcp.write_all(&records)?;
         Ok(n)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        let mut conn = crate::server::lock(&self.conn);
-        conn.writer().flush()?;
-        flush_records(&mut conn, &mut self.tcp)
+        let records = {
+            let mut conn = crate::server::lock(&self.conn);
+            conn.writer().flush()?;
+            take_records(&mut conn)?
+        };
+        self.tcp.write_all(&records)
     }
 }
 
 /// ソケットを待つ間は接続をロックしない。届いた分だけロックして復号する。
+/// ソケットへは書かない。復号で生じたレコード（鍵更新や警告）は接続に残り、
+/// 書き側の次の送出で出ていく。
 pub struct Reader {
     conn: Shared,
     tcp: TcpStream,
@@ -239,8 +249,6 @@ impl Reader {
                         break;
                     }
                     if let Err(e) = conn.process_new_packets() {
-                        // 拒否の理由を相手へ伝える。届かなくても結果は変わらない。
-                        let _ = flush_records(&mut conn, &mut self.tcp);
                         return Err(e.to_string());
                     }
                     loop {
@@ -255,7 +263,6 @@ impl Reader {
                         }
                     }
                 }
-                flush_records(&mut conn, &mut self.tcp).map_err(|e| e.to_string())?;
             }
             // 復号に時間が掛かっても、書き側を止めない。
             if !data.is_empty() {
@@ -620,10 +627,13 @@ mod tests {
             })
         });
         // 読み側が受け取っている最中に、書き側から送れる
-        loop {
-            if received.lock().unwrap().len() >= 200_000 {
-                break;
-            }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while received.lock().unwrap().len() < 200_000 {
+            assert!(
+                !handle.is_finished(),
+                "reader ended before all data arrived"
+            );
+            assert!(Instant::now() < deadline, "timed out waiting for data");
             std::thread::sleep(Duration::from_millis(5));
         }
         writer.write_all(b"pong").unwrap();

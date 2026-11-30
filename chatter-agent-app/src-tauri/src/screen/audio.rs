@@ -19,12 +19,10 @@ use objc2_audio_toolbox::{
 use objc2_core_audio::{
     kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceNameKey,
     kAudioAggregateDeviceTapAutoStartKey, kAudioAggregateDeviceTapListKey,
-    kAudioAggregateDeviceUIDKey, kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
-    kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey, kAudioTapPropertyFormat,
-    AudioDeviceCreateIOProcIDWithBlock, AudioDeviceDestroyIOProcID, AudioDeviceIOProcID,
-    AudioDeviceStart, AudioDeviceStop, AudioHardwareCreateAggregateDevice,
-    AudioHardwareDestroyAggregateDevice, AudioObjectGetPropertyData, AudioObjectID,
-    AudioObjectPropertyAddress, CATapDescription, CATapMuteBehavior,
+    kAudioAggregateDeviceUIDKey, kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey,
+    kAudioTapPropertyFormat, AudioDeviceCreateIOProcIDWithBlock, AudioDeviceDestroyIOProcID,
+    AudioDeviceIOProcID, AudioDeviceStart, AudioDeviceStop, AudioHardwareCreateAggregateDevice,
+    AudioHardwareDestroyAggregateDevice, AudioObjectID, CATapDescription, CATapMuteBehavior,
 };
 use objc2_core_audio_types::{
     kAudioFormatFlagIsFloat, kAudioFormatFlagIsNonInterleaved, kAudioFormatFlagIsPacked,
@@ -362,30 +360,6 @@ pub(super) fn symbol(name: &CStr) -> Option<NonNull<c_void>> {
     NonNull::new(unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) })
 }
 
-fn property<T>(object: AudioObjectID, selector: u32, out: &mut T) -> Result<(), String> {
-    let mut address = AudioObjectPropertyAddress {
-        mSelector: selector,
-        mScope: kAudioObjectPropertyScopeGlobal,
-        mElement: kAudioObjectPropertyElementMain,
-    };
-    let mut size = std::mem::size_of::<T>() as u32;
-    let status = unsafe {
-        AudioObjectGetPropertyData(
-            object,
-            NonNull::from(&mut address),
-            0,
-            null(),
-            NonNull::from(&mut size),
-            NonNull::from(out).cast(),
-        )
-    };
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(format!("AudioObjectGetPropertyData failed ({status})"))
-    }
-}
-
 fn cf(s: &CStr) -> CFRetained<CFString> {
     CFString::from_str(&s.to_string_lossy())
 }
@@ -495,18 +469,12 @@ impl Tap {
             ));
         }
 
-        let mut format = AudioStreamBasicDescription {
-            mSampleRate: 0.0,
-            mFormatID: 0,
-            mFormatFlags: 0,
-            mBytesPerPacket: 0,
-            mFramesPerPacket: 0,
-            mBytesPerFrame: 0,
-            mChannelsPerFrame: 0,
-            mBitsPerChannel: 0,
-            mReserved: 0,
-        };
-        property(this.tap, kAudioTapPropertyFormat, &mut format)?;
+        let format = super::hal::scalar::<AudioStreamBasicDescription>(
+            this.tap,
+            kAudioTapPropertyFormat,
+            super::hal::GLOBAL,
+        )
+        .ok_or("failed to read the tap format")?;
         if format.mFormatID != kAudioFormatLinearPCM
             || format.mFormatFlags & kAudioFormatFlagIsFloat == 0
             || format.mBitsPerChannel != 32

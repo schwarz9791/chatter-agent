@@ -32,7 +32,7 @@
 | Android でビルドが通らない / 白飛びする / LAN で繋がらない / XR で何も映らない・位置がおかしい / 背景が黒い / つまめない / 設定パネル・手のひらメニュー・歯車が出ない / Mac の音が鳴らない / Mac へ送るマイクの音が小さい | [`mascot-android-xr.md`](./mascot-android-xr.md) |
 | **音声合成エンジンが起動しない・二重に起動する** / **GUI を閉じたらエンジンも落ちた** / **ChatterAgent の設定パネルのテスト要約を押すと発話が止まる** / 感情判定がおかしい / **mDNS の広告が Wi-Fi に出ない** / `core/` の設計が設計書と違う / 対応しないと決めたこと | [`core.md`](./core.md) |
 | hook が発火しない・無音になる / プラグインの変更が反映されない / 要約が遅い・タイムアウトする / `final` が来ない | [`plugin.md`](./plugin.md) |
-| ChatterAgent が Dock に出てしまう / ChatterAgent を終えたのに server が残る / メニューバーのアイコンが出ない / マスコットとの依頼箱 / 共有中の Mac の音が届かない / 端末のマイクが求められない | [`agent.md`](./agent.md) |
+| ChatterAgent が Dock に出てしまう / ChatterAgent を終えたのに server が残る / メニューバーのアイコンが出ない / マスコットとの依頼箱 / 共有中の Mac の音が届かない / 端末のマイクが求められない / 別の場所のビルドで端末が server を見つけない | [`agent.md`](./agent.md) |
 | 同梱モーションを作り直したい / 手の触れる位置がモデルでずれる・手が体にめり込む / Blender のスクリプトが落ちても気づけない / 歩くと足が滑る | [`mascot-motion-authoring.md`](./mascot-motion-authoring.md) |
 | core を Bun で動かす・compile する / Bun で WebSocket の上限が効かない / Bun で診断メッセージから接続先が消える / `bun --bun run verify:phase-a` が落ちる | [`bun.md`](./bun.md) |
 

@@ -113,6 +113,13 @@ namespace ChatterMascot.Xr
         }
 
         /// <summary>
+        /// 板のローカル座標の点を、映像の上の位置（左上が 0、右下が 1）にする。板の外は端に寄せる。
+        /// </summary>
+        public static Vector2 Uv(Vector2 local, Vector2 size) => new Vector2(
+            Mathf.Clamp01(local.x / size.x + 0.5f),
+            Mathf.Clamp01(0.5f - local.y / size.y));
+
+        /// <summary>
         /// 角をつまんだ点 <paramref name="grabPoint"/> から中心までの距離に対する、いまの点の
         /// 中心方向への進み具合を倍率にした長辺。中心の反対側へ行っても下限で止まる。
         /// </summary>

@@ -36,10 +36,10 @@ dispatch2 = "0.3"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "objc2", "CFArray", "CFBase", "CFDictionary", "CFNumber", "CFString"] }
-objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGWindow"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGWindow", "CGEvent", "CGEventTypes", "CGDirectDisplay", "CGGeometry", "CGSession"] }
 objc2-core-media = { version = "0.3", default-features = false, features = ["std", "objc2", "objc2-core-video", "CMBase", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMSync", "CMTime"] }
 objc2-core-video = { version = "0.3", default-features = false, features = ["std", "objc2", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSValue", "NSUUID"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSValue", "NSUUID", "NSProcessInfo"] }
 objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "objc2", "block2", "dispatch2", "objc2-core-audio-types", "objc2-foundation", "AudioHardware"] }
 objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
 objc2-audio-toolbox = { version = "0.3", default-features = false, features = ["std", "objc2-core-audio-types", "AudioConverter", "AudioCodec", "AudioComponent", "AUComponent", "AudioOutputUnit", "AudioUnitProperties"] }

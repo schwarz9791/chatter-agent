@@ -2,8 +2,10 @@
 
 mod audio;
 mod capture;
+mod control;
 mod hal;
 mod mic;
+mod sleep;
 mod tls;
 mod wire;
 
@@ -25,6 +27,7 @@ use crate::control::Failure;
 use crate::server::{lock, Manager};
 use crate::{text, update_settings, ScreenAudio, ScreenPeer, Settings};
 use capture::Capture;
+use control::{Control, Target};
 use tls::{Decision, Reader, Writer};
 use wire::{Frame, FrameReader, Outgoing, SendQueue};
 
@@ -73,6 +76,9 @@ struct Share {
     denied_fingerprints: HashSet<String>,
     denied_ips: HashSet<IpAddr>,
     shared: mic::Shared,
+    target: Target,
+    /// 持っている間だけ Mac をスリープさせない。
+    _awake: sleep::Activity,
 }
 
 /// マイクを求めている状態。
@@ -96,6 +102,14 @@ pub struct Hub {
     encode_failure_logged: AtomicBool,
     audio_failure_logged: AtomicBool,
     mic_failure_logged: AtomicBool,
+    control_unknown_logged: AtomicBool,
+    control_denied_logged: AtomicBool,
+    /// 起動ごとに 1 回だけ案内する。
+    control_access_asked: AtomicBool,
+    /// 設定の値。イベントのたびにファイルを読まない。
+    screen_control: AtomicBool,
+    /// 視聴者ごとのポインタの状態。
+    control: Mutex<Control>,
     /// 求めるかどうかの判断と切り替えを直列にする。
     mic: Mutex<MicState>,
     /// 端末の音を鳴らしている間だけ置く。
@@ -118,6 +132,7 @@ impl Screen {
         let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
         let identity = tls::load_or_create(&dir.join("screen")).map_err(|e| e.to_string())?;
         let tls = tls::server_config(&identity).map_err(|e| e.to_string())?;
+        let screen_control = Settings::load(&settings_path).screen_control;
         Ok(Screen(Arc::new(Hub {
             app,
             settings_path,
@@ -130,6 +145,11 @@ impl Screen {
             encode_failure_logged: AtomicBool::new(false),
             audio_failure_logged: AtomicBool::new(false),
             mic_failure_logged: AtomicBool::new(false),
+            control_unknown_logged: AtomicBool::new(false),
+            control_denied_logged: AtomicBool::new(false),
+            control_access_asked: AtomicBool::new(false),
+            screen_control: AtomicBool::new(screen_control),
+            control: Mutex::new(Control::default()),
             mic: Mutex::new(MicState::default()),
             mic_play: Mutex::new(None),
             audio: Mutex::new(None),
@@ -167,6 +187,8 @@ impl Screen {
             hub.encode_failure_logged.store(false, Ordering::SeqCst);
             hub.audio_failure_logged.store(false, Ordering::SeqCst);
             hub.mic_failure_logged.store(false, Ordering::SeqCst);
+            hub.control_unknown_logged.store(false, Ordering::SeqCst);
+            hub.control_denied_logged.store(false, Ordering::SeqCst);
             *share = Some(Share {
                 id: hub.next_id.fetch_add(1, Ordering::SeqCst) + 1,
                 capture: capture.clone(),
@@ -178,6 +200,8 @@ impl Screen {
                 denied_fingerprints: HashSet::new(),
                 denied_ips: HashSet::new(),
                 shared: mic::Shared::Display,
+                target: Target::Unknown,
+                _awake: sleep::Activity::begin(),
             });
         }
         hub.changed();
@@ -200,6 +224,14 @@ impl Screen {
     /// マイクの設定が変わったときに、すぐ求め直す。
     pub fn mic_changed(&self) {
         self.0.mic_sync();
+    }
+
+    /// 操作の設定が変わったとき。切ったら押されたままのボタンを離す。
+    pub fn control_changed(&self, enabled: bool) {
+        self.0.screen_control.store(enabled, Ordering::SeqCst);
+        if !enabled {
+            self.0.control_release();
+        }
     }
 
     /// 解除した端末が映っていれば切る。
@@ -438,7 +470,13 @@ impl Hub {
 
     /// 解像度が変わるときは、映している相手を切ってから繋ぎ直させる。
     /// 待ち受けを始められなければ共有をやめて `false`。
-    pub(crate) fn selected(self: &Arc<Self>, width: u32, height: u32, shared: mic::Shared) -> bool {
+    pub(crate) fn selected(
+        self: &Arc<Self>,
+        width: u32,
+        height: u32,
+        shared: mic::Shared,
+        target: Target,
+    ) -> bool {
         self.disconnect_viewer();
         let start = {
             let mut guard = lock(&self.share);
@@ -447,10 +485,14 @@ impl Hub {
             };
             share.size = Some((width, height));
             share.shared = shared;
+            share.target = target;
             let first = !share.listening;
             share.listening = true;
             first.then(|| (share.id, share.host.clone(), share.port, share.stop.clone()))
         };
+        if target == Target::Unknown && !self.control_unknown_logged.swap(true, Ordering::SeqCst) {
+            self.log("Input from the device is unavailable: cannot identify the shared display or window");
+        }
         if let Some((id, host, port, stop)) = start {
             if let Err(e) = self.listen(id, &host, port, stop) {
                 self.log(&format!("Cannot listen for screen viewers: {e}"));
@@ -480,6 +522,7 @@ impl Hub {
             share.capture.stop();
         }
         self.disconnect_viewer();
+        self.control_end();
         self.sync_audio();
         self.changed();
     }
@@ -666,20 +709,23 @@ impl Hub {
             old.close();
         }
         self.has_viewer.store(true, Ordering::SeqCst);
+        self.control_end();
         self.mic_stop();
         self.changed();
         self.log(&format!("Screen viewer attached: {ip}"));
 
-        // 端末から届くのはマイクの音だけ。切れたら書き側も止める。
+        // 端末から届くのはマイクの音と操作。切れたら書き側も止める。
         let hub = self.clone();
         thread::spawn(move || {
             let mut frames = FrameReader::default();
             let result = input.run(|data| {
                 frames
-                    .push(data, |kind, body| {
-                        if kind == wire::MIC_AUDIO {
-                            hub.mic_input(generation, body);
+                    .push(data, |kind, body| match kind {
+                        wire::MIC_AUDIO => hub.mic_input(generation, body),
+                        wire::POINTER | wire::SCROLL | wire::LEAVE => {
+                            hub.control_input(generation, kind, body)
                         }
+                        _ => {}
                     })
                     .map_err(|_| "frame body too large".to_string())
             });
@@ -698,6 +744,7 @@ impl Hub {
             }
             self.has_viewer.store(false, Ordering::SeqCst);
             drop(guard);
+            self.control_end();
             self.mic_stop();
             self.sync_audio();
             self.changed();

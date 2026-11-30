@@ -21,7 +21,7 @@ namespace ChatterMascot.Xr
 {
     /// <summary>
     /// Mac の画面を、部屋に固定した板（Composition Layer）へ映す。外周の帯をつまんで動かし、角で拡縮できる。
-    /// 中身へのつまみは板が消費せず、Mac の操作に空けておく。
+    /// 中身への操作（指す・押す・スクロール）は、板が Mac の操作として送る。
     /// 受信・復号は <c>ScreenReceiver.java</c>、契約は <c>docs/protocol.md</c>「画面の配信」。
     ///
     /// ★ 板は映像が届いている間だけ在る。アプリが前面を離れたら受信とレイヤーを必ず畳む
@@ -162,6 +162,53 @@ namespace ChatterMascot.Xr
             _hoveredFrame = Time.frameCount;
         }
 
+        /// <summary>
+        /// レイが指す板の中身の位置（左上が 0、右下が 1）。板の外は端に寄せる。
+        /// 板が出ていない、レイが板の平面と交わらないときは false。
+        /// </summary>
+        public bool TryPointUv(Ray ray, out Vector2 uv)
+        {
+            uv = default;
+            if (!Shown || !XrBoardRules.TryPlanePoint(ray, _position, _rotation, out var point)) return false;
+            var local = Quaternion.Inverse(_rotation) * (point - _position);
+            uv = XrBoardRules.Uv(new Vector2(local.x, local.y), Size);
+            return true;
+        }
+
+        /// <summary>
+        /// Mac への操作。板が出ている間だけ送り、それ以外は何もしない（受け付けるかは Mac が決める）。
+        /// 毎フレーム呼んでよい。
+        /// </summary>
+        public void SendPointer(Vector2 uv, int buttons)
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (Shown) SendJava("pointer", uv.x, uv.y, buttons);
+#endif
+        }
+
+        public void SendScroll(Vector2 uv, Vector2 delta)
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (Shown) SendJava("scroll", uv.x, uv.y, delta.x, delta.y);
+#endif
+        }
+
+        /// <summary>マウスのホイールの値（ノッチ）を、映像の大きさに合わせてスクロールとして送る。</summary>
+        public void SendWheel(Vector2 uv, Vector2 notches)
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (!Shown) return;
+            SendScroll(uv, XrBoardWheel.Delta(notches, _videoWidth, _videoHeight));
+#endif
+        }
+
+        public void SendLeave()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (Shown) SendJava("leave");
+#endif
+        }
+
         public void BeginDrag(BoardPart part)
         {
             _dragPart = part;
@@ -266,6 +313,11 @@ namespace ChatterMascot.Xr
 #if UNITY_ANDROID && !UNITY_EDITOR
         private static bool _certToasted;
 
+        // 毎フレーム呼ぶ送信用。呼び出しのたびに作らない
+        private static AndroidJavaClass _inputReceiver;
+
+        private int _videoWidth;
+        private int _videoHeight;
         private bool _hasPose;
         private float _normalDimming;
         private float _sharingDimming;
@@ -422,6 +474,8 @@ namespace ChatterMascot.Xr
         private bool BuildBoard(int width, int height)
         {
             if (width <= 0 || height <= 0) return false;
+            _videoWidth = width;
+            _videoHeight = height;
             _aspect = (float)height / width;
             if (!_hasPose)
             {
@@ -776,6 +830,12 @@ namespace ChatterMascot.Xr
         private static void Receiver(string method)
         {
             using (var java = new AndroidJavaClass(JavaClass)) java.CallStatic(method);
+        }
+
+        private static void SendJava(string method, params object[] args)
+        {
+            if (_inputReceiver == null) _inputReceiver = new AndroidJavaClass(JavaClass);
+            _inputReceiver.CallStatic(method, args);
         }
 
         private static T Receiver<T>(string method)

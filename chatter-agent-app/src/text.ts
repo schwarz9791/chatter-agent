@@ -79,6 +79,10 @@ export type Text = {
   screenAudioNote: string;
   screenMicLabel: string;
   screenMicNote: string;
+  sectionControl: string;
+  screenControlLabel: string;
+  screenControlNote: string;
+  screenControlNeedsPermission: string;
   blackholeLabel: string;
   blackholeFound: string;
   blackholeMissing: string;
@@ -216,6 +220,12 @@ export const JA: Text = {
   screenMicLabel: "端末のマイクを Mac に送る",
   screenMicNote:
     "端末のマイクの音を BlackHole へ流します。会議アプリなどが BlackHole を入力に選んでいる間だけ送られます",
+  sectionControl: "操作",
+  screenControlLabel: "端末から Mac を操作する",
+  screenControlNote:
+    "端末で板の中身を指す・つまむと、Mac のマウスとして入ります。共有している間だけ働きます。",
+  screenControlNeedsPermission:
+    "操作を入れるには「デバイスの制御とデータへのアクセス」の許可が必要です。許可するまで、端末からの操作は捨てられます。",
   blackholeLabel: "BlackHole",
   blackholeFound: "インストール済み",
   blackholeMissing: "未インストール",
@@ -354,6 +364,12 @@ export const EN: Text = {
   screenMicLabel: "Send the device's microphone to the Mac",
   screenMicNote:
     "Plays the device's microphone into BlackHole. It is sent only while an app, such as a meeting app, uses BlackHole as its input.",
+  sectionControl: "Control",
+  screenControlLabel: "Control the Mac from the device",
+  screenControlNote:
+    "Pointing at or pinching the panel's content on the device acts as the Mac's mouse. It works only while the screen is shared.",
+  screenControlNeedsPermission:
+    "Sending input requires the “Device Control and Data Access” permission. Until it is allowed, input from the device is discarded.",
   blackholeLabel: "BlackHole",
   blackholeFound: "Installed",
   blackholeMissing: "Not installed",

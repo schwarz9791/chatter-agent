@@ -16,7 +16,8 @@ namespace ChatterMascot.Xr
     /// Mac の画面の板（<see cref="XrScreenBoard"/>）のフチと角の3つ —— aim レイ・pinchValue のヒステリシス・
     /// 掴みの排他はここに一本化したまま、先に設定パネル・歯車、次にハンドル、最後にモデルと板の
     /// うち手前のものを見る。板の中身より奥の歯車とハンドルは見えないので飛ばす。
-    /// 板の中身へのつまみは何も起こさない（Mac の操作に空けてある）。
+    /// 板の中身への操作（指す・つまむ・マウスのボタンとホイール）は、Mac の操作として板が送る。
+    /// つまみが中身で始まったら、板を動かす掴みとは別に、離すまでその手（マウス）が Mac の操作を担う。
     /// どれにも当たらなかったつまみは、歩行範囲の中を指した「行き先の指示」として扱う。
     ///
     /// ★ <b>手の入力を増やすのではなく、掴む対象を増やす。</b> 設定パネル・歯車の当たり判定も
@@ -69,18 +70,21 @@ namespace ChatterMascot.Xr
         private ARPlaneManager _planeManager;
 
         /// <summary>
-        /// 並びの後ろほど優先する（右手＞左手＞マウス）。<see cref="TryGetAimRay"/>
-        /// が読む代表レイと、<see cref="Update"/> が手を回す順（＝設定パネルのホバーの先勝ち）は
-        /// どちらもこの並びを後ろから読むことで揃える。
+        /// 代表の入力は、最近触ったマウス、なければ追跡されている右手＞左手の順に選ぶ
+        /// （<see cref="AimHand"/>）。<see cref="TryGetAimRay"/> が読む代表レイと、<see cref="Update"/>
+        /// が手を回す順（＝設定パネルのホバーの先勝ち）は、どちらも代表を先頭にして揃える。
         ///
-        /// ★ <b>マウスを手より先にしない。</b> 端末のタッチパッドがマウスとして、触っていなくても
-        ///   追跡中と報告されることがある。先にすると、手で指している間も代表レイがマウスのままになる。
+        /// ★ <b>触っていないマウスを手より先にしない。</b> 端末のタッチパッドがマウスとして、触っていなくても
+        ///   追跡中と報告されることがある。最近触ったかを <see cref="XrMouseActivity"/> で見て、
+        ///   触っていない間は手を代表にする。キーボードに手を置いたまま手が追跡されても、
+        ///   トラックパッドを動かせばマウスが効く。
         /// </summary>
         private readonly Hand[] _hands =
         {
             // ★ Android Mouse Interaction Profile（OpenXR）。click を pinchValue と同じ 0/1 として読み、
             //   ヒステリシス（XrGrabRules.IsPinching）をそのまま流用する
-            new Hand("Mouse", "<AndroidMouseInteraction>", "aim/position", "aim/rotation", "click", "aim/isTracked"),
+            new Hand("Mouse", "<AndroidMouseInteraction>", "aim/position", "aim/rotation", "click", "aim/isTracked",
+                "secondaryClick", "scroll"),
             new Hand("LeftHand", "<HandInteraction>{LeftHand}", "pointerPosition", "pointerRotation", "pinchValue", "isTracked"),
             new Hand("RightHand", "<HandInteraction>{RightHand}", "pointerPosition", "pointerRotation", "pinchValue", "isTracked"),
         };
@@ -96,6 +100,9 @@ namespace ChatterMascot.Xr
             Model,
             WalkHandle,
             Board,
+
+            /// <summary>板の中身。Mac の操作を担っていて、板も他の対象も動かさない。</summary>
+            BoardBody,
         }
 
         /// <summary>掴んでいる対象。<see cref="_grabbedHand"/> が null でない間だけ意味を持つ。</summary>
@@ -109,6 +116,23 @@ namespace ChatterMascot.Xr
 
         /// <summary>モデルや板を掴んだ時刻（<c>Time.unscaledTime</c>）。</summary>
         private float _grabbedAt;
+
+        /// <summary>つまみが中身で始まったとき、Mac の操作に直す（手だけ）。</summary>
+        private readonly XrBoardPinch _boardPinch = new XrBoardPinch();
+
+        private readonly List<BoardPointerEvent> _boardEvents = new List<BoardPointerEvent>();
+
+        /// <summary>中身を掴んでいる間の、最後に板の平面と交わった位置。交わらないフレームはこれを保つ。</summary>
+        private Vector2 _boardUv;
+
+        /// <summary>マウスで中身を掴んでいる間に、最後に送ったボタン。</summary>
+        private int _boardButtons;
+
+        /// <summary>最後に Mac へ送ったポインタの位置。</summary>
+        private Vector2 _lastPointerUv;
+
+        /// <summary>Mac に「中身を指している」と送ってあるか。</summary>
+        private bool _boardPointing;
 
         /// <summary>モデルを掴んだ時点の <c>ModelAnchor</c> の位置。</summary>
         private Vector3 _anchorAtGrab;
@@ -167,6 +191,7 @@ namespace ChatterMascot.Xr
                 // ★ 掴んでいた対象に応じて外す。歩行範囲のハンドルを外し損ねると、
                 //   「掴んでいる間は円を消さない」判定が真のまま残ってしまう。板は歩行に関わらない
                 if (_grabbed == Grabbed.Board) _board.EndDrag();
+                else if (_grabbed == Grabbed.BoardBody) CancelBoardBody();
                 else if (_grabbed == Grabbed.WalkHandle) _walk?.ReleaseHandle();
                 else _walk?.SetModelGrabbed(false);
                 _grabbedHand = null;
@@ -207,18 +232,17 @@ namespace ChatterMascot.Xr
         }
 
         /// <summary>
-        /// 代表の手（追跡されている中で最も優先の高い手）。どれも追跡されていなければ null。
-        /// マウスは、しばらく動かしも押しもしていなければ追跡されていないものとして扱う
-        /// （→ <see cref="XrMouseActivity"/>）。
+        /// 代表の手。最近触ったマウスが追跡されていればそれ、なければ追跡されている右手＞左手。
+        /// どれも追跡されていなければ null。マウスは、しばらく動かしも押しも回しもしていなければ
+        /// 追跡されていないものとして扱う（→ <see cref="XrMouseActivity"/>）。
         /// </summary>
         private Hand AimHand()
         {
-            for (var i = _hands.Length - 1; i >= 0; i--)
+            if (Mouse.IsTracked.IsPressed() && !_mouseActivity.IsIdle(Time.unscaledTimeAsDouble)) return Mouse;
+
+            for (var i = _hands.Length - 1; i > 0; i--)
             {
-                var hand = _hands[i];
-                if (!hand.IsTracked.IsPressed() ||
-                    (hand == Mouse && _mouseActivity.IsIdle(Time.unscaledTimeAsDouble))) continue;
-                return hand;
+                if (_hands[i].IsTracked.IsPressed()) return _hands[i];
             }
 
             return null;
@@ -236,7 +260,8 @@ namespace ChatterMascot.Xr
             var tracked = mouse.IsTracked.IsPressed();
             var world = tracked ? ReadAimRay(mouse, offset).direction : Vector3.zero;
             var head = Quaternion.Inverse(_origin.Camera.transform.rotation) * world;
-            _mouseActivity.Update(tracked, world, head, mouse.Pinching, Time.unscaledTimeAsDouble);
+            var pressing = mouse.Down || (tracked && mouse.Scroll.ReadValue<Vector2>() != Vector2.zero);
+            _mouseActivity.Update(tracked, world, head, pressing, Time.unscaledTimeAsDouble);
         }
 
         private void Start()
@@ -282,9 +307,14 @@ namespace ChatterMascot.Xr
             }
 
             // ★ 優先順は _hands の doc 参照。先勝ちのホバー（XrSettingsBridge.UpdateHover）が
-            //   同じ順になるよう、優先の高い手から回す
+            //   同じ順になるよう、代表から回し、残りは右手＞左手＞マウスの順に回す
             var offset = _origin.CameraFloorOffsetObject.transform;
-            for (var i = _hands.Length - 1; i >= 0; i--) UpdateHand(_hands[i], offset);
+            var representative = AimHand();
+            if (representative != null) UpdateHand(representative, offset);
+            for (var i = _hands.Length - 1; i >= 0; i--)
+            {
+                if (_hands[i] != representative) UpdateHand(_hands[i], offset);
+            }
 
             TrackMouseActivity(offset);
             UpdateCursor(offset);
@@ -303,11 +333,15 @@ namespace ChatterMascot.Xr
             if (hand == null || !hand.IsTracked.IsPressed())
             {
                 _cursor.Hide();
+                if (_grabbedHand == null) LeaveBoard();
                 return;
             }
 
             var ray = ReadAimRay(hand, offset);
             var aim = Pick(ray);
+            if (_grabbedHand == null) UpdateBoardHover(hand, ray, aim);
+            // ★ 構えた間だけ見た目を変える（右クリックかドラッグに入れる合図）
+            var armed = _grabbedHand != null && _grabbed == Grabbed.BoardBody && _boardPinch.Armed;
 
             // ★ 板の光とハンドルは、カーソルが板を指している間と掴んでいる間だけ。手ごとではなく
             //   カーソルのレイで、1 フレーム 1 回だけ呼ぶ
@@ -319,14 +353,71 @@ namespace ChatterMascot.Xr
             {
                 // ★ 何にも当たっていなくても、指している向きは見せる。奥行きはキャラに揃える
                 //   （→ XrCursorGazeSource.PointNearModel）
-                _cursor.Show(XrCursorGazeSource.PointNearModel(ray, _stage), camera, XrCursorView.Look.Miss, hand.Pinching);
+                _cursor.Show(XrCursorGazeSource.PointNearModel(ray, _stage), camera,
+                    armed ? XrCursorView.Look.Armed : XrCursorView.Look.Miss, hand.Down);
                 return;
             }
 
             var grabbable = (aim.Target == AimTarget.Board && aim.BoardPart != BoardPart.Body) ||
                             aim.Target == AimTarget.WalkHandle ||
                             (aim.Target == AimTarget.Model && !aim.WalksInstead);
-            _cursor.Show(aim.Point, camera, grabbable ? XrCursorView.Look.Grab : XrCursorView.Look.Point, hand.Pinching);
+            var look = armed ? XrCursorView.Look.Armed : grabbable ? XrCursorView.Look.Grab : XrCursorView.Look.Point;
+            _cursor.Show(aim.Point, camera, look, hand.Down);
+        }
+
+        /// <summary>
+        /// カーソルが中身を指している間、位置が変わったときだけポインタを送る（1 フレーム 1 回）。
+        /// 指さなくなったら離れたを 1 回送る。つまみ・ボタンを押している間は <see cref="UpdateBoardBody"/> が送る。
+        /// </summary>
+        private void UpdateBoardHover(Hand hand, Ray ray, AimHit aim)
+        {
+            if (_board == null) return;
+            if (aim.Target != AimTarget.Board || aim.BoardPart != BoardPart.Body ||
+                !_board.TryPointUv(ray, out var uv))
+            {
+                LeaveBoard();
+                return;
+            }
+
+            if (!_boardPointing || uv != _lastPointerUv) SendBoard(BoardPointerEvent.Pointer(uv, 0));
+            ForwardWheel(hand, uv);
+        }
+
+        private void SendBoard(BoardPointerEvent e)
+        {
+            if (_board == null) return;
+            if (e.Kind == BoardPointerEvent.Type.Scroll)
+            {
+                _board.SendScroll(e.Uv, e.Delta);
+            }
+            else
+            {
+                _board.SendPointer(e.Uv, e.Buttons);
+                _lastPointerUv = e.Uv;
+            }
+
+            _boardPointing = true;
+        }
+
+        private void FlushBoardEvents()
+        {
+            foreach (var e in _boardEvents) SendBoard(e);
+            _boardEvents.Clear();
+        }
+
+        private void LeaveBoard()
+        {
+            if (!_boardPointing) return;
+            _boardPointing = false;
+            if (_board != null) _board.SendLeave();
+        }
+
+        /// <summary>マウスのホイールを、位置 <paramref name="uv"/> でのスクロールとして送る。</summary>
+        private void ForwardWheel(Hand hand, Vector2 uv)
+        {
+            if (hand.Scroll == null || _board == null) return;
+            var notches = hand.Scroll.ReadValue<Vector2>();
+            if (notches != Vector2.zero) _board.SendWheel(uv, notches);
         }
 
         private void EnsurePlaneManager()
@@ -346,12 +437,16 @@ namespace ChatterMascot.Xr
             {
                 if (_grabbedHand == hand && Time.unscaledTime - hand.LastTrackedAt > TrackingGraceSeconds)
                 {
-                    Release();
+                    Release(trackingLost: true);
                 }
 
                 // ★ 追跡が外れている間のつまみは分からないので、戻ったときのつまみを入りとして
                 //   扱う。掴んでいる手は猶予の間だけ状態を保つ（抜けの閾値のまま戻れるように）。
-                if (_grabbedHand != hand) hand.Pinching = false;
+                if (_grabbedHand != hand)
+                {
+                    hand.Pinching = false;
+                    hand.Secondary = false;
+                }
                 return;
             }
 
@@ -367,20 +462,23 @@ namespace ChatterMascot.Xr
             var inactiveMouse = hand == Mouse && AimHand() != hand;
             if (!inactiveMouse && _settings != null) _settings.UpdateHover(aim);
 
-            var wasPinching = hand.Pinching;
-            hand.Pinching = XrGrabRules.IsPinching(wasPinching, hand.PinchValue.ReadValue<float>());
+            var wasDown = hand.Down;
+            hand.Pinching = XrGrabRules.IsPinching(hand.Pinching, hand.PinchValue.ReadValue<float>());
+            hand.Secondary = hand.SecondaryClick != null && hand.SecondaryClick.IsPressed();
 
             if (_grabbedHand == null)
             {
-                // ★ つまみに「入った瞬間」だけを契機にする。つまんだままレイを動かして
+                // ★ つまみ（マウスはどれかのボタン）に「入った瞬間」だけを契機にする。つまんだままレイを動かして
                 //   キャラに当てても掴まない（意図しない掴みを防ぐ）。
-                if (!wasPinching && hand.Pinching && !inactiveMouse) TryGrab(hand, aim);
+                if (!wasDown && hand.Down && !inactiveMouse) TryGrab(hand, aim);
                 return;
             }
 
             if (_grabbedHand != hand) return;
 
-            if (hand.Pinching) UpdateHeld(aim);
+            // ★ 右ボタンだけで掴みは始まらない（中身の外では何もしない）。中身以外の掴みは左ボタン（つまみ）で続く
+            var down = _grabbed == Grabbed.BoardBody ? hand.Down : hand.Pinching;
+            if (down) UpdateHeld(aim);
             else Release();
         }
 
@@ -507,6 +605,9 @@ namespace ChatterMascot.Xr
         {
             var aim = Pick(ray);
 
+            // ★ マウスの右ボタンは、板の中身でだけ意味を持つ
+            if (!hand.Pinching && !(aim.Target == AimTarget.Board && aim.BoardPart == BoardPart.Body)) return;
+
             switch (aim.Target)
             {
                 case AimTarget.Settings:
@@ -521,8 +622,12 @@ namespace ChatterMascot.Xr
                     return;
 
                 case AimTarget.Board:
-                    // 中身へのつまみは消費するだけ。奥のキャラや床の歩行へは進めない
-                    if (aim.BoardPart == BoardPart.Body) return;
+                    // 中身へのつまみは Mac の操作になる。奥のキャラや床の歩行へは進めない
+                    if (aim.BoardPart == BoardPart.Body)
+                    {
+                        BeginBoardBody(hand, ray);
+                        return;
+                    }
                     _grabbedHand = hand;
                     _grabbed = Grabbed.Board;
                     _grabbedBoardPart = aim.BoardPart;
@@ -599,6 +704,12 @@ namespace ChatterMascot.Xr
                 return;
             }
 
+            if (_grabbed == Grabbed.BoardBody)
+            {
+                UpdateBoardBody(ray);
+                return;
+            }
+
             if (_grabbed == Grabbed.Board)
             {
                 if (_board == null || !_board.Shown)
@@ -667,6 +778,73 @@ namespace ChatterMascot.Xr
                 1f - Mathf.Exp(-HeldFollowRate * Time.unscaledDeltaTime));
         }
 
+        private void BeginBoardBody(Hand hand, Ray ray)
+        {
+            if (!_board.TryPointUv(ray, out _boardUv)) return;
+
+            _grabbedHand = hand;
+            _grabbed = Grabbed.BoardBody;
+            if (hand == Mouse)
+            {
+                _boardButtons = hand.Buttons;
+                SendBoard(BoardPointerEvent.Pointer(_boardUv, _boardButtons));
+            }
+            else
+            {
+                _boardPinch.Begin(_boardUv, ray.direction, Time.unscaledTime);
+            }
+
+            Debug.Log($"[Mascot] XR grab: started a screen operation hand={hand.Name}");
+        }
+
+        private void UpdateBoardBody(Ray ray)
+        {
+            var hand = _grabbedHand;
+            if (_board == null || !_board.Shown)
+            {
+                // 共有が止まって板が消えた。送る先が無い
+                CancelBoardBody(hand);
+                _grabbedHand = null;
+                return;
+            }
+
+            // ★ 板の平面と交わらないフレームは最後の位置を保つ
+            if (_board.TryPointUv(ray, out var uv)) _boardUv = uv;
+
+            if (hand == Mouse)
+            {
+                var buttons = hand.Buttons;
+                if (buttons != _boardButtons || _boardUv != _lastPointerUv)
+                {
+                    SendBoard(BoardPointerEvent.Pointer(_boardUv, buttons));
+                    _boardButtons = buttons;
+                }
+
+                ForwardWheel(hand, _boardUv);
+                return;
+            }
+
+            _boardPinch.Step(_boardUv, ray.direction, true, Time.unscaledTime, _boardEvents);
+            FlushBoardEvents();
+        }
+
+        private void EndBoardBody(Hand hand)
+        {
+            if (hand == Mouse) SendBoard(BoardPointerEvent.Pointer(_boardUv, 0));
+            else _boardPinch.Step(_boardUv, Vector3.zero, false, Time.unscaledTime, _boardEvents);
+            FlushBoardEvents();
+            Debug.Log($"[Mascot] XR grab: ended the screen operation hand={hand.Name}");
+        }
+
+        /// <summary>クリックにせず、押している最中のボタンだけ離す。</summary>
+        private void CancelBoardBody(Hand hand = null)
+        {
+            hand ??= _grabbedHand;
+            if (hand == Mouse) SendBoard(BoardPointerEvent.Pointer(_boardUv, 0));
+            else _boardPinch.Cancel(_boardUv, _boardEvents);
+            FlushBoardEvents();
+        }
+
         private static Ray ReadAimRay(Hand hand, Transform offset)
         {
             var position = offset.TransformPoint(hand.PointerPosition.ReadValue<Vector3>());
@@ -674,9 +852,18 @@ namespace ChatterMascot.Xr
             return new Ray(position, offset.TransformDirection(rotation * Vector3.forward));
         }
 
-        private void Release()
+        private void Release(bool trackingLost = false)
         {
+            var releasedHand = _grabbedHand;
             _grabbedHand = null;
+
+            if (_grabbed == Grabbed.BoardBody)
+            {
+                // ★ 追跡が外れたつまみはクリックにしない
+                if (trackingLost) CancelBoardBody(releasedHand);
+                else EndBoardBody(releasedHand);
+                return;
+            }
 
             if (_grabbed == Grabbed.WalkHandle)
             {
@@ -832,7 +1019,23 @@ namespace ChatterMascot.Xr
             public readonly InputAction PinchValue;
             public readonly InputAction IsTracked;
 
+            /// <summary>右ボタン。マウスだけ。</summary>
+            public readonly InputAction SecondaryClick;
+
+            /// <summary>ホイール。マウスだけ。</summary>
+            public readonly InputAction Scroll;
+
             public bool Pinching;
+
+            /// <summary>右ボタンを押しているか（マウスだけ）。</summary>
+            public bool Secondary;
+
+            /// <summary>つまんでいる、またはどれかのボタンを押している。</summary>
+            public bool Down => Pinching || Secondary;
+
+            /// <summary>押しているボタンのビットの和（左 1、右 2）。</summary>
+            public int Buttons => (Pinching ? XrBoardPinch.ButtonLeft : 0) | (Secondary ? XrBoardPinch.ButtonRight : 0);
+
             public float LastTrackedAt;
 
             /// <param name="devicePath">バインドのデバイス部分（<c>&lt;HandInteraction&gt;{LeftHand}</c> など）。</param>
@@ -840,14 +1043,18 @@ namespace ChatterMascot.Xr
             /// <param name="rotationControl">aim 向きのコントロール名。</param>
             /// <param name="pinchControl">つまみ相当（0..1）のコントロール名。</param>
             /// <param name="isTrackedControl">追跡状態のコントロール名。</param>
+            /// <param name="secondaryControl">右ボタンのコントロール名。マウスだけ。</param>
+            /// <param name="scrollControl">ホイールのコントロール名。マウスだけ。</param>
             public Hand(string name, string devicePath, string positionControl, string rotationControl,
-                string pinchControl, string isTrackedControl)
+                string pinchControl, string isTrackedControl, string secondaryControl = null, string scrollControl = null)
             {
                 Name = name;
                 PointerPosition = Bind(devicePath, positionControl);
                 PointerRotation = Bind(devicePath, rotationControl);
                 PinchValue = Bind(devicePath, pinchControl);
                 IsTracked = Bind(devicePath, isTrackedControl);
+                if (secondaryControl != null) SecondaryClick = Bind(devicePath, secondaryControl);
+                if (scrollControl != null) Scroll = Bind(devicePath, scrollControl);
             }
 
             private static InputAction Bind(string devicePath, string control) =>
@@ -859,6 +1066,8 @@ namespace ChatterMascot.Xr
                 PointerRotation.Enable();
                 PinchValue.Enable();
                 IsTracked.Enable();
+                SecondaryClick?.Enable();
+                Scroll?.Enable();
             }
 
             public void Dispose()
@@ -867,6 +1076,8 @@ namespace ChatterMascot.Xr
                 PointerRotation.Dispose();
                 PinchValue.Dispose();
                 IsTracked.Dispose();
+                SecondaryClick?.Dispose();
+                Scroll?.Dispose();
             }
         }
     }

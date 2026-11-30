@@ -25,12 +25,15 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
+import java.util.ArrayList;
+import java.util.Locale;
 
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -44,6 +47,8 @@ import javax.security.auth.x500.X500Principal;
  * 同じ接続で届く Mac の音（AAC）は MediaCodec で復号して AudioTrack で鳴らす。音は遅れを溜めず、追いつけない分は捨てる。
  * Mac が求めている間（かつ録音の許可がある間）だけ、端末のマイクを AudioRecord で録り、AAC に符号化して
  * 同じ接続で Mac へ返す。マイクの失敗はそのセッションのマイクを止めるだけで、映像と接続は巻き込まない。
+ * 板の中身への操作（ポインタ・スクロール・離れた）は、呼び出しスレッドでは送信待ちに積むだけにし、
+ * 専用のスレッドが書く。
  * 契約は docs/protocol.md「画面の配信」。
  *
  * C# から state() などを引いて使う。start 1 回が接続 1 回で、切れたら IDLE に戻る。
@@ -92,6 +97,9 @@ public final class ScreenReceiver {
     private static final int KIND_MIC_CONTROL = 4;
     private static final int KIND_MIC_AUDIO = 5;
     private static final long MIC_JOIN_MS = 1000;
+    private static final int KIND_POINTER = 6;
+    private static final int KIND_SCROLL = 7;
+    private static final int KIND_LEAVE = 8;
 
     private static final String[] STATE_NAMES = {"IDLE", "CONNECTING", "WAITING_APPROVAL", "READY", "STREAMING", "CERT_MISMATCH"};
 
@@ -153,6 +161,22 @@ public final class ScreenReceiver {
         return confirmCode;
     }
 
+    // 板の中身への操作。位置は映像の上の比（左上が 0、右下が 1）。hello の前と切れた後は捨てる
+    public static void pointer(float x, float y, int buttons) {
+        Session s = current;
+        if (s != null) s.enqueuePointer(x, y, buttons);
+    }
+
+    public static void scroll(float x, float y, float dx, float dy) {
+        Session s = current;
+        if (s != null) s.enqueueScroll(x, y, dx, dy);
+    }
+
+    public static void leave() {
+        Session s = current;
+        if (s != null) s.enqueueLeave();
+    }
+
     public static void attachSurface(Object surface) {
         Session s = current;
         if (s != null) s.attach((Surface) surface);
@@ -193,6 +217,27 @@ public final class ScreenReceiver {
         volatile boolean stop;
     }
 
+    private static final class InputOp {
+        final int kind;
+        final float x;
+        final float y;
+        final int buttons;
+        // ボタンが前のポインタから変わった。押した・離した位置を保つため、後の位置で畳まない
+        final boolean transition;
+        float dx;
+        float dy;
+
+        InputOp(int kind, float x, float y, int buttons, boolean transition, float dx, float dy) {
+            this.kind = kind;
+            this.x = x;
+            this.y = y;
+            this.buttons = buttons;
+            this.transition = transition;
+            this.dx = dx;
+            this.dy = dy;
+        }
+    }
+
     private static final class Session implements Runnable, X509TrustManager {
         final Context context;
         final String host;
@@ -219,6 +264,10 @@ public final class ScreenReceiver {
         volatile boolean micDisabled;
         final Object micLock = new Object();
         final Object writeLock = new Object();
+        final Object inputLock = new Object();
+        final ArrayList<InputOp> inputQueue = new ArrayList<InputOp>();
+        // 最後に積んだポインタのボタン。接続の始まりは何も押していない
+        int queuedButtons;
         Thread micThread;
         MicRun micRun;
 
@@ -275,6 +324,119 @@ public final class ScreenReceiver {
             synchronized (surfaceLock) {
                 surfaceLock.notifyAll();
             }
+            wakeInput();
+        }
+
+        void wakeInput() {
+            synchronized (inputLock) {
+                inputLock.notifyAll();
+            }
+        }
+
+        // 位置だけの更新は最新へ畳み、ボタンの変わり目・離れたは落とさない。スクロールは同じ位置なら足し合わせる
+        void enqueuePointer(float x, float y, int buttons) {
+            if (!ready() || !finite(x, y)) return;
+            synchronized (inputLock) {
+                boolean transition = buttons != queuedButtons;
+                queuedButtons = buttons;
+                int n = inputQueue.size();
+                if (!transition && n > 0) {
+                    InputOp last = inputQueue.get(n - 1);
+                    if (last.kind == KIND_POINTER && !last.transition) inputQueue.remove(n - 1);
+                }
+                inputQueue.add(new InputOp(KIND_POINTER, x, y, buttons, transition, 0f, 0f));
+                inputLock.notifyAll();
+            }
+        }
+
+        void enqueueScroll(float x, float y, float dx, float dy) {
+            if (!ready() || !finite(x, y) || !finite(dx, dy)) return;
+            synchronized (inputLock) {
+                int n = inputQueue.size();
+                if (n > 0) {
+                    InputOp last = inputQueue.get(n - 1);
+                    if (last.kind == KIND_SCROLL && last.x == x && last.y == y) {
+                        last.dx += dx;
+                        last.dy += dy;
+                        return;
+                    }
+                }
+                inputQueue.add(new InputOp(KIND_SCROLL, x, y, 0, false, dx, dy));
+                inputLock.notifyAll();
+            }
+        }
+
+        void enqueueLeave() {
+            if (!ready()) return;
+            synchronized (inputLock) {
+                int n = inputQueue.size();
+                if (n > 0 && inputQueue.get(n - 1).kind == KIND_LEAVE) return;
+                inputQueue.add(new InputOp(KIND_LEAVE, 0f, 0f, 0, false, 0f, 0f));
+                inputLock.notifyAll();
+            }
+        }
+
+        boolean ready() {
+            return helloReceived && !stopped;
+        }
+
+        static boolean finite(float a, float b) {
+            return !Float.isNaN(a) && !Float.isInfinite(a) && !Float.isNaN(b) && !Float.isInfinite(b);
+        }
+
+        void startInput() {
+            Thread t = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    sendInput();
+                }
+            }, "ScreenReceiverInput");
+            t.setDaemon(true);
+            t.start();
+        }
+
+        // 書き込みで待っても、Unity のスレッドを止めない。ソケットが閉じれば書き込みが失敗して抜ける
+        void sendInput() {
+            try {
+                SSLSocket t = tls;
+                if (t == null) throw new IOException("no socket");
+                OutputStream out = t.getOutputStream();
+                while (true) {
+                    InputOp op;
+                    synchronized (inputLock) {
+                        while (inputQueue.isEmpty() && !stopped) inputLock.wait();
+                        if (stopped) return;
+                        op = inputQueue.remove(0);
+                    }
+                    byte[] frame = inputFrame(op);
+                    synchronized (writeLock) {
+                        out.write(frame);
+                        out.flush();
+                    }
+                }
+            } catch (Exception e) {
+                if (!stopped) Log.w(TAG, LOG + "input sender stopped: " + e);
+            }
+        }
+
+        // JSON の小数点は、端末のロケールに依らず '.' にする
+        static byte[] inputFrame(InputOp op) {
+            String json = "";
+            if (op.kind == KIND_POINTER) {
+                json = String.format(Locale.ROOT, "{\"x\":%.5f,\"y\":%.5f,\"buttons\":%d}", op.x, op.y, op.buttons);
+            } else if (op.kind == KIND_SCROLL) {
+                json = String.format(Locale.ROOT, "{\"x\":%.5f,\"y\":%.5f,\"dx\":%.6f,\"dy\":%.6f}", op.x, op.y, op.dx, op.dy);
+            }
+            byte[] body = json.getBytes(StandardCharsets.UTF_8);
+            byte[] frame = new byte[5 + body.length];
+            int len = body.length;
+            frame[0] = (byte) (len >>> 24);
+            frame[1] = (byte) (len >>> 16);
+            frame[2] = (byte) (len >>> 8);
+            frame[3] = (byte) len;
+            frame[4] = (byte) op.kind;
+            System.arraycopy(body, 0, frame, 5, len);
+            return frame;
         }
 
         // 16 bit リトルエンディアンの PCM に倍率を掛ける。膝より上は tanh で上限へ寄せ、折り返しも頭打ちの角も作らない
@@ -314,6 +476,7 @@ public final class ScreenReceiver {
                 // 先に止めてから閉じる。マイクの書き込みが詰まっていても、ソケットを閉じれば抜ける
                 stopped = true;
                 updateMic();
+                wakeInput();
                 closeQuietly(raw);
                 closeQuietly(tls);
                 joinMic();
@@ -691,6 +854,7 @@ public final class ScreenReceiver {
             height = h;
             helloReceived = true;
             t.setSoTimeout(STREAM_TIMEOUT_MS);
+            startInput();
             setState(READY);
 
             Surface s;

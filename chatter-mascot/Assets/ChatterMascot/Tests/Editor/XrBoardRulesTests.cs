@@ -49,49 +49,109 @@ namespace ChatterMascot.Tests
 
         // ── Pick ─────────────────────────────────────────
 
+        private const int TopRight = 3;
+        private const int BottomLeft = 0;
+
+        private static BoardPart PickAt(Vector2 local, int visibleCorner)
+        {
+            var target = Center + new Vector3(local.x, local.y, 0f);
+            return XrBoardRules.Pick(RayTo(target), Center, Facing, Size, visibleCorner, out _);
+        }
+
+        private static Vector2 TopRightCorner => Size * 0.5f;
+
         [Test]
         public void PickHitsTheBody()
         {
-            var part = XrBoardRules.Pick(RayTo(Center), Center, Facing, Size, true, out var distance);
+            var part = XrBoardRules.Pick(RayTo(Center), Center, Facing, Size, -1, out var distance);
             Assert.That(part, Is.EqualTo(BoardPart.Body));
             Assert.That(distance, Is.EqualTo(1.1f).Within(Tolerance));
         }
 
         [Test]
-        public void PickMissesOutsideTheBoard()
+        public void PickHitsTheEdgeInTheBandOutsideASide()
         {
-            var part = XrBoardRules.Pick(RayTo(Center + new Vector3(2f, 0f, 0f)), Center, Facing, Size, true, out _);
-            Assert.That(part, Is.EqualTo(BoardPart.None));
+            var local = new Vector2(0f, Size.y / 2f + XrBoardRules.BandWidth * 0.5f);
+            Assert.That(PickAt(local, -1), Is.EqualTo(BoardPart.Edge));
+            Assert.That(PickAt(local, TopRight), Is.EqualTo(BoardPart.Edge));
         }
 
         [Test]
-        public void PickPrefersTheCornerOverTheBody()
+        public void PickMissesBeyondTheBand()
         {
-            var corner = Center + new Vector3(Size.x / 2f - 0.01f, Size.y / 2f - 0.01f, 0f);
-            Assert.That(XrBoardRules.Pick(RayTo(corner), Center, Facing, Size, true, out _), Is.EqualTo(BoardPart.Corner));
+            var local = new Vector2(Size.x / 2f + XrBoardRules.BandWidth + 0.02f, 0f);
+            Assert.That(PickAt(local, TopRight), Is.EqualTo(BoardPart.None));
         }
 
         [Test]
-        public void PickTakesTheCornerJustOutsideTheRectangle()
+        public void PickHitsTheCornerWhenItIsTheVisibleOne()
         {
-            var outside = Center + new Vector3(Size.x / 2f + 0.02f, Size.y / 2f + 0.02f, 0f);
-            Assert.That(XrBoardRules.Pick(RayTo(outside), Center, Facing, Size, true, out _), Is.EqualTo(BoardPart.Corner));
+            var local = TopRightCorner + new Vector2(0.02f, 0.02f);
+            Assert.That(PickAt(local, TopRight), Is.EqualTo(BoardPart.Corner));
         }
 
         [Test]
-        public void PickIgnoresCornersWhenDisabled()
+        public void PickTakesTheCornerAlongTheSideWithinReach()
         {
-            var inside = Center + new Vector3(Size.x / 2f - 0.01f, Size.y / 2f - 0.01f, 0f);
-            var outside = Center + new Vector3(Size.x / 2f + 0.02f, Size.y / 2f + 0.02f, 0f);
-            Assert.That(XrBoardRules.Pick(RayTo(inside), Center, Facing, Size, false, out _), Is.EqualTo(BoardPart.Body));
-            Assert.That(XrBoardRules.Pick(RayTo(outside), Center, Facing, Size, false, out _), Is.EqualTo(BoardPart.None));
+            var local = TopRightCorner + new Vector2(-XrBoardRules.CornerReach * 0.5f, 0.02f);
+            Assert.That(PickAt(local, TopRight), Is.EqualTo(BoardPart.Corner));
+        }
+
+        [Test]
+        public void PickFallsBackToTheEdgeWhenTheCornerIsNotTheVisibleOne()
+        {
+            var local = TopRightCorner + new Vector2(0.02f, 0.02f);
+            Assert.That(PickAt(local, BottomLeft), Is.EqualTo(BoardPart.Edge));
+            Assert.That(PickAt(local, -1), Is.EqualTo(BoardPart.Edge));
+        }
+
+        [Test]
+        public void PickKeepsTheEdgeBeyondTheCornerReach()
+        {
+            var local = TopRightCorner + new Vector2(-XrBoardRules.CornerReach - 0.02f, 0.02f);
+            Assert.That(PickAt(local, TopRight), Is.EqualTo(BoardPart.Edge));
+        }
+
+        [Test]
+        public void PickDoesNotLetTheCornerIntoTheBoard()
+        {
+            var local = TopRightCorner - new Vector2(0.01f, 0.01f);
+            Assert.That(PickAt(local, TopRight), Is.EqualTo(BoardPart.Body));
+        }
+
+        [Test]
+        public void PickRoundsTheOuterCornerOfTheBand()
+        {
+            var d = XrBoardRules.BandWidth * 0.9f;
+            // 各軸では帯の幅以内だが、角の点からは帯の幅より遠い
+            Assert.That(PickAt(TopRightCorner + new Vector2(d, d), TopRight), Is.EqualTo(BoardPart.None));
+            Assert.That(PickAt(TopRightCorner + new Vector2(d, 0f), TopRight), Is.Not.EqualTo(BoardPart.None));
         }
 
         [Test]
         public void PickMissesWhenTheRayPointsAway()
         {
             var away = new Ray(Head, Vector3.back);
-            Assert.That(XrBoardRules.Pick(away, Center, Facing, Size, true, out _), Is.EqualTo(BoardPart.None));
+            Assert.That(XrBoardRules.Pick(away, Center, Facing, Size, TopRight, out _), Is.EqualTo(BoardPart.None));
+        }
+
+        // ── NearCorner ───────────────────────────────────
+
+        [Test]
+        public void NearCornerPicksTheClosestCorner()
+        {
+            Assert.That(XrBoardRules.NearCorner(TopRightCorner - new Vector2(0.05f, 0.05f), Size), Is.EqualTo(TopRight));
+            Assert.That(XrBoardRules.NearCorner(-TopRightCorner + new Vector2(0.05f, 0.05f), Size), Is.EqualTo(BottomLeft));
+            Assert.That(XrBoardRules.NearCorner(new Vector2(TopRightCorner.x, -TopRightCorner.y), Size), Is.EqualTo(1));
+            Assert.That(XrBoardRules.NearCorner(new Vector2(-TopRightCorner.x, TopRightCorner.y), Size), Is.EqualTo(2));
+        }
+
+        [Test]
+        public void NearCornerIsNoneBeyondTheGlowRadius()
+        {
+            Assert.That(XrBoardRules.NearCorner(Vector2.zero, Size), Is.EqualTo(-1));
+            var far = TopRightCorner - new Vector2(XrBoardRules.GlowRadius + 0.05f, 0f);
+            Assert.That(XrBoardRules.NearCorner(far, Size), Is.EqualTo(-1));
         }
 
         // ── BoardDrag ────────────────────────────────────

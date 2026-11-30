@@ -380,5 +380,26 @@ namespace ChatterMascot.Tests
             Assert.That(XrBoardRules.DimmingReached(0.5f, 0.25f, none), Is.False);
             Assert.That(XrBoardRules.DimmingReached(0.0039f, 0f, none), Is.True);
         }
+
+        // ── Uv ───────────────────────────────────────────
+
+        [Test]
+        public void UvIsTopLeftZeroAndBottomRightOne()
+        {
+            var topLeft = XrBoardRules.Uv(new Vector2(-Size.x * 0.5f, Size.y * 0.5f), Size);
+            var bottomRight = XrBoardRules.Uv(new Vector2(Size.x * 0.5f, -Size.y * 0.5f), Size);
+            Assert.That(topLeft.x, Is.EqualTo(0f).Within(Tolerance));
+            Assert.That(topLeft.y, Is.EqualTo(0f).Within(Tolerance));
+            Assert.That(bottomRight.x, Is.EqualTo(1f).Within(Tolerance));
+            Assert.That(bottomRight.y, Is.EqualTo(1f).Within(Tolerance));
+            Assert.That(XrBoardRules.Uv(Vector2.zero, Size), Is.EqualTo(new Vector2(0.5f, 0.5f)));
+        }
+
+        [Test]
+        public void UvClampsOutsideToTheEdge()
+        {
+            var uv = XrBoardRules.Uv(new Vector2(5f, 5f), Size);
+            Assert.That(uv, Is.EqualTo(new Vector2(1f, 0f)));
+        }
     }
 }

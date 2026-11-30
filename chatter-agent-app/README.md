@@ -64,6 +64,8 @@ The first time it is sent, macOS asks for System Audio Recording permission.
 
 The device's microphone can also be used by a meeting app on your Mac (Zoom, Meet, and so on; macOS 14.2 or later). Install [BlackHole](https://github.com/ExistentialAudio/BlackHole) yourself (`brew install blackhole-2ch`, or the installer on its page); ChatterAgent does not bundle it. Restart your Mac after installing it. Turn on "Send the device's microphone to the Mac" under "Screen Sharing" in the settings window, then choose BlackHole as the microphone in the meeting app. The device sends its microphone only while a meeting app is using BlackHole.
 
+You can also control the Mac from the device (macOS 15.2 or later). Pointing at, pinching, or scrolling the panel's content on the device acts as the Mac's mouse. It is off by default. Turn on "Control the Mac from the device" under "Screen Sharing" in the settings window, and allow "Device Control and Data Access". Input from the device is discarded until it is allowed. If the Mac goes to sleep, streaming and control stop; when you use it away from the Mac, keep it awake with something like Caffeine.
+
 ### Updates
 
 ChatterAgent asks GitHub for new releases at launch and every 6 hours (you can turn this off under "About Chatter Agent" in the settings window).

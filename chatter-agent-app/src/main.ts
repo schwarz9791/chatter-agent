@@ -34,6 +34,8 @@ import {
   pickVrm,
   screenAudio,
   screenAudioSet,
+  screenControl,
+  screenControlSet,
   screenMic,
   screenMicSet,
   screenPeers,
@@ -69,6 +71,7 @@ let peers: ScreenPeer[] = [];
 let perms: Permissions | null = null;
 let audioMode: ScreenAudio = "remote";
 let micOn = false;
+let controlOn = false;
 
 /** 行ごとの一時的な注記（失敗理由など）。成功すると消える */
 const flash: Record<string, string> = {};
@@ -309,6 +312,23 @@ async function setMic(enabled: boolean): Promise<void> {
   render();
 }
 
+async function loadControl(): Promise<void> {
+  controlOn = await screenControl().catch(() => controlOn);
+}
+
+async function setControl(enabled: boolean): Promise<void> {
+  try {
+    await screenControlSet(enabled);
+    delete flash.screenControl;
+    warn.delete("screenControl");
+  } catch (e) {
+    flash.screenControl = String(e);
+    warn.add("screenControl");
+  }
+  await Promise.all([loadControl(), loadPerms()]);
+  render();
+}
+
 async function loadPerms(): Promise<void> {
   perms = await permissions().catch(() => null);
 }
@@ -324,6 +344,7 @@ async function reloadAll(): Promise<void> {
     loadPerms(),
     loadAudioMode(),
     loadMic(),
+    loadControl(),
   ]);
   render();
 }
@@ -607,6 +628,30 @@ function build(): void {
   });
   row(s, "screenMicDevice", () => t.blackholeLabel, [blackholeState, blackholeOpen]);
 
+  // 操作
+  s = section(screen, () => t.sectionControl);
+  const controlCheck = checkbox((v) => void setControl(v));
+  ui.screenControl = controlCheck;
+  const controlOpen = el("button");
+  const controlNeedsPermission = () => controlOn && perms?.accessibility === false;
+  updaters.push(() => {
+    controlOpen.textContent = t.openSystemSettings;
+    controlOpen.hidden = !controlNeedsPermission();
+  });
+  controlOpen.addEventListener("click", () => {
+    delete flash.screenControl;
+    warn.delete("screenControl");
+    void openPrivacyPane("accessibility")
+      .catch((e) => {
+        flash.screenControl = String(e);
+        warn.add("screenControl");
+      })
+      .then(render);
+  });
+  row(s, "screenControl", () => t.screenControlLabel, [controlCheck, controlOpen], {
+    staticNote: () => t.screenControlNote + (controlNeedsPermission() ? ` ${t.screenControlNeedsPermission}` : ""),
+  });
+
   s = section(screen, () => t.sectionPeers);
   const peerList = el("div", "peers");
   ui.peers = peerList;
@@ -759,6 +804,7 @@ function render(): void {
     audioMode,
   );
   (ui.screenMic as HTMLInputElement).checked = micOn;
+  (ui.screenControl as HTMLInputElement).checked = controlOn;
   (ui.autoCheck as HTMLInputElement).checked = updates.auto;
   (ui.idle as HTMLInputElement).checked = mascotGet(mascot, "character.idleMotion");
   (ui.gaze as HTMLInputElement).checked = mascotGet(mascot, "character.cursorGaze");

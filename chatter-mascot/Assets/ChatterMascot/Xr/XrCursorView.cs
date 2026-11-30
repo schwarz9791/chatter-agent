@@ -24,6 +24,9 @@ namespace ChatterMascot.Xr
 
             /// <summary>つまめば掴む対象（キャラクター・板・歩行範囲のハンドル）。</summary>
             Grab,
+
+            /// <summary>板の中身を長押しして構えた。動かせばドラッグ、動かさず離せば右クリックになる。</summary>
+            Armed,
         }
 
         // ── 見た目の既定値（実測値ではない） ─────────────────
@@ -50,6 +53,7 @@ namespace ChatterMascot.Xr
         private static readonly Color FillColor = new Color(0.94f, 0.94f, 0.94f, 1f);
         private static readonly Color BorderColor = new Color(0.62f, 0.62f, 0.64f, 1f);
         private static readonly Color BorderGrabbableColor = new Color(0.66f, 0.78f, 0.98f, 1f);
+        private static readonly Color BorderArmedColor = new Color(1f, 0.82f, 0.4f, 1f);
 
         private Transform _disc;
         private Transform _border;
@@ -77,7 +81,7 @@ namespace ChatterMascot.Xr
             }
 
             var normal = toCamera / distance;
-            var target = (look == Look.Grab ? GrabbableScale : 1f) * (pinching ? PinchingScale : 1f);
+            var target = (look == Look.Grab || look == Look.Armed ? GrabbableScale : 1f) * (pinching ? PinchingScale : 1f);
             // ★ 出し直したときは目標の大きさから始める（前回の大きさから伸び縮みさせない）
             _scale = _shown
                 ? Mathf.Lerp(_scale, target, 1f - Mathf.Exp(-ScaleFollowRate * Time.unscaledDeltaTime))
@@ -86,8 +90,7 @@ namespace ChatterMascot.Xr
             if (!_shown || look != _look)
             {
                 // ★ 塗りの無いリングは縁の色だけで見えるので、塗りと同じ明るい色にする
-                _borderMaterial.SetColor("_BaseColor",
-                    look == Look.Grab ? BorderGrabbableColor : look == Look.Miss ? FillColor : BorderColor);
+                _borderMaterial.SetColor("_BaseColor", BorderColorFor(look));
                 _disc.gameObject.SetActive(look != Look.Miss);
                 _look = look;
             }
@@ -104,6 +107,17 @@ namespace ChatterMascot.Xr
             {
                 _shown = true;
                 _border.gameObject.SetActive(true);
+            }
+        }
+
+        private static Color BorderColorFor(Look look)
+        {
+            switch (look)
+            {
+                case Look.Grab: return BorderGrabbableColor;
+                case Look.Armed: return BorderArmedColor;
+                case Look.Miss: return FillColor;
+                default: return BorderColor;
             }
         }
 

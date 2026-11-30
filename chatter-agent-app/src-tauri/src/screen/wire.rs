@@ -9,6 +9,9 @@ pub const AUDIO: u8 = 3;
 pub const MIC: u8 = 4;
 /// クライアント → ChatterAgent。
 pub const MIC_AUDIO: u8 = 5;
+pub const POINTER: u8 = 6;
+pub const SCROLL: u8 = 7;
+pub const LEAVE: u8 = 8;
 /// クライアントから受ける 1 フレームの本文の上限。
 pub const MAX_INCOMING_BODY: usize = 64 * 1024;
 

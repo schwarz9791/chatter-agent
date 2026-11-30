@@ -45,6 +45,9 @@ struct Settings {
     /// 共有中、端末のマイクを Mac の BlackHole へ流す。
     #[serde(default)]
     screen_mic: bool,
+    /// 共有中、端末からの操作を Mac のマウスとして入れる。
+    #[serde(default)]
+    screen_control: bool,
 }
 
 /// 共有中の音。`Remote` は端末だけで鳴らし、`Both` は Mac でも鳴らす。
@@ -80,6 +83,7 @@ impl Default for Settings {
             screen_peers: Vec::new(),
             screen_audio: ScreenAudio::default(),
             screen_mic: false,
+            screen_control: false,
         }
     }
 }
@@ -203,6 +207,28 @@ async fn screen_mic_set(app: tauri::AppHandle, enabled: bool) -> Result<(), Stri
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+fn screen_control(app: tauri::AppHandle) -> Result<bool, String> {
+    Ok(Settings::read(&settings_file(&app)?)
+        .map_err(|e| e.to_string())?
+        .screen_control)
+}
+
+#[tauri::command]
+async fn screen_control_set(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        update_settings(&settings_file(&app)?, |s| s.screen_control = enabled)
+            .map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        if let Some(screen) = app.try_state::<screen::Screen>() {
+            screen.control_changed(enabled);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// URL は WebView から受け取らず、ここで固定する。
 #[tauri::command]
 async fn open_blackhole_page(app: tauri::AppHandle) -> Result<(), String> {
@@ -246,17 +272,22 @@ mod tcc {
     }
 }
 
+/// アクセシビリティ（デバイスの制御とデータへのアクセス）の許可。システム設定の切り替えがその場で反映される。
+#[cfg(target_os = "macos")]
+pub(crate) fn accessibility_trusted() -> bool {
+    // SAFETY: 引数も副作用も無い問い合わせ。
+    unsafe { tcc::AXIsProcessTrusted() != 0 }
+}
+
 /// macOS の許可の現況。確かめるだけで、許可のダイアログは出さない。
 #[tauri::command]
 async fn permissions() -> Result<Permissions, String> {
     tauri::async_runtime::spawn_blocking(|| {
         #[cfg(target_os = "macos")]
         {
-            // SAFETY: 引数も副作用も無い問い合わせ。
-            let accessibility = unsafe { tcc::AXIsProcessTrusted() } != 0;
             Ok(Permissions {
                 screen_capture: objc2_core_graphics::CGPreflightScreenCaptureAccess(),
-                accessibility,
+                accessibility: accessibility_trusted(),
                 audio_capture: screen::audio_permission(),
                 blackhole: screen::blackhole_present(),
             })
@@ -268,15 +299,19 @@ async fn permissions() -> Result<Permissions, String> {
     .map_err(|e| e.to_string())?
 }
 
-/// URL は WebView から受け取らず、ここで固定する。
-#[tauri::command]
-async fn open_privacy_pane(app: tauri::AppHandle, pane: PrivacyPane) -> Result<(), String> {
+fn privacy_pane_url(pane: &PrivacyPane) -> String {
     let anchor = match pane {
         PrivacyPane::ScreenCapture => "Privacy_ScreenCapture",
         PrivacyPane::Accessibility => "Privacy_Accessibility",
         PrivacyPane::AudioCapture => "Privacy_AudioCapture",
     };
-    let url = format!("x-apple.systempreferences:com.apple.preference.security?{anchor}");
+    format!("x-apple.systempreferences:com.apple.preference.security?{anchor}")
+}
+
+/// URL は WebView から受け取らず、ここで固定する。
+#[tauri::command]
+async fn open_privacy_pane(app: tauri::AppHandle, pane: PrivacyPane) -> Result<(), String> {
+    let url = privacy_pane_url(&pane);
     tauri::async_runtime::spawn_blocking(move || {
         app.opener()
             .open_url(url, None::<&str>)
@@ -376,6 +411,8 @@ fn main() {
             screen_audio_set,
             screen_mic,
             screen_mic_set,
+            screen_control,
+            screen_control_set,
             open_blackhole_page,
             permissions,
             open_privacy_pane,

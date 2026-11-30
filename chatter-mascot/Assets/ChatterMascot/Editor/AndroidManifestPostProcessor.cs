@@ -9,7 +9,7 @@ namespace ChatterMascot.EditorTools
 {
     /// <summary>
     /// Gradle プロジェクト生成の直後に <c>AndroidManifest.xml</c> へ
-    /// <c>INTERNET</c> 権限と <c>usesCleartextTraffic</c>、<c>HAND_TRACKING</c> 権限を足し、
+    /// <c>INTERNET</c> 権限と <c>usesCleartextTraffic</c>、<c>HAND_TRACKING</c> 権限、<c>RECORD_AUDIO</c> 権限を足し、
     /// 起動 Activity を自前のサブクラスへ差し替える（#97 / #98 / #121 / #156）。
     ///
     /// ★ <b>起動 Activity の差し替えもここでやる。</b> Unity の GameActivity 入口は destroy で
@@ -19,6 +19,9 @@ namespace ChatterMascot.EditorTools
     /// ★ <b><c>HAND_TRACKING</c> はここで足す。</b> Hand Interaction Profile（<c>XR_EXT_hand_interaction</c>）
     ///   も同じ権限を要る（Android XR パッケージの doc）が、パッケージ側は
     ///   Hand Tracking Subsystem の feature が有効なときにしかマニフェストへ書かない。
+    ///
+    /// ★ <b><c>RECORD_AUDIO</c> もここで足す。</b> Mac の会議アプリへマイクの音を渡すために使う。
+    ///   実行時の許可は、Mac に求められた最初の1回に XrScreenBoard が取る。
     ///
     /// ★ <b>なぜ <c>Assets/Plugins/Android/AndroidManifest.xml</c> を静的に置かないか。</b>
     ///   XR 向けパッケージも、同じマニフェストへ同じフック
@@ -42,6 +45,7 @@ namespace ChatterMascot.EditorTools
         private static readonly XNamespace AndroidNs = "http://schemas.android.com/apk/res/android";
         private const string InternetPermission = "android.permission.INTERNET";
         private const string HandTrackingPermission = "android.permission.HAND_TRACKING";
+        private const string RecordAudioPermission = "android.permission.RECORD_AUDIO";
         private const string UnityGameActivityClass = "com.unity3d.player.UnityPlayerGameActivity";
         private const string LauncherActivityClass = "tech.sukima.chattermascot.ChatterMascotGameActivity";
 
@@ -78,7 +82,7 @@ namespace ChatterMascot.EditorTools
         }
 
         /// <summary>
-        /// <paramref name="document"/> へ INTERNET / HAND_TRACKING 権限と <c>usesCleartextTraffic</c> を足し、
+        /// <paramref name="document"/> へ INTERNET / HAND_TRACKING / RECORD_AUDIO 権限と <c>usesCleartextTraffic</c> を足し、
         /// Unity の起動 Activity を <see cref="LauncherActivityClass"/> へ差し替える。
         /// 変更したら true、既に満たしていれば false。<c>manifest</c> / <c>application</c>
         /// 要素が読めない、または起動 Activity が見つからなければ <see cref="BuildFailedException"/>
@@ -102,12 +106,14 @@ namespace ChatterMascot.EditorTools
             var renamedActivity = EnsureLauncherActivity(application);
             var addedInternet = EnsurePermission(manifest, InternetPermission);
             var addedHandTracking = EnsurePermission(manifest, HandTrackingPermission);
+            var addedRecordAudio = EnsurePermission(manifest, RecordAudioPermission);
             var addedCleartext = EnsureCleartextTraffic(application);
             if (renamedActivity) Debug.Log($"[Build] AndroidManifest.xml: replaced launcher Activity with {LauncherActivityClass}");
             if (addedInternet) Debug.Log("[Build] AndroidManifest.xml: added INTERNET");
             if (addedHandTracking) Debug.Log("[Build] AndroidManifest.xml: added HAND_TRACKING");
+            if (addedRecordAudio) Debug.Log("[Build] AndroidManifest.xml: added RECORD_AUDIO");
             if (addedCleartext) Debug.Log("[Build] AndroidManifest.xml: added usesCleartextTraffic");
-            return renamedActivity || addedInternet || addedHandTracking || addedCleartext;
+            return renamedActivity || addedInternet || addedHandTracking || addedRecordAudio || addedCleartext;
         }
 
         /// <summary>

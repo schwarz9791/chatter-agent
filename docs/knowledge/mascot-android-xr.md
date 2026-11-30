@@ -1556,7 +1556,24 @@ Mac のストリームの SPS。ChatterAgent と同じ設定（RealTime、並べ
   `deviceId:349` だった
 - low-latency を指定しても FAST は付かず（`Flags 0x000`）、`XrSpatialMixer` のトラックに入った（`Low-latency mode: XR_SPATIALIZER_ULL`）
 - AAC のデコーダーは、最初の入力の後に `INFO_OUTPUT_FORMAT_CHANGED` を出す（トラックはそこで作る）
-- 直した後は鳴り、遅れは気にならなかった（耳で）。マスコットのミュートで止まり、解除ですぐ戻った
+- 直した後は鳴り、遅れは気にならなかった（耳で）
+
+### マイクを Mac へ送る（[#271](https://github.com/schwarz9791/chatter-agent/issues/271)）
+
+**Aura の `VOICE_COMMUNICATION` の録音は小さい。** 普通の声でもピークが −26 dBFS 前後で、Mac で音量を上げないと
+まともに聞こえなかった。符号化の前に定数倍し（`MIC_GAIN`）、膝より上を tanh で上限へ寄せて直した。
+
+測定条件（2026-11-29）: XREAL Aura（Android 14）。`AudioRecord` は `VOICE_COMMUNICATION`、48kHz モノラル 16bit。
+AAC-LC 64kbps で Mac へ送り、QuickTime Player が BlackHole 2ch から録った音を ffmpeg（`volumedetect` と、0.5 秒ごとの
+`astats`）で測った。夜の室内で、エアコンが動いていた。
+
+- 倍率なし: 小声でピーク −26.9 dBFS、普通の声でピーク −26.1 dBFS（声の区間の RMS は −40〜−41 dBFS）。無音は約 −63 dBFS。
+  声を大きくしてもピークがほとんど変わらなかった
+- ×8: 普通の声でピーク −8.3 dBFS、声の区間の RMS は −23〜−27 dBFS。無音は約 −45 dBFS。Mac で音量を上げなくても聞こえた
+- `MIC` から `VOICE_COMMUNICATION` に替えると、エアコンのような一定の音は気にならなくなった（耳で）。キーボードの打鍵は残る
+- 許可のダイアログでフォーカスが外れて接続が切れ、繋ぎ直した後に Mac が求め直して録音が始まった
+- 2026-11-30（同じ組み合わせで、実際の会議アプリでのデイリーミーティング）: 相手に聞こえやすい大きさで届き、エコーと遅れの指摘は無かった。
+  マスコットはミュートせず会議中によく喋っていたが、その声は相手に聞こえなかった
 
 ### Spatial Containers で既製アプリと並べる（[#243](https://github.com/schwarz9791/chatter-agent/issues/243)）
 

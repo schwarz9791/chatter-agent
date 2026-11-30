@@ -2,10 +2,10 @@
 
 use std::collections::HashSet;
 use std::io::{Read, Write};
-use std::net::IpAddr;
+use std::net::{IpAddr, TcpStream};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rustls::client::danger::HandshakeSignatureValid;
@@ -163,6 +163,116 @@ pub fn handshake(
         conn.write_tls(io).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// 握手を終えた接続。読みと書きを別のスレッドが受け持つので、状態機械を共有する。
+pub type Shared = Arc<Mutex<ServerConnection>>;
+
+/// 平文を積んでレコードにし、送る。ソケットへ書くのはこのスレッドだけで、
+/// ロックの下で取り出した順にレコードが届く。ソケットが詰まっても接続のロックは
+/// 掴んだままにしないので、読み側は復号を続けられる。
+pub struct Writer {
+    conn: Shared,
+    tcp: TcpStream,
+}
+
+impl Writer {
+    pub fn new(conn: Shared, tcp: TcpStream) -> Self {
+        Writer { conn, tcp }
+    }
+}
+
+/// 接続が溜めているレコードをすべて取り出す。
+fn take_records(conn: &mut ServerConnection) -> std::io::Result<Vec<u8>> {
+    let mut records = Vec::new();
+    while conn.wants_write() {
+        conn.write_tls(&mut records)?;
+    }
+    Ok(records)
+}
+
+impl Write for Writer {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let (n, records) = {
+            let mut conn = crate::server::lock(&self.conn);
+            let n = conn.writer().write(buf)?;
+            (n, take_records(&mut conn)?)
+        };
+        self.tcp.write_all(&records)?;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let records = {
+            let mut conn = crate::server::lock(&self.conn);
+            conn.writer().flush()?;
+            take_records(&mut conn)?
+        };
+        self.tcp.write_all(&records)
+    }
+}
+
+/// ソケットを待つ間は接続をロックしない。届いた分だけロックして復号する。
+/// ソケットへは書かない。復号で生じたレコード（鍵更新や警告）は接続に残り、
+/// 書き側の次の送出で出ていく。
+pub struct Reader {
+    conn: Shared,
+    tcp: TcpStream,
+}
+
+impl Reader {
+    pub fn new(conn: Shared, tcp: TcpStream) -> Self {
+        Reader { conn, tcp }
+    }
+
+    /// 復号した平文を `on_data` に渡し続ける。相手が閉じたら `Ok`。
+    pub fn run(
+        mut self,
+        mut on_data: impl FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut raw = [0u8; 16 * 1024];
+        let mut plain = [0u8; 16 * 1024];
+        loop {
+            let n = match self.tcp.read(&mut raw) {
+                Ok(0) => return Ok(()),
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e.to_string()),
+            };
+            let mut input = &raw[..n];
+            let mut data = Vec::new();
+            let mut closed = false;
+            {
+                let mut conn = crate::server::lock(&self.conn);
+                while !input.is_empty() && !closed {
+                    if conn.read_tls(&mut input).map_err(|e| e.to_string())? == 0 {
+                        break;
+                    }
+                    if let Err(e) = conn.process_new_packets() {
+                        return Err(e.to_string());
+                    }
+                    loop {
+                        match conn.reader().read(&mut plain) {
+                            Ok(0) => {
+                                closed = true;
+                                break;
+                            }
+                            Ok(k) => data.extend_from_slice(&plain[..k]),
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                            Err(e) => return Err(e.to_string()),
+                        }
+                    }
+                }
+            }
+            // 復号に時間が掛かっても、書き側を止めない。
+            if !data.is_empty() {
+                on_data(&data)?;
+            }
+            if closed {
+                return Ok(());
+            }
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -453,5 +563,83 @@ mod tests {
         assert_eq!(d("b", ip, false, &none_fp, &dip, false), Decision::Reject);
         assert_eq!(d("b", other, false, &none_fp, &dip, false), Decision::Ask);
         assert_eq!(d("b", ip, true, &none_fp, &dip, false), Decision::Attach);
+    }
+
+    #[test]
+    fn reads_and_writes_run_side_by_side_on_one_connection() {
+        use rustls::StreamOwned;
+        let id = make_identity();
+        let server = server_config(&make_identity()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let crypto = Arc::new(provider::default_provider());
+        let config = ClientConfig::builder_with_provider(crypto.clone())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(TrustServer(
+                crypto.signature_verification_algorithms,
+            )))
+            .with_client_cert_resolver(Arc::new(Resolver(Arc::new(CertifiedKey::new(
+                vec![CertificateDer::from(id.cert_der)],
+                signer(&id.key_der),
+            )))));
+        let client = std::thread::spawn(move || {
+            let tcp = TcpStream::connect(addr).unwrap();
+            tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let conn =
+                ClientConnection::new(Arc::new(config), "localhost".try_into().unwrap()).unwrap();
+            let mut tls = StreamOwned::new(conn, tcp);
+            // 受け取りながら、大きめの塊を送る
+            let sender = {
+                let mut got = [0u8; 4];
+                std::io::Read::read_exact(&mut tls, &mut got).unwrap();
+                assert_eq!(&got, b"ping");
+                let payload: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
+                tls.write_all(&payload).unwrap();
+                tls.flush().unwrap();
+                payload
+            };
+            let mut echoed = vec![0u8; 4];
+            std::io::Read::read_exact(&mut tls, &mut echoed).unwrap();
+            tls.conn.send_close_notify();
+            let _ = tls.flush();
+            (sender, echoed)
+        });
+
+        let (mut tcp, _) = listener.accept().unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut conn = ServerConnection::new(server).unwrap();
+        super::handshake(&mut conn, &mut tcp, Duration::from_secs(5)).unwrap();
+        tcp.set_read_timeout(None).unwrap();
+        let shared: Shared = Arc::new(Mutex::new(conn));
+        let mut writer = Writer::new(shared.clone(), tcp.try_clone().unwrap());
+        let reader = Reader::new(shared, tcp);
+        writer.write_all(b"ping").unwrap();
+
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let sink = received.clone();
+        let handle = std::thread::spawn(move || {
+            reader.run(move |d| {
+                sink.lock().unwrap().extend_from_slice(d);
+                Ok(())
+            })
+        });
+        // 読み側が受け取っている最中に、書き側から送れる
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while received.lock().unwrap().len() < 200_000 {
+            assert!(
+                !handle.is_finished(),
+                "reader ended before all data arrived"
+            );
+            assert!(Instant::now() < deadline, "timed out waiting for data");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        writer.write_all(b"pong").unwrap();
+        handle.join().unwrap().unwrap();
+        let (sent, echoed) = client.join().unwrap();
+        assert_eq!(*received.lock().unwrap(), sent);
+        assert_eq!(echoed, b"pong");
     }
 }

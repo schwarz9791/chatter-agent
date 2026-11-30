@@ -500,7 +500,7 @@ impl Inner {
             (rect.size.width * scale).max(0.0) as u32,
             (rect.size.height * scale).max(0.0) as u32,
         );
-        if !self.hub.selected(w, h) {
+        if !self.hub.selected(w, h, super::mic::Shared::of(filter)) {
             return;
         }
         match self.start(filter, w, h) {

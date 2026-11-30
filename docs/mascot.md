@@ -849,7 +849,7 @@ Mac の ChatterAgent で「画面を共有…」を選ぶと、XR に板（Compo
 
 Mac の音（システム全体）も同じ接続で届き、共有している間だけ端末で鳴る。送るかどうかは ChatterAgent の設定で決まり、XR 側に設定は無い。
 遅れを溜めない方を優先するので、追いつけない分は捨てる（音が途切れることがある）。音の再生に失敗しても映像は続く。
-マスコットをミュートしている間は、Mac の音も鳴らさない（接続は続けるので、解除すればすぐ鳴る）。
+マスコットのミュートは Mac の音には効かない（会議中にマスコットだけを黙らせ、会議の音は聞けるようにするため）。Mac の音を止めたいときは、Mac で再生を止めるか、ChatterAgent の「共有中の音」を「送らない」にする。
 
 - **動かす:** 板をつまんで動かす。頭を中心にした球の上を動くので距離は変わらず、動かしている間は頭へ向く。
   仰角は ±60° まで。真上や真下に近い方を指している間は板が止まる。離したらその場に固定される。つまんですぐ離すとタップで、動かさずにハンドルだけ出る
@@ -858,6 +858,15 @@ Mac の音（システム全体）も同じ接続で届き、共有している�
 - 板とキャラを同時に指しているときは、手前のものを掴む。板をつまんでも歩き出さない。板より奥の歯車とハンドルは見えないので掴めない
 - 設定パネルの「画面の位置をリセット」で、今の顔の正面・目の高さへ戻す（大きさは保つ）。板が出ていないときは、次に出すときに決め直す
 
+端末のマイクも、共有している間だけ Mac へ送れる（Mac の会議アプリのマイクとして使える）。送るかどうかは Mac が決め、XR 側に設定は無い。
+
+- Mac が初めてマイクを求めたとき、マイクの許可（`RECORD_AUDIO`）のダイアログが出る。**ダイアログがフォーカスを奪うので接続はいったん切れ、繋ぎ直す。**
+  許可を求めるのは起動ごとに 1 回で、拒否したらトーストで知らせ、その起動の間は求め直さない
+- 送っている間は、板の右上の角の外に赤い点が出る。Mac で使っているアプリが共有中の画面の上にないときは点を出さず、トーストだけ出す
+- 送り始めたときと止めたときにトーストが出る。アプリを離れて共有が畳まれたときも止まる
+- 録音は通話向け（`VOICE_COMMUNICATION`）で、端末のノイズ抑制とエコー除去が掛かる。この経路は小さく録れるので、符号化の前に一定の倍率で持ち上げ、上限の手前はなめらかに抑える（`ScreenReceiver.java` の `MIC_GAIN`）
+- 遅れを溜めないので、詰まった分は捨てる。マイクの失敗は映像を止めず、そのセッションのマイクだけ止める
+
 ★ Mac の証明書が変わると「すべての設定をリセット」するまで繋がらない（端末は最初の接続で覚えた証明書以外を拒否する）。
 
 なぜこの形か・検証の結果は [`mascot-android-xr.md`](./knowledge/mascot-android-xr.md)「Mac の画面を XR 側に出す」、
@@ -865,10 +874,11 @@ Mac の音（システム全体）も同じ接続で届き、共有している�
 
 ### Android 側の必須設定
 
-`AndroidManifest.xml` に最終的に要るもの（`INTERNET` / `usesCleartextTraffic` 以外はビルド時に
+`AndroidManifest.xml` に最終的に要るもの（`INTERNET` / `RECORD_AUDIO` / `usesCleartextTraffic` 以外はビルド時に
 `com.unity.xr.androidxr-openxr` が注入し、手で書かない）:
 
 - `<uses-permission android:name="android.permission.INTERNET" />`
+- `<uses-permission android:name="android.permission.RECORD_AUDIO" />`（Mac へマイクの音を送るため。`AndroidManifestPostProcessor` が足す）
 - `<application android:usesCleartextTraffic="true">`（`ws://` と `http://` のため）
 - `<property android:name="android.window.PROPERTY_XR_ACTIVITY_START_MODE" android:value="XR_ACTIVITY_START_MODE_FULL_SPACE_UNMANAGED" />`
 - `<uses-feature android:name="android.software.xr.api.openxr" android:required="true" android:version="0x00010001" />`

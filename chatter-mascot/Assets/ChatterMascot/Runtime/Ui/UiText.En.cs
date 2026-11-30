@@ -92,5 +92,9 @@ namespace ChatterMascot.Ui
             $"Allow screen sharing on your Mac\nConfirmation code {code}";
         public override string XrScreenCertChanged =>
             "The Mac's certificate changed, so the screen can't be shown.\nResetting all settings lets it reconnect.";
+        public override string XrMicOn => "Forwarding the microphone to your Mac";
+        public override string XrMicOff => "Stopped forwarding the microphone";
+        public override string XrMicPermissionDenied =>
+            "Microphone permission is off, so it can't be forwarded to your Mac.\nAllow it in the device settings.";
     }
 }

@@ -10,6 +10,7 @@ using Unity.XR.CompositionLayers;
 using Unity.XR.CompositionLayers.Extensions;
 using Unity.XR.CompositionLayers.Layers;
 using Unity.XR.CompositionLayers.Services;
+using UnityEngine.Android;
 using UnityEngine.XR.OpenXR;
 using UnityEngine.XR.OpenXR.CompositionLayers;
 using UnityEngine.XR.OpenXR.Features.Android;
@@ -52,6 +53,15 @@ namespace ChatterMascot.Xr
         /// <summary>ハンドルを穴あけの板より手前へ浮かせる（同じ深さだと競る）。</summary>
         private const float HandleLiftMeters = 0.005f;
 
+        private const float MicDotRadiusMeters = 0.01f;
+
+        /// <summary>マイクの印を、右上の角から斜め外へ離す距離。角のハンドルに掛からない位置。</summary>
+        private const float MicDotOffsetMeters = 0.04f;
+
+        private const string MicPermission = "android.permission.RECORD_AUDIO";
+
+        private static readonly Color MicDotColor = new Color(0.9f, 0.1f, 0.1f, 1f);
+
         private XROrigin _origin;
         private MascotRunner _runner;
 
@@ -86,6 +96,7 @@ namespace ChatterMascot.Xr
                 return;
             }
             _focused = Application.isFocused;
+            _micGranted = Permission.HasUserAuthorizedPermission(MicPermission);
             StartCoroutine(Run());
 #else
             enabled = false;
@@ -273,8 +284,19 @@ namespace ChatterMascot.Xr
         private readonly GameObject[] _handles = new GameObject[4];
         private Material _handleMaterial;
         private Mesh _handleMesh;
-        // 受信側の値はプロセスの間残るので、作り直された後も最初の 1 回は必ず送る
-        private bool? _sentMuted;
+
+        // マイクの許可は、起動のたびに 1 回しか求めない。ダイアログがフォーカスを奪うと接続が畳まれ、
+        // 繋ぎ直しのたびに Mac が再び求めるので、拒否を覚えておかないとダイアログが繰り返される。
+        // コールバックは別スレッドから来うるので、フラグを立てるだけにする
+        private volatile bool _micGranted;
+        private volatile bool _micDenied;
+        private bool _micAsked;
+        private bool _micDeniedToasted;
+        private bool _micAllowedSent;
+        private bool _micActive;
+        private bool _micIndicator;
+        private GameObject _micDot;
+        private Material _micMaterial;
 
         private void OnApplicationFocus(bool hasFocus)
         {
@@ -284,6 +306,8 @@ namespace ChatterMascot.Xr
                 // 離れている間に値が保たれる保証は無いので、戻ってきたら今の状態の値を要求し直す
                 ApplyDimming(Shown ? _sharingDimming : _normalDimming);
                 _retryNow = true;
+                // 設定アプリで後から許可されることがあるので、戻ってきたら読み直す
+                if (!_micGranted) _micGranted = Permission.HasUserAuthorizedPermission(MicPermission);
                 return;
             }
             Receiver("stop");
@@ -309,6 +333,8 @@ namespace ChatterMascot.Xr
 
                 Receiver("stop");
                 HideBoard();
+                _micActive = false;
+                _micIndicator = false;
 
                 // ponytail: 共有の開始を知らせる経路が無いので、一定間隔で繋ぎに行く。
                 // 上げるなら mDNS の広告か発話側のフレームで開始を知らせる
@@ -343,6 +369,8 @@ namespace ChatterMascot.Xr
             {
                 yield return _poll;
 
+                // 終了の競合で偽の「やめた」を出さないよう、状態より先に読む（切断では先に音が止まる）
+                var micNow = Receiver<bool>("micActive");
                 var state = Receiver<int>("state");
                 if (state == ScreenState.Idle) yield break;
                 if (state == ScreenState.CertMismatch)
@@ -354,6 +382,9 @@ namespace ChatterMascot.Xr
                     }
                     yield break;
                 }
+
+                UpdateMicState(micNow);
+                RequestMicPermission();
 
                 // トーストは数秒で消えるが Mac のダイアログは答えるまで残るので、いつでも比べられるように出し直す
                 if (state == ScreenState.WaitingApproval && Time.unscaledTime >= nextApprovalToastAt)
@@ -420,6 +451,7 @@ namespace ChatterMascot.Xr
             _punch.GetComponent<Renderer>().sharedMaterial = new Material(Resources.Load<Shader>("ScreenPunch"));
 
             BuildHandles();
+            BuildMicDot();
             Apply();
             ApplyDimming(_sharingDimming);
 
@@ -448,6 +480,59 @@ namespace ChatterMascot.Xr
             _handlesShown = false;
         }
 
+        private void BuildMicDot()
+        {
+            if (_handleMesh == null) return;
+            var source = Resources.Load<Material>("WalkArea");
+            if (source == null) return;
+            _micMaterial = new Material(source);
+            _micMaterial.SetColor("_BaseColor", MicDotColor);
+            _micDot = XrWalkAreaView.BuildFlat("ScreenBoardMicDot", _handleMesh, _micMaterial);
+            _micDot.SetActive(false);
+        }
+
+        // 印は、マイクを使っているアプリがこの板の上にあるときだけ。無いときは通知だけにする
+        private void UpdateMicState(bool active)
+        {
+            if (active != _micActive)
+            {
+                _micActive = active;
+                var text = UiText.For(Application.systemLanguage);
+                DeviceToast.Show(active ? text.XrMicOn : text.XrMicOff);
+            }
+            _micIndicator = active && Receiver<bool>("micIndicator");
+        }
+
+        private void BridgeMic()
+        {
+            if (_micGranted && !_micAllowedSent)
+            {
+                _micAllowedSent = true;
+                using (var java = new AndroidJavaClass(JavaClass)) java.CallStatic("setMicAllowed", true);
+            }
+
+            if (_micDenied && !_micDeniedToasted)
+            {
+                _micDeniedToasted = true;
+                DeviceToast.Show(UiText.For(Application.systemLanguage).XrMicPermissionDenied);
+            }
+        }
+
+        // 許可の確認は 1 実行につき 1 回だけ。JNI を毎フレーム呼ばないよう、セッションの監視から呼ぶ
+        private void RequestMicPermission()
+        {
+            if (_micGranted || _micAsked || !_focused || !Receiver<bool>("micRequested")) return;
+            _micAsked = true;
+            var callbacks = new PermissionCallbacks();
+            callbacks.PermissionGranted += _ => _micGranted = true;
+            callbacks.PermissionDenied += _ =>
+            {
+                Debug.LogWarning("[Mascot] XR screen: microphone permission was denied");
+                _micDenied = true;
+            };
+            Permission.RequestUserPermission(MicPermission, callbacks);
+        }
+
         // 板の姿勢と大きさの反映先は、ここ一箇所にそろえる
         private void Apply()
         {
@@ -460,6 +545,15 @@ namespace ChatterMascot.Xr
             {
                 _punch.transform.SetPositionAndRotation(_position, _rotation);
                 _punch.transform.localScale = new Vector3(size.x, size.y, 1f);
+            }
+
+            if (_micDot != null)
+            {
+                var local = new Vector3(
+                    size.x * 0.5f + MicDotOffsetMeters, size.y * 0.5f + MicDotOffsetMeters, -HandleLiftMeters);
+                _micDot.transform.SetPositionAndRotation(
+                    _position + _rotation * local, _rotation * Quaternion.Euler(90f, 0f, 0f));
+                _micDot.transform.localScale = Vector3.one * MicDotRadiusMeters;
             }
 
             var handleRotation = _rotation * Quaternion.Euler(90f, 0f, 0f);
@@ -477,12 +571,11 @@ namespace ChatterMascot.Xr
         // 手ごとの呼び出しの空振りで消えないよう、見せるかどうかはここで一度だけ決める
         private void LateUpdate()
         {
-            // マスコットのミュートは、転送されてきた Mac の音にも効かせる
-            var muted = _runner != null && _runner.Mute.Muted;
-            if (muted != _sentMuted)
+            BridgeMic();
+            if (_micDot != null)
             {
-                _sentMuted = muted;
-                using (var java = new AndroidJavaClass(JavaClass)) java.CallStatic("setMuted", muted);
+                var micVisible = _micActive && _micIndicator;
+                if (micVisible != _micDot.activeSelf) _micDot.SetActive(micVisible);
             }
 
             var visible = _layer != null && Time.unscaledTime < _handlesUntil;
@@ -515,6 +608,10 @@ namespace ChatterMascot.Xr
             }
             if (_handleMaterial != null) Destroy(_handleMaterial);
             if (_handleMesh != null) Destroy(_handleMesh);
+            if (_micDot != null) Destroy(_micDot);
+            if (_micMaterial != null) Destroy(_micMaterial);
+            _micDot = null;
+            _micMaterial = null;
             _handleMaterial = null;
             _handleMesh = null;
             if (_punch == null) return;

@@ -77,6 +77,12 @@ export type Text = {
   screenAudioRemote: string;
   screenAudioBoth: string;
   screenAudioNote: string;
+  screenMicLabel: string;
+  screenMicNote: string;
+  blackholeLabel: string;
+  blackholeFound: string;
+  blackholeMissing: string;
+  blackholeGet: string;
   screenPeersEmpty: string;
   screenPeersNote: string;
   screenRevoke: string;
@@ -207,6 +213,13 @@ export const JA: Text = {
   screenAudioBoth: "端末とこちらの両方で鳴らす",
   screenAudioNote:
     "「端末だけで鳴らす」では、端末が繋がっている間はこちらから音が出ません。切れるとこちらで鳴るので、こちらをミュートしておくと確実です",
+  screenMicLabel: "端末のマイクを Mac に送る",
+  screenMicNote:
+    "端末のマイクの音を BlackHole へ流します。会議アプリなどが BlackHole を入力に選んでいる間だけ送られます",
+  blackholeLabel: "BlackHole",
+  blackholeFound: "インストール済み",
+  blackholeMissing: "未インストール",
+  blackholeGet: "入手ページを開く",
   screenPeersEmpty: "許可している端末はありません",
   screenPeersNote: "許可した端末は、画面を共有している間、確認なしで画面を見られます",
   screenRevoke: "解除",
@@ -338,6 +351,13 @@ export const EN: Text = {
   screenAudioBoth: "Play on the device and here",
   screenAudioNote:
     "With “Play on the device only”, this side is silent while the device is connected. If it disconnects, the sound plays here, so mute this side to be sure.",
+  screenMicLabel: "Send the device's microphone to the Mac",
+  screenMicNote:
+    "Plays the device's microphone into BlackHole. It is sent only while an app, such as a meeting app, uses BlackHole as its input.",
+  blackholeLabel: "BlackHole",
+  blackholeFound: "Installed",
+  blackholeMissing: "Not installed",
+  blackholeGet: "Open the download page",
   screenPeersEmpty: "No devices are allowed",
   screenPeersNote: "Allowed devices can see the screen without asking while you are sharing it",
   screenRevoke: "Revoke",

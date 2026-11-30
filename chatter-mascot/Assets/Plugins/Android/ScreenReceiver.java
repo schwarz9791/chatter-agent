@@ -267,12 +267,13 @@ public final class ScreenReceiver {
         void halt() {
             stopped = true;
             updateMic();
-            // TLS の close は後始末で待つことがあるので、呼び出し側（Unity のメインスレッド）を止めない
+            // TLS の close は close_notify の書き込みで待つことがあるので、呼び出し側（Unity のメインスレッド）を止めない。
+            // 生ソケットを先に閉じて、その待ちに入らないようにする
             Thread closer = new Thread(new Runnable() {
                 @Override
                 public void run() {
-                    closeQuietly(tls);
                     closeQuietly(raw);
+                    closeQuietly(tls);
                 }
             }, "ScreenReceiverClose");
             closer.setDaemon(true);
@@ -319,13 +320,13 @@ public final class ScreenReceiver {
                 // 先に止めてから閉じる。マイクの書き込みが詰まっていても、ソケットを閉じれば抜ける
                 stopped = true;
                 updateMic();
-                closeQuietly(tls);
                 closeQuietly(raw);
+                closeQuietly(tls);
                 joinMic();
                 releaseAudio();
                 releaseCodec();
-                closeQuietly(tls);
                 closeQuietly(raw);
+                closeQuietly(tls);
                 int last = mismatch ? CERT_MISMATCH : IDLE;
                 state = last;
                 Log.i(TAG, LOG + "state " + STATE_NAMES[last]);
@@ -589,7 +590,9 @@ public final class ScreenReceiver {
             } catch (Exception e) {
                 disableMic(e);
             } finally {
-                micRunning = false;
+                synchronized (micLock) {
+                    if (micRun == null || micRun == run) micRunning = false;
+                }
                 if (record != null) {
                     try {
                         record.stop();

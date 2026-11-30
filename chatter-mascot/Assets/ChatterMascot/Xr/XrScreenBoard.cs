@@ -308,6 +308,8 @@ namespace ChatterMascot.Xr
                 // 離れている間に値が保たれる保証は無いので、戻ってきたら今の状態の値を要求し直す
                 ApplyDimming(Shown ? _sharingDimming : _normalDimming);
                 _retryNow = true;
+                // 設定アプリで後から許可されることがあるので、戻ってきたら読み直す
+                if (!_micGranted) _micGranted = Permission.HasUserAuthorizedPermission(MicPermission);
                 return;
             }
             Receiver("stop");
@@ -384,6 +386,7 @@ namespace ChatterMascot.Xr
                 }
 
                 UpdateMicState(micNow);
+                RequestMicPermission();
 
                 // トーストは数秒で消えるが Mac のダイアログは答えるまで残るので、いつでも比べられるように出し直す
                 if (state == ScreenState.WaitingApproval && Time.unscaledTime >= nextApprovalToastAt)
@@ -515,7 +518,11 @@ namespace ChatterMascot.Xr
                 _micDeniedToasted = true;
                 DeviceToast.Show(UiText.For(Application.systemLanguage).XrMicPermissionDenied);
             }
+        }
 
+        // 許可の確認は 1 実行につき 1 回だけ。JNI を毎フレーム呼ばないよう、セッションの監視から呼ぶ
+        private void RequestMicPermission()
+        {
             if (_micGranted || _micAsked || !_focused || !Receiver<bool>("micRequested")) return;
             _micAsked = true;
             var callbacks = new PermissionCallbacks();

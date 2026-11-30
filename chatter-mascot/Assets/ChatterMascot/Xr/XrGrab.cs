@@ -13,9 +13,10 @@ namespace ChatterMascot.Xr
     /// <summary>
     /// 手でつまんで動かし、離したら平面へ置き直す。すぐ離したつまみはタップとして、歯車と歩行範囲を
     /// 出すだけにする。掴む対象はモデル本体・歩行範囲の円のハンドル（<see cref="XrWalk"/>）・
-    /// Mac の画面の板（<see cref="XrScreenBoard"/>）の3つ —— aim レイ・pinchValue のヒステリシス・
+    /// Mac の画面の板（<see cref="XrScreenBoard"/>）のフチと角の3つ —— aim レイ・pinchValue のヒステリシス・
     /// 掴みの排他はここに一本化したまま、先に設定パネル・歯車、次にハンドル、最後にモデルと板の
-    /// うち手前のものを見る。板より奥の歯車とハンドルは見えないので飛ばす。
+    /// うち手前のものを見る。板の中身より奥の歯車とハンドルは見えないので飛ばす。
+    /// 板の中身へのつまみは何も起こさない（Mac の操作に空けてある）。
     /// どれにも当たらなかったつまみは、歩行範囲の中を指した「行き先の指示」として扱う。
     ///
     /// ★ <b>手の入力を増やすのではなく、掴む対象を増やす。</b> 設定パネル・歯車の当たり判定も
@@ -307,6 +308,12 @@ namespace ChatterMascot.Xr
 
             var ray = ReadAimRay(hand, offset);
             var aim = Pick(ray);
+
+            // ★ 板の光とハンドルは、カーソルが板を指している間と掴んでいる間だけ。手ごとではなく
+            //   カーソルのレイで、1 フレーム 1 回だけ呼ぶ
+            var holdingBoard = _grabbedHand != null && _grabbed == Grabbed.Board;
+            if (_board != null && (aim.Target == AimTarget.Board || holdingBoard)) _board.Hover(ray);
+
             var camera = _origin.Camera.transform.position;
             if (aim.Target == AimTarget.None)
             {
@@ -316,7 +323,7 @@ namespace ChatterMascot.Xr
                 return;
             }
 
-            var grabbable = aim.Target == AimTarget.Board ||
+            var grabbable = (aim.Target == AimTarget.Board && aim.BoardPart != BoardPart.Body) ||
                             aim.Target == AimTarget.WalkHandle ||
                             (aim.Target == AimTarget.Model && !aim.WalksInstead);
             _cursor.Show(aim.Point, camera, grabbable ? XrCursorView.Look.Grab : XrCursorView.Look.Point, hand.Pinching);
@@ -358,11 +365,7 @@ namespace ChatterMascot.Xr
             //   触っていないマウスへの最初のタップは、カーソルを戻すだけで何も押さない（次のタップから効く）。
             //   すでに掴んでいるマウスのドラッグと離しは、代表でなくなっても続ける。
             var inactiveMouse = hand == Mouse && AimHand() != hand;
-            if (!inactiveMouse)
-            {
-                if (_settings != null) _settings.UpdateHover(aim);
-                if (_board != null) _board.Hover(aim);
-            }
+            if (!inactiveMouse && _settings != null) _settings.UpdateHover(aim);
 
             var wasPinching = hand.Pinching;
             hand.Pinching = XrGrabRules.IsPinching(wasPinching, hand.PinchValue.ReadValue<float>());
@@ -416,10 +419,12 @@ namespace ChatterMascot.Xr
         /// aim レイが何を指しているか（副作用なし）。<see cref="TryGrab"/> が作用する対象とカーソルの
         /// 位置は、どちらもこの結果から決める。
         ///
-        /// ★ 板は深度を書くので、奥の歯車とハンドルは隠れて見えない。見えないものにつまみを吸わせない。
+        /// ★ 板の中身は深度を書くので、奥の歯車とハンドルは隠れて見えない。見えないものにつまみを吸わせない。
+        ///   角も中身と同じに扱う（指せば L 字が出る）。外周の帯（角以外）は普段は見えない当たり判定なので
+        ///   奥を隠さず、キャラクターに譲る（床の行き先の指示よりは先）。
         /// ★ 設定パネル・歯車を先に見る。当たっていればそちらを押して、キャラ・歩行範囲の掴みには進まない。
-        /// ★ 板とキャラクターは手前の方を掴む。板をつまんで歩き出さないよう、板に当たったら
-        ///   「行き先の指示」には進まない。
+        /// ★ 板の中身・角とキャラクターは手前の方を見る。板の中身へのつまみは何も起こさず、
+        ///   板に当たったら「行き先の指示」には進まない。
         /// ★ どれにも当たらなくても、歩行範囲の中の床を指していれば <see cref="AimTarget.WalkTo"/>
         ///   （行き先の指示）。それも無ければ、検知した平面か、何も無い。
         /// </summary>
@@ -430,7 +435,9 @@ namespace ChatterMascot.Xr
             var boardPart = BoardPart.None;
             var boardDistance = 0f;
             if (_board != null) boardPart = _board.Pick(ray, out boardDistance);
-            var visibleReach = boardPart != BoardPart.None ? boardDistance : float.PositiveInfinity;
+            // ★ 外周の帯は普段は見えない当たり判定なので、奥のものを隠さない
+            var hidesBehind = boardPart == BoardPart.Body || boardPart == BoardPart.Corner;
+            var visibleReach = hidesBehind ? boardDistance : float.PositiveInfinity;
 
             if (_settings != null)
             {
@@ -455,7 +462,8 @@ namespace ChatterMascot.Xr
             RaycastHit hit = default;
             var modelHit = collider != null && collider.Raycast(ray, out hit, float.PositiveInfinity);
 
-            if (boardPart != BoardPart.None && (!modelHit || boardDistance < hit.distance))
+            // 中身と角は手前の方を取る。帯はキャラに当たっていれば譲り、当たっていなければ床の行き先の指示より先に取る
+            if (boardPart != BoardPart.None && (!modelHit || (hidesBehind && boardDistance < hit.distance)))
             {
                 aim.Target = AimTarget.Board;
                 aim.BoardPart = boardPart;
@@ -513,6 +521,8 @@ namespace ChatterMascot.Xr
                     return;
 
                 case AimTarget.Board:
+                    // 中身へのつまみは消費するだけ。奥のキャラや床の歩行へは進めない
+                    if (aim.BoardPart == BoardPart.Body) return;
                     _grabbedHand = hand;
                     _grabbed = Grabbed.Board;
                     _grabbedBoardPart = aim.BoardPart;

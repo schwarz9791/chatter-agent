@@ -3,6 +3,7 @@ using UnityEngine;
 #if UNITY_ANDROID && !UNITY_EDITOR
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using ChatterMascot.Net;
 using ChatterMascot.Ui;
 using Unity.Collections;
@@ -19,7 +20,8 @@ using UnityEngine.XR.OpenXR.Features.Android;
 namespace ChatterMascot.Xr
 {
     /// <summary>
-    /// Mac の画面を、部屋に固定した板（Composition Layer）へ映す。つまんで動かし、角で拡縮できる。
+    /// Mac の画面を、部屋に固定した板（Composition Layer）へ映す。外周の帯をつまんで動かし、角で拡縮できる。
+    /// 中身へのつまみは板が消費せず、Mac の操作に空けておく。
     /// 受信・復号は <c>ScreenReceiver.java</c>、契約は <c>docs/protocol.md</c>「画面の配信」。
     ///
     /// ★ 板は映像が届いている間だけ在る。アプリが前面を離れたら受信とレイヤーを必ず畳む
@@ -45,17 +47,15 @@ namespace ChatterMascot.Xr
         /// <summary>OPAQUE から戻した後、値が落ち着くのを待つ秒数。</summary>
         private const float DimmingSettleSeconds = 0.5f;
 
-        /// <summary>角のハンドルを、板か角を指さなくなってからも出しておく秒数。</summary>
-        private const float HandleLingerSeconds = 3f;
+        /// <summary>光とハンドルが、指された・外れたに追いつく秒数。</summary>
+        private const float GlowFadeSeconds = 0.15f;
 
-        private const float HandleRadiusMeters = 0.02f;
-
-        /// <summary>ハンドルを穴あけの板より手前へ浮かせる（同じ深さだと競る）。</summary>
+        /// <summary>帯を穴あけの板より手前へ浮かせる（同じ深さだと競る）。</summary>
         private const float HandleLiftMeters = 0.005f;
 
         private const float MicDotRadiusMeters = 0.01f;
 
-        /// <summary>マイクの印を、右上の角から斜め外へ離す距離。角のハンドルに掛からない位置。</summary>
+        /// <summary>マイクの印を、右上の角から斜め外へ離す距離。角の L 字に掛からない位置。</summary>
         private const float MicDotOffsetMeters = 0.04f;
 
         private const string MicPermission = "android.permission.RECORD_AUDIO";
@@ -75,8 +75,10 @@ namespace ChatterMascot.Xr
 
         private Vector2 Size => XrBoardRules.Size(_longSide, _aspect);
 
-        private float _handlesUntil;
-        private bool _handlesShown = false;
+        // カーソルが最後に指した板上の点（ローカル xy）と、そのフレーム
+        private Vector2 _hoverLocal;
+        private int _hoveredFrame = -1;
+
         private BoardPart _dragPart;
         private bool _hasDragBase;
         private BoardDrag _drag;
@@ -140,27 +142,24 @@ namespace ChatterMascot.Xr
 #endif
         }
 
-        /// <summary>
-        /// レイが板のどこに当たるか。見えていない角は掴ませない
-        /// （同じフレームの <see cref="Hover"/> で出す前の、実際に見えていた状態で決める）。
-        /// </summary>
+        /// <summary>レイが板のどこに当たるか。</summary>
         public BoardPart Pick(Ray ray, out float distance)
         {
             distance = 0f;
             if (!Shown) return BoardPart.None;
-            return XrBoardRules.Pick(ray, _position, _rotation, Size, _handlesShown, out distance);
+            return XrBoardRules.Pick(ray, _position, _rotation, Size, out distance);
         }
 
-        /// <summary>板か角を指している間、ハンドルを出し続ける。</summary>
+        /// <summary>
+        /// カーソルが板を指している間、または板を掴んでいる間に、1 フレーム 1 回だけ呼ぶ。
+        /// 光とハンドルの位置になる、板の平面上の点を覚える。
+        /// </summary>
         public void Hover(Ray ray)
         {
-            if (!Shown) return;
-            if (XrBoardRules.Pick(ray, _position, _rotation, Size, true, out _) != BoardPart.None) ShowHandles();
-        }
-
-        private void ShowHandles()
-        {
-            _handlesUntil = Time.unscaledTime + HandleLingerSeconds;
+            if (!Shown || !XrBoardRules.TryPlanePoint(ray, _position, _rotation, out var point)) return;
+            var local = Quaternion.Inverse(_rotation) * (point - _position);
+            _hoverLocal = new Vector2(local.x, local.y);
+            _hoveredFrame = Time.frameCount;
         }
 
         public void BeginDrag(BoardPart part)
@@ -176,10 +175,9 @@ namespace ChatterMascot.Xr
         public void Drag(Ray ray)
         {
             if (!Shown || _dragPart == BoardPart.None || _origin.Camera == null) return;
-            ShowHandles();
             var head = _origin.Camera.transform.position;
 
-            if (_dragPart == BoardPart.Body)
+            if (_dragPart == BoardPart.Edge)
             {
                 if (!_hasDragBase)
                 {
@@ -281,9 +279,12 @@ namespace ChatterMascot.Xr
         private int _layerId;
         private bool _hasLayerId;
         private GameObject _punch;
-        private readonly GameObject[] _handles = new GameObject[4];
-        private Material _handleMaterial;
-        private Mesh _handleMesh;
+        private GameObject _frame;
+        private Material _frameMaterial;
+        private Mesh _frameMesh;
+        private float _glow;
+        private float _handleStrength;
+        private int _handleCorner;
 
         // マイクの許可は、起動のたびに 1 回しか求めない。ダイアログがフォーカスを奪うと接続が畳まれ、
         // 繋ぎ直しのたびに Mac が再び求めるので、拒否を覚えておかないとダイアログが繰り返される。
@@ -297,6 +298,7 @@ namespace ChatterMascot.Xr
         private bool _micIndicator;
         private GameObject _micDot;
         private Material _micMaterial;
+        private Mesh _micMesh;
 
         private void OnApplicationFocus(bool hasFocus)
         {
@@ -450,7 +452,7 @@ namespace ChatterMascot.Xr
             Destroy(_punch.GetComponent<Collider>());
             _punch.GetComponent<Renderer>().sharedMaterial = new Material(Resources.Load<Shader>("ScreenPunch"));
 
-            BuildHandles();
+            BuildFrame();
             BuildMicDot();
             Apply();
             ApplyDimming(_sharingDimming);
@@ -460,34 +462,40 @@ namespace ChatterMascot.Xr
             return true;
         }
 
-        private void BuildHandles()
+        private void BuildFrame()
         {
-            var source = Resources.Load<Material>("WalkArea");
-            if (source == null)
+            var shader = Resources.Load<Shader>("ScreenBoardFrame");
+            if (shader == null)
             {
-                Debug.LogWarning("[Mascot] XR screen: could not load the WalkArea material, not drawing the corner handles");
+                Debug.LogWarning("[Mascot] XR screen: could not load the ScreenBoardFrame shader, not drawing the board frame");
                 return;
             }
-            _handleMaterial = new Material(source);
-            _handleMaterial.SetColor("_BaseColor", XrWalkAreaView.RimColor);
-            _handleMesh = XrWalkAreaView.BuildRingMesh(0f, 1f);
-            for (var i = 0; i < _handles.Length; i++)
+            _frameMaterial = new Material(shader);
+            _frameMesh = new Mesh { name = "ScreenBoardFrame" };
+            _frameMesh.vertices = new Vector3[8];
+            // 内側の四隅 0..3、外側の四隅 4..7（番号は角の番号）。辺ごとに 1 枚の帯にする
+            var triangles = new List<int>();
+            foreach (var (a, b) in new[] { (0, 1), (1, 3), (3, 2), (2, 0) })
             {
-                var handle = XrWalkAreaView.BuildFlat("ScreenBoardHandle" + i, _handleMesh, _handleMaterial);
-                handle.SetActive(false);
-                _handles[i] = handle;
+                triangles.AddRange(new[] { a, b, b + 4, a, b + 4, a + 4 });
             }
-            _handlesShown = false;
+            _frameMesh.triangles = triangles.ToArray();
+            _frame = XrWalkAreaView.BuildFlat("ScreenBoardFrame", _frameMesh, _frameMaterial);
+            _frame.SetActive(false);
+            _glow = 0f;
+            _handleStrength = 0f;
         }
 
         private void BuildMicDot()
         {
-            if (_handleMesh == null) return;
             var source = Resources.Load<Material>("WalkArea");
             if (source == null) return;
             _micMaterial = new Material(source);
             _micMaterial.SetColor("_BaseColor", MicDotColor);
-            _micDot = XrWalkAreaView.BuildFlat("ScreenBoardMicDot", _handleMesh, _micMaterial);
+            // 光る帯と重なっても隠れないよう、帯より後に描く
+            _micMaterial.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent + 1;
+            _micMesh = XrWalkAreaView.BuildRingMesh(0f, 1f);
+            _micDot = XrWalkAreaView.BuildFlat("ScreenBoardMicDot", _micMesh, _micMaterial);
             _micDot.SetActive(false);
         }
 
@@ -556,19 +564,25 @@ namespace ChatterMascot.Xr
                 _micDot.transform.localScale = Vector3.one * MicDotRadiusMeters;
             }
 
-            var handleRotation = _rotation * Quaternion.Euler(90f, 0f, 0f);
-            for (var i = 0; i < _handles.Length; i++)
+            if (_frame != null)
             {
-                if (_handles[i] == null) continue;
-                var sx = (i & 1) == 0 ? -1f : 1f;
-                var sy = (i & 2) == 0 ? -1f : 1f;
-                var local = new Vector3(sx * size.x * 0.5f, sy * size.y * 0.5f, -HandleLiftMeters);
-                _handles[i].transform.SetPositionAndRotation(_position + _rotation * local, handleRotation);
-                _handles[i].transform.localScale = Vector3.one * HandleRadiusMeters;
+                _frame.transform.SetPositionAndRotation(_position, _rotation);
+                var hx = size.x * 0.5f;
+                var hy = size.y * 0.5f;
+                var vertices = new Vector3[8];
+                for (var i = 0; i < 4; i++)
+                {
+                    var sign = XrBoardRules.CornerSign(i);
+                    vertices[i] = new Vector3(sign.x * hx, sign.y * hy, -HandleLiftMeters);
+                    vertices[i + 4] = new Vector3(
+                        sign.x * (hx + XrBoardRules.BandWidth), sign.y * (hy + XrBoardRules.BandWidth), -HandleLiftMeters);
+                }
+                _frameMesh.vertices = vertices;
+                _frameMesh.RecalculateBounds();
             }
         }
 
-        // 手ごとの呼び出しの空振りで消えないよう、見せるかどうかはここで一度だけ決める
+        // 光とハンドルは、カーソルがこのフレームで板を指していたかで、ここで一度だけ決める
         private void LateUpdate()
         {
             BridgeMic();
@@ -578,13 +592,29 @@ namespace ChatterMascot.Xr
                 if (micVisible != _micDot.activeSelf) _micDot.SetActive(micVisible);
             }
 
-            var visible = _layer != null && Time.unscaledTime < _handlesUntil;
-            if (visible == _handlesShown) return;
-            _handlesShown = visible;
-            foreach (var handle in _handles)
-            {
-                if (handle != null) handle.SetActive(visible);
-            }
+            var pointed = _layer != null && _hoveredFrame == Time.frameCount;
+            var corner = pointed ? XrBoardRules.NearCorner(_hoverLocal, Size) : -1;
+            if (corner >= 0) _handleCorner = corner;
+
+            var step = Time.unscaledDeltaTime / GlowFadeSeconds;
+            _glow = Mathf.MoveTowards(_glow, pointed ? 1f : 0f, step);
+            _handleStrength = Mathf.MoveTowards(_handleStrength, corner >= 0 ? 1f : 0f, step);
+
+            if (_frame == null) return;
+            var visible = _glow > 0f || _handleStrength > 0f;
+            if (visible != _frame.activeSelf) _frame.SetActive(visible);
+            if (!visible) return;
+
+            var size = Size;
+            _frameMaterial.SetVector("_HalfSize", new Vector4(size.x * 0.5f, size.y * 0.5f, 0f, 0f));
+            _frameMaterial.SetFloat("_Band", XrBoardRules.BandWidth);
+            _frameMaterial.SetVector("_Cursor", new Vector4(_hoverLocal.x, _hoverLocal.y, 0f, 0f));
+            _frameMaterial.SetFloat("_GlowRadius", XrBoardRules.GlowRadius);
+            _frameMaterial.SetFloat("_Glow", _glow);
+            _frameMaterial.SetFloat("_HandleReach", XrBoardRules.CornerReach);
+            var cornerSign = XrBoardRules.CornerSign(_handleCorner);
+            _frameMaterial.SetVector("_Corner", new Vector4(cornerSign.x, cornerSign.y, 0f, 0f));
+            _frameMaterial.SetFloat("_Handle", _handleStrength);
         }
 
         private void HideBoard()
@@ -599,21 +629,21 @@ namespace ChatterMascot.Xr
             _layer = null;
             _hasLayerId = false;
             _dragPart = BoardPart.None;
-            _handlesUntil = 0f;
-            _handlesShown = false;
-            for (var i = 0; i < _handles.Length; i++)
-            {
-                if (_handles[i] != null) Destroy(_handles[i]);
-                _handles[i] = null;
-            }
-            if (_handleMaterial != null) Destroy(_handleMaterial);
-            if (_handleMesh != null) Destroy(_handleMesh);
+            _hoveredFrame = -1;
+            _glow = 0f;
+            _handleStrength = 0f;
+            if (_frame != null) Destroy(_frame);
+            if (_frameMaterial != null) Destroy(_frameMaterial);
+            if (_frameMesh != null) Destroy(_frameMesh);
             if (_micDot != null) Destroy(_micDot);
             if (_micMaterial != null) Destroy(_micMaterial);
+            if (_micMesh != null) Destroy(_micMesh);
+            _frame = null;
+            _frameMaterial = null;
+            _frameMesh = null;
             _micDot = null;
             _micMaterial = null;
-            _handleMaterial = null;
-            _handleMesh = null;
+            _micMesh = null;
             if (_punch == null) return;
             Destroy(_punch.GetComponent<Renderer>().sharedMaterial);
             Destroy(_punch);

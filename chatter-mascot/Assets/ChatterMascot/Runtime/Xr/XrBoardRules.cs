@@ -7,7 +7,14 @@ namespace ChatterMascot.Xr
     public enum BoardPart
     {
         None,
+
+        /// <summary>板の中身。</summary>
         Body,
+
+        /// <summary>板の外周の帯。つまんで動かす。</summary>
+        Edge,
+
+        /// <summary>帯のうち角の近く。つまんで拡縮する。</summary>
         Corner,
     }
 
@@ -29,8 +36,14 @@ namespace ChatterMascot.Xr
         /// <summary>真上・真下に近い点ではヨーが定まらず、少し動いただけで板が大きく飛ぶ。これより上下を指している間は動かさない。</summary>
         public const float MaxPointElevationDegrees = 75f;
 
-        /// <summary>角をつまめる範囲の半径（m）。</summary>
-        public const float CornerGrabRadius = 0.05f;
+        /// <summary>帯の幅（m）。板の大きさによらず固定。</summary>
+        public const float BandWidth = 0.08f;
+
+        /// <summary>角とみなす範囲を、角から各辺に沿って何 m までにするか。L 字のハンドルの端（丸みを含む）もここにそろえる。</summary>
+        public const float CornerReach = 0.05f;
+
+        /// <summary>カーソルの周りを光らせる半径（m）。L を出す角を選ぶのにも使う。</summary>
+        public const float GlowRadius = 0.3f;
 
         /// <summary>減光の読み返しと丸め先の差がこれ以内なら一致とみなす。</summary>
         private const float DimmingTolerance = 0.01f;
@@ -49,21 +62,44 @@ namespace ChatterMascot.Xr
         }
 
         /// <summary>
-        /// レイが板のどこに当たるか。平面とは両面から交わる。角は本体より優先し、
-        /// <paramref name="cornersEnabled"/> が false なら角は無いものとして本体だけを見る。
+        /// レイが板のどこに当たるか。平面とは両面から交わる。板の内側は常に本体で、角の当たりは
+        /// 内側へ食い込ませない（画面の隅の要素を押せるように）。帯は板の外周で、外側の角は丸い。
+        /// 帯のうち角から各辺に沿って <see cref="CornerReach"/> までは、位置だけで <see cref="BoardPart.Corner"/> になる。
         /// </summary>
         public static BoardPart Pick(
-            Ray ray, Vector3 center, Quaternion rotation, Vector2 size, bool cornersEnabled, out float distance)
+            Ray ray, Vector3 center, Quaternion rotation, Vector2 size, out float distance)
         {
             distance = 0f;
             if (!TryPlanePoint(ray, center, rotation, out var point)) return BoardPart.None;
             distance = Vector3.Distance(ray.origin, point);
 
             var local = Quaternion.Inverse(rotation) * (point - center);
-            var dx = Mathf.Abs(local.x) - size.x * 0.5f;
-            var dy = Mathf.Abs(local.y) - size.y * 0.5f;
-            if (cornersEnabled && dx * dx + dy * dy <= CornerGrabRadius * CornerGrabRadius) return BoardPart.Corner;
-            return dx <= 0f && dy <= 0f ? BoardPart.Body : BoardPart.None;
+            var ax = Mathf.Abs(local.x) - size.x * 0.5f;
+            var ay = Mathf.Abs(local.y) - size.y * 0.5f;
+            if (ax <= 0f && ay <= 0f) return BoardPart.Body;
+
+            var ox = Mathf.Max(ax, 0f);
+            var oy = Mathf.Max(ay, 0f);
+            if (ox * ox + oy * oy > BandWidth * BandWidth) return BoardPart.None;
+
+            return ax >= -CornerReach && ay >= -CornerReach ? BoardPart.Corner : BoardPart.Edge;
+        }
+
+        /// <summary>角の番号。<c>(i &amp; 1) == 0</c> が左、<c>(i &amp; 2) == 0</c> が下。</summary>
+        private static int CornerIndex(Vector2 local) => (local.x >= 0f ? 1 : 0) | (local.y >= 0f ? 2 : 0);
+
+        /// <summary>番号の角の向き。各成分は左・下が -1、右・上が +1。</summary>
+        public static Vector2 CornerSign(int index) =>
+            new Vector2((index & 1) == 0 ? -1f : 1f, (index & 2) == 0 ? -1f : 1f);
+
+        /// <summary>
+        /// 板のローカル座標の点に最も近い角の番号。<see cref="GlowRadius"/> より遠ければ -1。
+        /// </summary>
+        public static int NearCorner(Vector2 local, Vector2 size)
+        {
+            var index = CornerIndex(local);
+            var corner = Vector2.Scale(CornerSign(index), size * 0.5f);
+            return (local - corner).sqrMagnitude <= GlowRadius * GlowRadius ? index : -1;
         }
 
         /// <summary>レイと板の平面の交点。平行か、平面が背後なら false。</summary>

@@ -39,8 +39,8 @@ namespace ChatterMascot.Xr
         /// <summary>帯の幅（m）。板の大きさによらず固定。</summary>
         public const float BandWidth = 0.08f;
 
-        /// <summary>帯のうち、角とみなす範囲の、角から各辺に沿った長さ（m）。</summary>
-        public const float CornerReach = 0.06f;
+        /// <summary>角とみなす範囲を、角から各辺に沿って何 m までにするか。L 字のハンドルの端（丸みを含む）もここにそろえる。</summary>
+        public const float CornerReach = 0.05f;
 
         /// <summary>カーソルの周りを光らせる半径（m）。L を出す角を選ぶのにも使う。</summary>
         public const float GlowRadius = 0.3f;
@@ -64,10 +64,10 @@ namespace ChatterMascot.Xr
         /// <summary>
         /// レイが板のどこに当たるか。平面とは両面から交わる。板の内側は常に本体で、角の当たりは
         /// 内側へ食い込ませない（画面の隅の要素を押せるように）。帯は板の外周で、外側の角は丸い。
-        /// 角は <paramref name="visibleCorner"/>（-1 なら無い）と一致するものだけ。番号は <see cref="CornerIndex"/>。
+        /// 帯のうち角から各辺に沿って <see cref="CornerReach"/> までは、位置だけで <see cref="BoardPart.Corner"/> になる。
         /// </summary>
         public static BoardPart Pick(
-            Ray ray, Vector3 center, Quaternion rotation, Vector2 size, int visibleCorner, out float distance)
+            Ray ray, Vector3 center, Quaternion rotation, Vector2 size, out float distance)
         {
             distance = 0f;
             if (!TryPlanePoint(ray, center, rotation, out var point)) return BoardPart.None;
@@ -82,12 +82,15 @@ namespace ChatterMascot.Xr
             var oy = Mathf.Max(ay, 0f);
             if (ox * ox + oy * oy > BandWidth * BandWidth) return BoardPart.None;
 
-            var nearCorner = ax >= -CornerReach && ay >= -CornerReach;
-            return nearCorner && visibleCorner == CornerIndex(local) ? BoardPart.Corner : BoardPart.Edge;
+            return ax >= -CornerReach && ay >= -CornerReach ? BoardPart.Corner : BoardPart.Edge;
         }
 
         /// <summary>角の番号。<c>(i &amp; 1) == 0</c> が左、<c>(i &amp; 2) == 0</c> が下。</summary>
         private static int CornerIndex(Vector2 local) => (local.x >= 0f ? 1 : 0) | (local.y >= 0f ? 2 : 0);
+
+        /// <summary>番号の角の向き。各成分は左・下が -1、右・上が +1。</summary>
+        public static Vector2 CornerSign(int index) =>
+            new Vector2((index & 1) == 0 ? -1f : 1f, (index & 2) == 0 ? -1f : 1f);
 
         /// <summary>
         /// 板のローカル座標の点に最も近い角の番号。<see cref="GlowRadius"/> より遠ければ -1。
@@ -95,9 +98,7 @@ namespace ChatterMascot.Xr
         public static int NearCorner(Vector2 local, Vector2 size)
         {
             var index = CornerIndex(local);
-            var corner = new Vector2(
-                (index & 1) == 0 ? -size.x * 0.5f : size.x * 0.5f,
-                (index & 2) == 0 ? -size.y * 0.5f : size.y * 0.5f);
+            var corner = Vector2.Scale(CornerSign(index), size * 0.5f);
             return (local - corner).sqrMagnitude <= GlowRadius * GlowRadius ? index : -1;
         }
 

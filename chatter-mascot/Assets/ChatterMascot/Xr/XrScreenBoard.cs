@@ -79,9 +79,6 @@ namespace ChatterMascot.Xr
         private Vector2 _hoverLocal;
         private int _hoveredFrame = -1;
 
-        // 直前の LateUpdate で決めた、いま見えている角（無ければ -1）。見えていない角は掴ませない
-        private int _visibleCorner = -1;
-
         private BoardPart _dragPart;
         private bool _hasDragBase;
         private BoardDrag _drag;
@@ -145,15 +142,12 @@ namespace ChatterMascot.Xr
 #endif
         }
 
-        /// <summary>
-        /// レイが板のどこに当たるか。見えていない角は掴ませない
-        /// （直前のフレームで実際に見えていた角だけを角として扱う）。
-        /// </summary>
+        /// <summary>レイが板のどこに当たるか。</summary>
         public BoardPart Pick(Ray ray, out float distance)
         {
             distance = 0f;
             if (!Shown) return BoardPart.None;
-            return XrBoardRules.Pick(ray, _position, _rotation, Size, _visibleCorner, out distance);
+            return XrBoardRules.Pick(ray, _position, _rotation, Size, out distance);
         }
 
         /// <summary>
@@ -578,11 +572,10 @@ namespace ChatterMascot.Xr
                 var vertices = new Vector3[8];
                 for (var i = 0; i < 4; i++)
                 {
-                    var sx = (i & 1) == 0 ? -1f : 1f;
-                    var sy = (i & 2) == 0 ? -1f : 1f;
-                    vertices[i] = new Vector3(sx * hx, sy * hy, -HandleLiftMeters);
+                    var sign = XrBoardRules.CornerSign(i);
+                    vertices[i] = new Vector3(sign.x * hx, sign.y * hy, -HandleLiftMeters);
                     vertices[i + 4] = new Vector3(
-                        sx * (hx + XrBoardRules.BandWidth), sy * (hy + XrBoardRules.BandWidth), -HandleLiftMeters);
+                        sign.x * (hx + XrBoardRules.BandWidth), sign.y * (hy + XrBoardRules.BandWidth), -HandleLiftMeters);
                 }
                 _frameMesh.vertices = vertices;
                 _frameMesh.RecalculateBounds();
@@ -601,7 +594,6 @@ namespace ChatterMascot.Xr
 
             var pointed = _layer != null && _hoveredFrame == Time.frameCount;
             var corner = pointed ? XrBoardRules.NearCorner(_hoverLocal, Size) : -1;
-            _visibleCorner = corner;
             if (corner >= 0) _handleCorner = corner;
 
             var step = Time.unscaledDeltaTime / GlowFadeSeconds;
@@ -619,8 +611,9 @@ namespace ChatterMascot.Xr
             _frameMaterial.SetVector("_Cursor", new Vector4(_hoverLocal.x, _hoverLocal.y, 0f, 0f));
             _frameMaterial.SetFloat("_GlowRadius", XrBoardRules.GlowRadius);
             _frameMaterial.SetFloat("_Glow", _glow);
-            _frameMaterial.SetVector("_Corner", new Vector4(
-                (_handleCorner & 1) == 0 ? -1f : 1f, (_handleCorner & 2) == 0 ? -1f : 1f, 0f, 0f));
+            _frameMaterial.SetFloat("_HandleReach", XrBoardRules.CornerReach);
+            var cornerSign = XrBoardRules.CornerSign(_handleCorner);
+            _frameMaterial.SetVector("_Corner", new Vector4(cornerSign.x, cornerSign.y, 0f, 0f));
             _frameMaterial.SetFloat("_Handle", _handleStrength);
         }
 
@@ -637,7 +630,6 @@ namespace ChatterMascot.Xr
             _hasLayerId = false;
             _dragPart = BoardPart.None;
             _hoveredFrame = -1;
-            _visibleCorner = -1;
             _glow = 0f;
             _handleStrength = 0f;
             if (_frame != null) Destroy(_frame);

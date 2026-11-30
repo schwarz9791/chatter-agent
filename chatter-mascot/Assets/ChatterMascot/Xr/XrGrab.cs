@@ -420,7 +420,7 @@ namespace ChatterMascot.Xr
         /// 位置は、どちらもこの結果から決める。
         ///
         /// ★ 板の中身は深度を書くので、奥の歯車とハンドルは隠れて見えない。見えないものにつまみを吸わせない。
-        ///   見えている角のハンドルも中身と同じに扱う。外周の帯は普段は見えない当たり判定なので
+        ///   角も中身と同じに扱う（指せば L 字が出る）。外周の帯（角以外）は普段は見えない当たり判定なので
         ///   奥を隠さず、キャラクターに譲る（床の行き先の指示よりは先）。
         /// ★ 設定パネル・歯車を先に見る。当たっていればそちらを押して、キャラ・歩行範囲の掴みには進まない。
         /// ★ 板の中身・角とキャラクターは手前の方を見る。板の中身へのつまみは何も起こさず、
@@ -435,7 +435,7 @@ namespace ChatterMascot.Xr
             var boardPart = BoardPart.None;
             var boardDistance = 0f;
             if (_board != null) boardPart = _board.Pick(ray, out boardDistance);
-            // ★ 帯は普段は見えない当たり判定なので、奥のものを隠さない
+            // ★ 外周の帯は普段は見えない当たり判定なので、奥のものを隠さない
             var hidesBehind = boardPart == BoardPart.Body || boardPart == BoardPart.Corner;
             var visibleReach = hidesBehind ? boardDistance : float.PositiveInfinity;
 
@@ -462,7 +462,8 @@ namespace ChatterMascot.Xr
             RaycastHit hit = default;
             var modelHit = collider != null && collider.Raycast(ray, out hit, float.PositiveInfinity);
 
-            if (hidesBehind && (!modelHit || boardDistance < hit.distance))
+            // 中身と角は手前の方を取る。帯はキャラに当たっていれば譲り、当たっていなければ床の行き先の指示より先に取る
+            if (boardPart != BoardPart.None && (!modelHit || (hidesBehind && boardDistance < hit.distance)))
             {
                 aim.Target = AimTarget.Board;
                 aim.BoardPart = boardPart;
@@ -481,15 +482,6 @@ namespace ChatterMascot.Xr
                 aim.WalksInstead =
                     hit.point.y < _stage.ModelAnchor.position.y + collider.bounds.size.y * FeetHeightFraction &&
                     _walk != null && _walk.WouldWalkTo(ray, out _);
-                return aim;
-            }
-
-            // 帯はキャラに譲る。床の行き先の指示よりは先に見る
-            if (boardPart == BoardPart.Edge)
-            {
-                aim.Target = AimTarget.Board;
-                aim.BoardPart = boardPart;
-                aim.Point = ray.GetPoint(boardDistance);
                 return aim;
             }
 

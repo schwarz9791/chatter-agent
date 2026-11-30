@@ -11,6 +11,7 @@ Shader "ChatterMascot/ScreenBoardFrame"
         _Glow ("Glow", Range(0, 1)) = 0
         _Corner ("Corner", Vector) = (1, 1, 0, 0)
         _Handle ("Handle", Range(0, 1)) = 0
+        _HandleReach ("Handle Reach", Float) = 0.05
     }
     SubShader
     {
@@ -20,7 +21,7 @@ Shader "ChatterMascot/ScreenBoardFrame"
             Tags { "LightMode" = "SRPDefaultUnlit" }
             Cull Off
             ZWrite Off
-            Blend SrcAlpha OneMinusSrcAlpha
+            Blend SrcAlpha OneMinusSrcAlpha, One OneMinusSrcAlpha
             HLSLPROGRAM
             #pragma vertex Vert
             #pragma fragment Frag
@@ -35,12 +36,12 @@ Shader "ChatterMascot/ScreenBoardFrame"
                 float _Glow;
                 float4 _Corner;
                 float _Handle;
+                float _HandleReach;
             CBUFFER_END
 
             static const float GlowPeak = 0.6;
             static const float HandleOffset = 0.02;
             static const float HandleHalfThickness = 0.006;
-            static const float HandleArm = 0.04;
 
             struct Attributes
             {
@@ -76,12 +77,14 @@ Shader "ChatterMascot/ScreenBoardFrame"
                 float glowFalloff = 1.0 - saturate(length(p - _Cursor.xy) / _GlowRadius);
                 float glow = _Glow * glowFalloff * glowFalloff * GlowPeak * band;
 
-                // 外側の距離の等値線なので角は丸くなる。腕の端より先は端点までの距離で測る
+                // 外側の距離の等値線なので角は丸くなる。腕の端より先は端点までの距離で測る。
+                // 端の丸みまで含めて、角から辺に沿って _HandleReach で終わる
+                float arm = _HandleReach - HandleHalfThickness;
                 float d = abs(sd - HandleOffset);
-                float2 end1 = float2(-HandleArm, HandleOffset);
-                float2 end2 = float2(HandleOffset, -HandleArm);
-                if (a.x < -HandleArm) d = length(a - end1);
-                else if (a.y < -HandleArm) d = length(a - end2);
+                float2 end1 = float2(-arm, HandleOffset);
+                float2 end2 = float2(HandleOffset, -arm);
+                if (a.x < -arm) d = length(a - end1);
+                else if (a.y < -arm) d = length(a - end2);
                 float inQuadrant = step(0.0, p.x * _Corner.x) * step(0.0, p.y * _Corner.y);
                 float daa = max(fwidth(d), 1e-5);
                 float handle = _Handle * inQuadrant * saturate((HandleHalfThickness - d) / daa + 0.5);

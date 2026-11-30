@@ -55,6 +55,9 @@ namespace ChatterMascot.Xr
 
         private const float MicDotRadiusMeters = 0.01f;
 
+        /// <summary>マイクの印を、右上の角から斜め外へ離す距離。角の L 字に掛からない位置。</summary>
+        private const float MicDotOffsetMeters = 0.04f;
+
         private const string MicPermission = "android.permission.RECORD_AUDIO";
 
         private static readonly Color MicDotColor = new Color(0.9f, 0.1f, 0.1f, 1f);
@@ -495,6 +498,8 @@ namespace ChatterMascot.Xr
             if (source == null) return;
             _micMaterial = new Material(source);
             _micMaterial.SetColor("_BaseColor", MicDotColor);
+            // 光る帯と重なっても隠れないよう、帯より後に描く
+            _micMaterial.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent + 1;
             _micMesh = XrWalkAreaView.BuildRingMesh(0f, 1f);
             _micDot = XrWalkAreaView.BuildFlat("ScreenBoardMicDot", _micMesh, _micMaterial);
             _micDot.SetActive(false);
@@ -559,7 +564,7 @@ namespace ChatterMascot.Xr
             if (_micDot != null)
             {
                 var local = new Vector3(
-                    size.x * 0.5f + XrBoardRules.BandWidth, size.y * 0.5f + XrBoardRules.BandWidth, -HandleLiftMeters);
+                    size.x * 0.5f + MicDotOffsetMeters, size.y * 0.5f + MicDotOffsetMeters, -HandleLiftMeters);
                 _micDot.transform.SetPositionAndRotation(
                     _position + _rotation * local, _rotation * Quaternion.Euler(90f, 0f, 0f));
                 _micDot.transform.localScale = Vector3.one * MicDotRadiusMeters;

@@ -284,8 +284,6 @@ namespace ChatterMascot.Xr
         private readonly GameObject[] _handles = new GameObject[4];
         private Material _handleMaterial;
         private Mesh _handleMesh;
-        // 受信側の値はプロセスの間残るので、作り直された後も最初の 1 回は必ず送る
-        private bool? _sentMuted;
 
         // マイクの許可は、起動のたびに 1 回しか求めない。ダイアログがフォーカスを奪うと接続が畳まれ、
         // 繋ぎ直しのたびに Mac が再び求めるので、拒否を覚えておかないとダイアログが繰り返される。
@@ -573,14 +571,6 @@ namespace ChatterMascot.Xr
         // 手ごとの呼び出しの空振りで消えないよう、見せるかどうかはここで一度だけ決める
         private void LateUpdate()
         {
-            // マスコットのミュートは、転送されてきた Mac の音にも効かせる
-            var muted = _runner != null && _runner.Mute.Muted;
-            if (muted != _sentMuted)
-            {
-                _sentMuted = muted;
-                using (var java = new AndroidJavaClass(JavaClass)) java.CallStatic("setMuted", muted);
-            }
-
             BridgeMic();
             if (_micDot != null)
             {

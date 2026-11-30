@@ -97,7 +97,6 @@ public final class ScreenReceiver {
 
     private static volatile Session current;
     private static volatile String confirmCode = "";
-    private static volatile boolean muted;
     private static volatile boolean micAllowed;
 
     private ScreenReceiver() {}
@@ -126,11 +125,6 @@ public final class ScreenReceiver {
     public static int height() {
         Session s = current;
         return s == null ? 0 : s.height;
-    }
-
-    // ミュート中は復号した音を書かずに捨てる。接続と復号は続けるので、解除すればすぐ鳴る
-    public static void setMuted(boolean value) {
-        muted = value;
     }
 
     public static boolean micRequested() {
@@ -434,7 +428,7 @@ public final class ScreenReceiver {
                     AudioTrack track = audioTrack;
                     if (track != null && info.size > 0) {
                         long queued = written - (track.getPlaybackHeadPosition() & 0xFFFFFFFFL);
-                        if (!muted && queued <= maxQueued) {
+                        if (queued <= maxQueued) {
                             if (pcm.length < info.size) pcm = new byte[info.size];
                             ByteBuffer out = c.getOutputBuffer(idx);
                             out.position(info.offset);

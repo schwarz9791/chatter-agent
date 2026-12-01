@@ -38,7 +38,10 @@ import {
   screenControlSet,
   screenMic,
   screenMicSet,
+  screenStandby,
+  screenStandbySet,
   screenPeers,
+  screenViewer,
   screenRevoke,
   updateInfo,
   updateSetAuto,
@@ -68,10 +71,12 @@ let mascotRunning = false;
 let motions: string[] | null = null;
 let selectedMotion = "";
 let peers: ScreenPeer[] = [];
+let viewer: string | null = null;
 let perms: Permissions | null = null;
 let audioMode: ScreenAudio = "remote";
 let micOn = false;
 let controlOn = false;
+let standbyOn = false;
 
 /** 行ごとの一時的な注記（失敗理由など）。成功すると消える */
 const flash: Record<string, string> = {};
@@ -263,6 +268,7 @@ async function loadUpdateInfo(): Promise<void> {
 
 async function loadPeers(): Promise<void> {
   peers = await screenPeers().catch(() => peers);
+  viewer = await screenViewer().catch(() => viewer);
 }
 
 async function revokePeer(fingerprint: string): Promise<void> {
@@ -312,6 +318,23 @@ async function setMic(enabled: boolean): Promise<void> {
   render();
 }
 
+async function loadStandby(): Promise<void> {
+  standbyOn = await screenStandby().catch(() => standbyOn);
+}
+
+async function setStandby(enabled: boolean): Promise<void> {
+  try {
+    await screenStandbySet(enabled);
+    delete flash.screenStandby;
+    warn.delete("screenStandby");
+  } catch (e) {
+    flash.screenStandby = String(e);
+    warn.add("screenStandby");
+  }
+  await Promise.all([loadStandby(), loadPerms()]);
+  render();
+}
+
 async function loadControl(): Promise<void> {
   controlOn = await screenControl().catch(() => controlOn);
 }
@@ -345,6 +368,7 @@ async function reloadAll(): Promise<void> {
     loadAudioMode(),
     loadMic(),
     loadControl(),
+    loadStandby(),
   ]);
   render();
 }
@@ -597,6 +621,11 @@ function build(): void {
     row(s, id, label, [state, open], { staticNote: () => (denied() ? note() : "") });
   }
 
+  s = section(screen, () => t.sectionConnection);
+  const standbyCheck = checkbox((v) => void setStandby(v));
+  ui.screenStandby = standbyCheck;
+  row(s, "screenStandby", () => t.screenStandbyLabel, [standbyCheck], { staticNote: () => t.screenStandbyNote });
+
   s = section(screen, () => t.sectionAudio);
   const audioSelect = select((v) => void setAudioMode(v as ScreenAudio));
   ui.screenAudio = audioSelect;
@@ -804,6 +833,7 @@ function render(): void {
     audioMode,
   );
   (ui.screenMic as HTMLInputElement).checked = micOn;
+  (ui.screenStandby as HTMLInputElement).checked = standbyOn;
   (ui.screenControl as HTMLInputElement).checked = controlOn;
   (ui.autoCheck as HTMLInputElement).checked = updates.auto;
   (ui.idle as HTMLInputElement).checked = mascotGet(mascot, "character.idleMotion");
@@ -877,7 +907,7 @@ function render(): void {
 /** 許可済み端末の一覧。変わっていないときは描き直さない */
 function renderPeers(): void {
   const list = ui.peers;
-  const sig = JSON.stringify(peers);
+  const sig = JSON.stringify([peers, viewer]);
   if (list.dataset.sig === sig) return;
   list.dataset.sig = sig;
   if (peers.length === 0) {
@@ -889,6 +919,7 @@ function renderPeers(): void {
       const revoke = el("button", "danger-outline", t.screenRevoke);
       revoke.addEventListener("click", () => void revokePeer(p.fingerprint));
       const ctl = el("div", "ctl");
+      if (p.fingerprint === viewer) ctl.append(el("span", "note", t.screenPeerConnected));
       ctl.append(revoke);
       const line = el("div", "line");
       line.append(el("span", "", screenPeerLine(p)), ctl);

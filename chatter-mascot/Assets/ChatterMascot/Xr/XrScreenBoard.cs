@@ -402,8 +402,8 @@ namespace ChatterMascot.Xr
                 _micActive = false;
                 _micIndicator = false;
 
-                // ponytail: 共有の開始を知らせる経路が無いので、一定間隔で繋ぎに行く。
-                // 上げるなら mDNS の広告か発話側のフレームで開始を知らせる
+                // ponytail: Mac が待ち受けていない間（共有していない・待機の設定が切れている）は、
+                // 開始を知らせる経路が無いので一定間隔で繋ぎに行く。上げるなら mDNS の広告で開始を知らせる
                 var waited = 0f;
                 while (waited < RetrySeconds && !_retryNow)
                 {
@@ -459,7 +459,27 @@ namespace ChatterMascot.Xr
                     DeviceToast.Show(UiText.For(Application.systemLanguage).XrScreenApprove(Receiver<string>("confirmCode")));
                 }
 
-                if (state != ScreenState.Ready || attached || Time.unscaledTime < nextSurfaceAt) continue;
+                // 映像が無い間は板を出さない（接続と音は保たれる）
+                if (state != ScreenState.Ready && state != ScreenState.Streaming)
+                {
+                    if (_layer != null) HideBoard();
+                    attached = false;
+                    continue;
+                }
+
+                if (!Receiver<bool>("wantsSurface"))
+                {
+                    if (_layer != null) UpdateVideoSize();
+                    continue;
+                }
+                if (Time.unscaledTime < nextSurfaceAt) continue;
+
+                // 受信側が手放した Surface に属する板は、作り直す（姿勢と減光は保たれる）
+                if (attached)
+                {
+                    DestroyBoard();
+                    attached = false;
+                }
 
                 if (_layer == null)
                 {
@@ -481,6 +501,19 @@ namespace ChatterMascot.Xr
                 AttachSurface(surface);
                 attached = true;
             }
+        }
+
+        // 解像度の変化は、板の縦横比だけ合わせる。Surface の解像度は作ったときのまま
+        private void UpdateVideoSize()
+        {
+            var width = Receiver<int>("width");
+            var height = Receiver<int>("height");
+            if (width <= 0 || height <= 0 || (width == _videoWidth && height == _videoHeight)) return;
+            _videoWidth = width;
+            _videoHeight = height;
+            _aspect = (float)height / width;
+            Apply();
+            Debug.Log($"[Mascot] XR screen: board resized {width}x{height}");
         }
 
         private bool BuildBoard(int width, int height)
@@ -861,6 +894,7 @@ namespace ChatterMascot.Xr
             public const int Idle = 0;
             public const int WaitingApproval = 2;
             public const int Ready = 3;
+            public const int Streaming = 4;
             public const int CertMismatch = 5;
         }
 #endif

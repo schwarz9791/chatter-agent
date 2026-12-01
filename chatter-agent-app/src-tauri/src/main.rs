@@ -48,6 +48,9 @@ struct Settings {
     /// 共有中、端末からの操作を Mac のマウスとして入れる。
     #[serde(default)]
     screen_control: bool,
+    /// 共有していない間も `port + 1` で待ち受け、承認済みの端末と繋いだままにする。
+    #[serde(default)]
+    screen_standby: bool,
 }
 
 /// 共有中の音。`Remote` は端末だけで鳴らし、`Both` は Mac でも鳴らす。
@@ -84,6 +87,7 @@ impl Default for Settings {
             screen_audio: ScreenAudio::default(),
             screen_mic: false,
             screen_control: false,
+            screen_standby: false,
         }
     }
 }
@@ -159,6 +163,16 @@ fn screen_peers(app: tauri::AppHandle) -> Result<Vec<ScreenPeer>, String> {
 }
 
 #[tauri::command]
+fn screen_viewer(app: tauri::AppHandle) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    if let Some(screen) = app.try_state::<screen::Screen>() {
+        return screen.viewer_fingerprint();
+    }
+    let _ = app;
+    None
+}
+
+#[tauri::command]
 fn screen_audio(app: tauri::AppHandle) -> Result<ScreenAudio, String> {
     Ok(Settings::read(&settings_file(&app)?)
         .map_err(|e| e.to_string())?
@@ -200,6 +214,28 @@ async fn screen_mic_set(app: tauri::AppHandle, enabled: bool) -> Result<(), Stri
         #[cfg(target_os = "macos")]
         if let Some(screen) = app.try_state::<screen::Screen>() {
             screen.mic_changed();
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn screen_standby(app: tauri::AppHandle) -> Result<bool, String> {
+    Ok(Settings::read(&settings_file(&app)?)
+        .map_err(|e| e.to_string())?
+        .screen_standby)
+}
+
+#[tauri::command]
+async fn screen_standby_set(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        update_settings(&settings_file(&app)?, |s| s.screen_standby = enabled)
+            .map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        if let Some(screen) = app.try_state::<screen::Screen>() {
+            screen.standby_changed(enabled);
         }
         Ok(())
     })
@@ -406,6 +442,7 @@ fn main() {
             update::update_info,
             update::update_set_auto,
             screen_peers,
+            screen_viewer,
             screen_revoke,
             screen_audio,
             screen_audio_set,
@@ -413,6 +450,8 @@ fn main() {
             screen_mic_set,
             screen_control,
             screen_control_set,
+            screen_standby,
+            screen_standby_set,
             open_blackhole_page,
             permissions,
             open_privacy_pane,
@@ -441,10 +480,17 @@ fn main() {
             .build(app)?;
             let settings_item = MenuItemBuilder::with_id("settings", t.settings).build(app)?;
             let pairing_item = MenuItemBuilder::with_id("pairing", t.pairing).build(app)?;
-            // 画面の取得に使うピッカーは macOS 14 から。
+            // 画面の取得に使うピッカーは macOS 14 から。端末との接続の状態は、共有の操作と別の行に出す。
             #[cfg(target_os = "macos")]
-            let screen_item = objc2::available!(macos = 14.0)
-                .then(|| MenuItemBuilder::with_id("screen", t.screen_share).build(app))
+            let screen_items = objc2::available!(macos = 14.0)
+                .then(|| -> tauri::Result<_> {
+                    Ok((
+                        MenuItemBuilder::with_id("screen_status", t.screen_device_none)
+                            .enabled(false)
+                            .build(app)?,
+                        MenuItemBuilder::with_id("screen", t.screen_share).build(app)?,
+                    ))
+                })
                 .transpose()?;
             let update_item = MenuItemBuilder::with_id("update", t.update_check).build(app)?;
             let restart_item = MenuItemBuilder::with_id("restart", t.start)
@@ -463,8 +509,8 @@ fn main() {
                 .item(&PredefinedMenuItem::separator(app)?)
                 .item(&settings_item);
             #[cfg(target_os = "macos")]
-            if let Some(item) = &screen_item {
-                menu = menu.item(item);
+            if let Some((status, item)) = &screen_items {
+                menu = menu.item(status).item(item);
             }
             let menu = menu
                 .item(&pairing_item)
@@ -527,12 +573,17 @@ fn main() {
             app.manage(manager.clone());
             app.manage(clients.clone());
             #[cfg(target_os = "macos")]
-            if let Some(item) = screen_item.clone() {
+            if let Some((status, item)) = screen_items.clone() {
                 match screen::Screen::new(app.handle().clone(), settings_path.clone(), move |v| {
-                    let _ = item.set_text(match (v.sharing, v.viewer) {
-                        (false, _) => t.screen_share.into(),
-                        (true, None) => t.screen_stop.into(),
-                        (true, Some(ip)) => t.screen_stop_viewer(&ip.to_string()),
+                    let _ = item.set_text(if v.sharing {
+                        t.screen_stop
+                    } else {
+                        t.screen_share
+                    });
+                    let _ = status.set_text(match (v.sharing, v.viewer) {
+                        (_, None) => t.screen_device_none.into(),
+                        (false, Some(ip)) => t.screen_device_connected(&ip.to_string()),
+                        (true, Some(ip)) => t.screen_device_viewing(&ip.to_string()),
                     });
                 }) {
                     Ok(screen) => {

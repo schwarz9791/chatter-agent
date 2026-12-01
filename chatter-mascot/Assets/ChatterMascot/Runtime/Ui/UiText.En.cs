@@ -70,11 +70,11 @@ namespace ChatterMascot.Ui
         public override string XrPairKeyboardUnavailable => "Couldn't open the keyboard.";
         public override string XrPairKeyboardInvalid => "Enter a 4-digit number.";
         public override string XrPair => "Pair";
-        public override string XrPairNote => "Enter the 4-digit PIN shown on your Mac.";
+        public override string XrPairNote => "Enter the 4-digit PIN shown on the host.";
         public override string XrPairing => "Pairing…";
         public override string XrPairDone => "Paired.";
         public override string XrPairWrongPin(int remaining) => $"Wrong PIN ({remaining} left).";
-        public override string XrPairReissue => "Show a new PIN from \"Pair with Android…\" in the Mac menu.";
+        public override string XrPairReissue => "Show a new PIN from \"Pair with Android…\" in the host's menu.";
         public override string XrPairNotFound => "Couldn't find the server.";
         public override string XrPairUnreachable => "Couldn't reach the server.";
         public override string XrPairOldServer => "This server doesn't support pairing. Please update it.";
@@ -83,22 +83,22 @@ namespace ChatterMascot.Ui
         public override string ServerUnreachableToast =>
             "Can't reach the server\nCheck that the server is running,\nthen restart the app.";
         public override string ServerNotFoundToast =>
-            "Can't find the server\nCheck that the Mac's server is exposed to the LAN (host 0.0.0.0)\nand on the same network.";
+            "Can't find the server\nCheck that the host's server is exposed to the LAN (host 0.0.0.0)\nand on the same network.";
         public override string PairingNeededToast =>
-            "Can't reach the server\nShow a PIN from \"Pair with Android…\" in the ChatterAgent menu on your Mac,\n" +
+            "Can't reach the server\nShow a PIN from \"Pair with Android…\" in the ChatterAgent menu on the host,\n" +
             "then enter it from \"Pair…\" in the settings panel.";
         public override string UpdateAvailableToast(string version) =>
             $"A new version {version} is available\nInstall the APK from the Release page with adb install -r.";
         public override string PairingDialogMessage =>
-            "Enter the 4-digit PIN shown from \"Pair with Android…\" in the ChatterAgent menu on your Mac.";
+            "Enter the 4-digit PIN shown from \"Pair with Android…\" in the ChatterAgent menu on the host.";
         public override string Cancel => "Cancel";
         public override string XrScreenApprove(string code) =>
-            $"Allow screen sharing on your Mac\nConfirmation code {code}";
+            $"Allow the connection on the host\nConfirmation code {code}";
         public override string XrScreenCertChanged =>
-            "The Mac's certificate changed, so the screen can't be shown.\nResetting all settings lets it reconnect.";
-        public override string XrMicOn => "Forwarding the microphone to your Mac";
+            "The host's certificate changed, so it can't connect.\nResetting all settings lets it reconnect.";
+        public override string XrMicOn => "Forwarding the microphone to the host";
         public override string XrMicOff => "Stopped forwarding the microphone";
         public override string XrMicPermissionDenied =>
-            "Microphone permission is off, so it can't be forwarded to your Mac.\nAllow it in the device settings.";
+            "Microphone permission is off, so it can't be forwarded to the host.\nAllow it in the device settings.";
     }
 }

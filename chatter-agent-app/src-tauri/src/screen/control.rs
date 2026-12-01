@@ -626,7 +626,7 @@ fn double_click_interval() -> Duration {
 }
 
 /// 今のグローバル座標。ウインドウは動くので、イベントのたびに引く。
-fn bounds(target: Target) -> Option<Rect> {
+pub(super) fn bounds(target: Target) -> Option<Rect> {
     match target {
         Target::Display(id) => Rect::from_cg(CGDisplayBounds(id)),
         Target::Window { id, .. } => unsafe {

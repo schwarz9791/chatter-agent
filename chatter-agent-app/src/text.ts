@@ -92,6 +92,7 @@ export type Text = {
   blackholeGet: string;
   screenPeersEmpty: string;
   screenPeersNote: string;
+  screenPeersNoteControl: string;
   screenPeerConnected: string;
   screenRevoke: string;
 
@@ -241,6 +242,7 @@ export const JA: Text = {
   screenPeersEmpty: "許可している端末はありません",
   screenPeersNote:
     "許可した端末は確認なしで繋がり、共有している画面とホストから再生される音が届きます。端末のマイクもホストに転送できます",
+  screenPeersNoteControl: "。「端末からホストを操作」がオンの間は、ホストを操作することもできます",
   screenPeerConnected: "接続中",
   screenRevoke: "解除",
 
@@ -391,6 +393,7 @@ export const EN: Text = {
   screenPeersEmpty: "No devices are allowed",
   screenPeersNote:
     "Allowed devices connect without asking and receive the shared screen and the sound played on the host. They can also forward their microphone to the host.",
+  screenPeersNoteControl: " While “Control the host from the device” is on, they can also control the host.",
   screenPeerConnected: "Connected",
   screenRevoke: "Revoke",
 

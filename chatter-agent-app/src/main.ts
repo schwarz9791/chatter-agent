@@ -685,7 +685,9 @@ function build(): void {
   const peerList = el("div", "peers");
   ui.peers = peerList;
   s.append(peerList);
-  row(s, "screenPeers", () => "", [], { staticNote: () => t.screenPeersNote });
+  row(s, "screenPeers", () => "", [], {
+    staticNote: () => t.screenPeersNote + (controlOn ? t.screenPeersNoteControl : ""),
+  });
 
   // リセット
   s = section(general, () => t.sectionReset);

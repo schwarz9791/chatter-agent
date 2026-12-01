@@ -970,8 +970,7 @@ public final class ScreenReceiver {
             if (codec != null) {
                 // 同じ大きさなら、デコーダーを保つ（直後にキーフレームが来る）
                 if (w == width && h == height) return;
-                // 解像度の変化は、同じ Surface のままデコーダーだけ作り直す。
-                // 端末で描けないと分かったら、Surface を手放して新しい Surface を待つ形（最初の hello と同じ）へ替える
+                // 解像度の変化は、同じ Surface のままデコーダーだけ作り直す。板を作り直さないので、消えずに縦横比だけ変わる
                 Surface same;
                 synchronized (surfaceLock) {
                     same = surface;

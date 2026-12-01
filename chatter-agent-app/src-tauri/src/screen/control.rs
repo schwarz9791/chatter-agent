@@ -848,7 +848,7 @@ impl Hub {
         }
     }
 
-    /// 押されたままのボタンとキーを離す。ボタンは最後の点で。ロック中や許可が無い間は入れない。
+    /// 押されたままのボタンとキーを離す。ボタンは最後の点で、ロック中や許可が無い間は入れない（キーの解放は入れる）。
     pub(super) fn control_release(&self) {
         Self::release_held(&mut lock(&self.control));
     }

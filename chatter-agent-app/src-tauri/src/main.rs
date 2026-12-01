@@ -163,6 +163,16 @@ fn screen_peers(app: tauri::AppHandle) -> Result<Vec<ScreenPeer>, String> {
 }
 
 #[tauri::command]
+fn screen_viewer(app: tauri::AppHandle) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    if let Some(screen) = app.try_state::<screen::Screen>() {
+        return screen.viewer_fingerprint();
+    }
+    let _ = app;
+    None
+}
+
+#[tauri::command]
 fn screen_audio(app: tauri::AppHandle) -> Result<ScreenAudio, String> {
     Ok(Settings::read(&settings_file(&app)?)
         .map_err(|e| e.to_string())?
@@ -432,6 +442,7 @@ fn main() {
             update::update_info,
             update::update_set_auto,
             screen_peers,
+            screen_viewer,
             screen_revoke,
             screen_audio,
             screen_audio_set,

@@ -267,6 +267,11 @@ impl Screen {
         }
     }
 
+    /// いま繋がっている端末の指紋。
+    pub fn viewer_fingerprint(&self) -> Option<String> {
+        lock(&self.0.viewer).as_ref().map(|v| v.fingerprint.clone())
+    }
+
     /// 解除した端末が映っていれば切る。
     pub fn disconnect_fingerprint(&self, fingerprint: &str) {
         if let Some(v) = lock(&self.0.viewer).as_ref() {

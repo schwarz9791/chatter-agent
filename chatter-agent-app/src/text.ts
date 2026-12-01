@@ -92,6 +92,7 @@ export type Text = {
   blackholeGet: string;
   screenPeersEmpty: string;
   screenPeersNote: string;
+  screenPeerConnected: string;
   screenRevoke: string;
 
   sectionReset: string;
@@ -238,7 +239,9 @@ export const JA: Text = {
   blackholeMissing: "未インストール",
   blackholeGet: "入手ページを開く",
   screenPeersEmpty: "許可している端末はありません",
-  screenPeersNote: "許可した端末は、画面を共有している間、確認なしで画面を見られます",
+  screenPeersNote:
+    "許可した端末は確認なしで繋がり、共有している画面とホストから再生される音が届きます。端末のマイクもホストに転送できます",
+  screenPeerConnected: "接続中",
   screenRevoke: "解除",
 
   sectionReset: "リセット",
@@ -386,7 +389,9 @@ export const EN: Text = {
   blackholeMissing: "Not installed",
   blackholeGet: "Open the download page",
   screenPeersEmpty: "No devices are allowed",
-  screenPeersNote: "Allowed devices can see the screen without asking while you are sharing it",
+  screenPeersNote:
+    "Allowed devices connect without asking and receive the shared screen and the sound played on the host. They can also forward their microphone to the host.",
+  screenPeerConnected: "Connected",
   screenRevoke: "Revoke",
 
   sectionReset: "Reset",

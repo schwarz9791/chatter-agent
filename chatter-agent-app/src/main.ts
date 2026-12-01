@@ -41,6 +41,7 @@ import {
   screenStandby,
   screenStandbySet,
   screenPeers,
+  screenViewer,
   screenRevoke,
   updateInfo,
   updateSetAuto,
@@ -70,6 +71,7 @@ let mascotRunning = false;
 let motions: string[] | null = null;
 let selectedMotion = "";
 let peers: ScreenPeer[] = [];
+let viewer: string | null = null;
 let perms: Permissions | null = null;
 let audioMode: ScreenAudio = "remote";
 let micOn = false;
@@ -266,6 +268,7 @@ async function loadUpdateInfo(): Promise<void> {
 
 async function loadPeers(): Promise<void> {
   peers = await screenPeers().catch(() => peers);
+  viewer = await screenViewer().catch(() => viewer);
 }
 
 async function revokePeer(fingerprint: string): Promise<void> {
@@ -904,7 +907,7 @@ function render(): void {
 /** 許可済み端末の一覧。変わっていないときは描き直さない */
 function renderPeers(): void {
   const list = ui.peers;
-  const sig = JSON.stringify(peers);
+  const sig = JSON.stringify([peers, viewer]);
   if (list.dataset.sig === sig) return;
   list.dataset.sig = sig;
   if (peers.length === 0) {
@@ -916,6 +919,7 @@ function renderPeers(): void {
       const revoke = el("button", "danger-outline", t.screenRevoke);
       revoke.addEventListener("click", () => void revokePeer(p.fingerprint));
       const ctl = el("div", "ctl");
+      if (p.fingerprint === viewer) ctl.append(el("span", "note", t.screenPeerConnected));
       ctl.append(revoke);
       const line = el("div", "line");
       line.append(el("span", "", screenPeerLine(p)), ctl);

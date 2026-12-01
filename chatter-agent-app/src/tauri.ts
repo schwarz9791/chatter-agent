@@ -60,6 +60,7 @@ export const mascotVersion = () => invoke<string | null>("mascot_version");
 export const mascotRequest = (kind: "resetWindow" | "playMotion", id?: string) =>
   invoke<void>("mascot_request", { kind, id });
 export const screenPeers = () => invoke<ScreenPeer[]>("screen_peers");
+export const screenViewer = () => invoke<string | null>("screen_viewer");
 export const screenRevoke = (fingerprint: string) => invoke<void>("screen_revoke", { fingerprint });
 export type ScreenAudio = "off" | "remote" | "both";
 export const screenAudio = () => invoke<ScreenAudio>("screen_audio");

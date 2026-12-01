@@ -14,6 +14,8 @@ import android.os.Build;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Log;
+import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.Surface;
 
 import org.json.JSONObject;
@@ -33,6 +35,7 @@ import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Locale;
 
 import javax.net.ssl.KeyManagerFactory;
@@ -100,12 +103,15 @@ public final class ScreenReceiver {
     private static final int KIND_POINTER = 6;
     private static final int KIND_SCROLL = 7;
     private static final int KIND_LEAVE = 8;
+    private static final int KIND_KEY = 9;
 
     private static final String[] STATE_NAMES = {"IDLE", "CONNECTING", "WAITING_APPROVAL", "READY", "STREAMING", "CERT_MISMATCH"};
 
     private static volatile Session current;
     private static volatile String confirmCode = "";
     private static volatile boolean micAllowed;
+    // 入力欄が開いている間は、キーを Mac へ送らず入力欄に渡す
+    private static volatile boolean typing;
 
     private ScreenReceiver() {}
 
@@ -177,6 +183,28 @@ public final class ScreenReceiver {
         if (s != null) s.enqueueLeave();
     }
 
+    public static void setTyping(boolean value) {
+        typing = value;
+    }
+
+    // 物理キーボードのキーを Mac へ送る。送って消費したら true。システムのキーと仮想キーボードは Android に残す
+    public static boolean key(KeyEvent e) {
+        Session s = current;
+        if (s == null) return false;
+        int code = e.getScanCode();
+        if (e.getAction() == KeyEvent.ACTION_UP) return s.releaseKey(code);
+        if (e.getAction() != KeyEvent.ACTION_DOWN || typing || code <= 0 || e.isSystem()) return false;
+        InputDevice d = e.getDevice();
+        if (d == null || d.isVirtual() || d.getKeyboardType() != InputDevice.KEYBOARD_TYPE_ALPHABETIC) return false;
+        return s.pressKey(code);
+    }
+
+    // フォーカスが外れると解放が届かないことがあるため、押しているキーを全部離す
+    public static void releaseKeys() {
+        Session s = current;
+        if (s != null) s.releaseAllKeys();
+    }
+
     public static void attachSurface(Object surface) {
         Session s = current;
         if (s != null) s.attach((Surface) surface);
@@ -226,6 +254,8 @@ public final class ScreenReceiver {
         final boolean transition;
         float dx;
         float dy;
+        int code;
+        boolean down;
 
         InputOp(int kind, float x, float y, int buttons, boolean transition, float dx, float dy) {
             this.kind = kind;
@@ -235,6 +265,13 @@ public final class ScreenReceiver {
             this.transition = transition;
             this.dx = dx;
             this.dy = dy;
+        }
+
+        static InputOp key(int code, boolean down) {
+            InputOp op = new InputOp(KIND_KEY, 0f, 0f, 0, false, 0f, 0f);
+            op.code = code;
+            op.down = down;
+            return op;
         }
     }
 
@@ -268,6 +305,8 @@ public final class ScreenReceiver {
         final ArrayList<InputOp> inputQueue = new ArrayList<InputOp>();
         // 最後に積んだポインタのボタン。接続の始まりは何も押していない
         int queuedButtons;
+        // Mac で押されたままのキー。解放を必ず送るため、積んだ押下を覚える
+        final HashSet<Integer> heldKeys = new HashSet<Integer>();
         Thread micThread;
         MicRun micRun;
 
@@ -376,6 +415,39 @@ public final class ScreenReceiver {
             }
         }
 
+        // キーは畳まず、落とさない（押下か解放が消えると Mac でキーが押されたまま残る）
+        boolean pressKey(int code) {
+            synchronized (inputLock) {
+                if (!ready()) return false;
+                heldKeys.add(code);
+                inputQueue.add(InputOp.key(code, true));
+                inputLock.notifyAll();
+                return true;
+            }
+        }
+
+        boolean releaseKey(int code) {
+            synchronized (inputLock) {
+                if (!heldKeys.remove(code)) return false;
+                if (ready()) {
+                    inputQueue.add(InputOp.key(code, false));
+                    inputLock.notifyAll();
+                }
+                return true;
+            }
+        }
+
+        void releaseAllKeys() {
+            synchronized (inputLock) {
+                if (heldKeys.isEmpty()) return;
+                if (ready()) {
+                    for (int code : heldKeys) inputQueue.add(InputOp.key(code, false));
+                    inputLock.notifyAll();
+                }
+                heldKeys.clear();
+            }
+        }
+
         boolean ready() {
             return helloReceived && !stopped;
         }
@@ -426,6 +498,8 @@ public final class ScreenReceiver {
                 json = String.format(Locale.ROOT, "{\"x\":%.5f,\"y\":%.5f,\"buttons\":%d}", op.x, op.y, op.buttons);
             } else if (op.kind == KIND_SCROLL) {
                 json = String.format(Locale.ROOT, "{\"x\":%.5f,\"y\":%.5f,\"dx\":%.6f,\"dy\":%.6f}", op.x, op.y, op.dx, op.dy);
+            } else if (op.kind == KIND_KEY) {
+                json = String.format(Locale.ROOT, "{\"code\":%d,\"down\":%b}", op.code, op.down);
             }
             byte[] body = json.getBytes(StandardCharsets.UTF_8);
             byte[] frame = new byte[5 + body.length];

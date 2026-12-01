@@ -724,7 +724,7 @@ impl Hub {
                 frames
                     .push(data, |kind, body| match kind {
                         wire::MIC_AUDIO => hub.mic_input(generation, body),
-                        wire::POINTER | wire::SCROLL | wire::LEAVE => {
+                        wire::POINTER | wire::SCROLL | wire::LEAVE | wire::KEY => {
                             hub.control_input(generation, kind, body)
                         }
                         _ => {}

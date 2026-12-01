@@ -202,6 +202,18 @@ namespace ChatterMascot.Xr
 #endif
         }
 
+        private bool _typing;
+
+        /// <summary>入力欄が開いている間は、物理キーボードのキーを Mac へ送らない。</summary>
+        public void SetTyping(bool typing)
+        {
+            if (_typing == typing) return;
+            _typing = typing;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            SendJava("setTyping", typing);
+#endif
+        }
+
         public void SendLeave()
         {
 #if UNITY_ANDROID && !UNITY_EDITOR

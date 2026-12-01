@@ -128,6 +128,7 @@ namespace ChatterMascot.Xr
             WatchMotionClips();
             WatchAssetSync();
             WatchKeyboard();
+            if (_board != null) _board.SetTyping(_keyboard != null);
         }
 
         // ★ このフレームに誰もパネルへ当てなかったら、ハイライトを消す。UpdateHover を呼ばなくなった入力

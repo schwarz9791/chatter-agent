@@ -2,6 +2,7 @@ package tech.sukima.chattermascot;
 
 import android.util.Log;
 import android.os.Process;
+import android.view.KeyEvent;
 
 import com.unity3d.player.UnityPlayerGameActivity;
 
@@ -14,6 +15,20 @@ import com.unity3d.player.UnityPlayerGameActivity;
 public class ChatterMascotGameActivity extends UnityPlayerGameActivity
 {
     private static final String TAG = "ChatterMascot";
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e)
+    {
+        if (ScreenReceiver.key(e)) return true;
+        return super.dispatchKeyEvent(e);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus)
+    {
+        if (!hasFocus) ScreenReceiver.releaseKeys();
+        super.onWindowFocusChanged(hasFocus);
+    }
 
     @Override
     protected void onDestroy()

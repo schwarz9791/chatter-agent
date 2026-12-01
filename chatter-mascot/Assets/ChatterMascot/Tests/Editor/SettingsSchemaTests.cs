@@ -350,6 +350,7 @@ namespace ChatterMascot.Tests
             {
                 SettingKeys.Mute, SettingKeys.XrShowPlanes,
                 null, SettingKeys.XrNormalDimming, SettingKeys.XrSharingDimming,
+                null, SettingKeys.XrHandControl,
                 null, SettingKeys.XrHeight, SettingKeys.AssetSync, SettingKeys.AssetSyncNow,
                 null, SettingKeys.MotionPreview, SettingKeys.MotionPreviewPlay,
                 SettingKeys.Walk, SettingKeys.CursorGaze, SettingKeys.Blink,
@@ -393,6 +394,15 @@ namespace ChatterMascot.Tests
 
             Assert.That(Find(SettingsSchema.BuildXr(context), SettingKeys.XrShowPlanes), Is.Null);
             Assert.That(Find(SettingsSchema.BuildXr(new SettingsContext()), SettingKeys.XrShowPlanes), Is.Null);
+        }
+
+        [Test]
+        public void XrOmitsTheHandControlRowWithoutTheScreenBoard()
+        {
+            var context = XrContext();
+            context.XrScreenAvailable = false;
+
+            Assert.That(Find(SettingsSchema.BuildXr(context), SettingKeys.XrHandControl), Is.Null);
         }
 
         [TestCase(0f)]

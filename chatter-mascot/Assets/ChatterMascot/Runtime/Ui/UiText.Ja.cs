@@ -11,6 +11,9 @@ namespace ChatterMascot.Ui
         // ── 減光 ──────────────────────────────────
         public override string SectionDimming => "減光";
 
+        // ── 画面共有 ──────────────────────────────────
+        public override string SectionScreenSharing => "画面共有";
+
         // ── キャラクター ──────────────────────────────────
         public override string SectionCharacter => "キャラクター";
         public override string Size => "大きさ";
@@ -51,6 +54,7 @@ namespace ChatterMascot.Ui
         public override string XrNormalDimming => "通常時";
         public override string XrSharingDimming => "画面共有時";
         public override string XrShowPlanes => "検知した平面を表示";
+        public override string XrHandControl => "画面操作に手を使用する";
         public override string XrCursorGaze => "指している先を目で追う";
         public override string XrResetPosition => "キャラクターの位置をリセット";
         public override string XrResetScreenPosition => "画面の位置をリセット";

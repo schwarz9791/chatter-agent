@@ -49,6 +49,9 @@ namespace ChatterMascot.Settings
         /// <summary>検知した平面を矩形で描くか。XR の設定パネルだけに出す</summary>
         public const string XrShowPlanes = "xrShowPlanes";
 
+        /// <summary>手で Mac の画面を操作するか。XR の設定パネルだけに出す</summary>
+        public const string XrHandControl = "xrHandControl";
+
         /// <summary>ペアリングのサブページを開く／閉じる。XR の設定パネルだけに出す</summary>
         public const string PairingOpen = "pairingOpen";
         public const string PairingBack = "pairingBack";
@@ -109,6 +112,13 @@ namespace ChatterMascot.Settings
                         SettingKeys.XrSharingDimming, text.XrSharingDimming,
                         SettingsMapping.Format(settings.XrSharingDimming), SettingsMapping.XrDimmingChoices()));
                 }
+            }
+
+            // ── 画面共有 ─────────────────────────────────────
+            if (c.XrScreenAvailable)
+            {
+                items.Add(SettingSpec.Section(text.SectionScreenSharing));
+                items.Add(SettingSpec.Bool(SettingKeys.XrHandControl, text.XrHandControl, settings.XrHandControl));
             }
 
             // ── キャラクター ─────────────────────────────────

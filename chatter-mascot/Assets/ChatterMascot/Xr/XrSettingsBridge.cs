@@ -128,6 +128,7 @@ namespace ChatterMascot.Xr
             WatchMotionClips();
             WatchAssetSync();
             WatchKeyboard();
+            if (_board != null) _board.SetTyping(_keyboard != null);
         }
 
         // ★ このフレームに誰もパネルへ当てなかったら、ハイライトを消す。UpdateHover を呼ばなくなった入力
@@ -517,6 +518,14 @@ namespace ChatterMascot.Xr
                     host.Apply(next);
                     // ★ Apply は自分起点の変更なので ChangedExternally が来ない。ここで直接伝える
                     _board.SetDimming(next.XrNormalDimming, next.XrSharingDimming);
+                    Refresh();
+                    return;
+                }
+
+                case SettingKeys.XrHandControl:
+                {
+                    var on = SettingsPanelJson.ParseBool(value, host.Current.XrHandControl);
+                    host.Apply(host.Current.WithXrHandControl(on));
                     Refresh();
                     return;
                 }

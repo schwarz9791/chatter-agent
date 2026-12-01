@@ -372,7 +372,7 @@ namespace ChatterMascot.Xr
         private void UpdateBoardHover(Hand hand, Ray ray, AimHit aim)
         {
             if (_board == null) return;
-            if (aim.Target != AimTarget.Board || aim.BoardPart != BoardPart.Body ||
+            if (aim.Target != AimTarget.Board || aim.BoardPart != BoardPart.Body || !MayControlScreen(hand) ||
                 !_board.TryPointUv(ray, out var uv))
             {
                 LeaveBoard();
@@ -381,6 +381,14 @@ namespace ChatterMascot.Xr
 
             if (!_boardPointing || uv != _lastPointerUv) SendBoard(BoardPointerEvent.Pointer(uv, 0));
             ForwardWheel(hand, uv);
+        }
+
+        /// <summary>設定で手での操作を切っていても、マウスは Mac を操作できる。</summary>
+        private bool MayControlScreen(Hand hand)
+        {
+            if (hand == Mouse) return true;
+            var host = MascotSettingsHost.Instance;
+            return host == null || host.Current.XrHandControl;
         }
 
         private void SendBoard(BoardPointerEvent e)
@@ -625,6 +633,7 @@ namespace ChatterMascot.Xr
                     // 中身へのつまみは Mac の操作になる。奥のキャラや床の歩行へは進めない
                     if (aim.BoardPart == BoardPart.Body)
                     {
+                        if (!MayControlScreen(hand)) return;
                         BeginBoardBody(hand, ray);
                         return;
                     }

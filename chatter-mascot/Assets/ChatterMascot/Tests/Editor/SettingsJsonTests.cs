@@ -647,6 +647,28 @@ namespace ChatterMascot.Tests
         }
 
         [Test]
+        public void RoundTripsXrHandControl()
+        {
+            var written = SettingsJson.Write(MascotSettings.Defaults.WithXrHandControl(false));
+
+            Assert.That(Parse(written).XrHandControl, Is.False);
+            Assert.That(_warnings, Is.Empty);
+        }
+
+        [Test]
+        public void UsesTheDefaultXrHandControlWhenTheKeyIsMissing()
+        {
+            Assert.That(Parse("{\"xr\":{\"height\":60}}").XrHandControl, Is.True);
+        }
+
+        [Test]
+        public void KeepsTheDefaultXrHandControlWhenTheTypeIsWrong()
+        {
+            Assert.That(Parse("{\"xr\":{\"handControl\":\"no\"}}").XrHandControl, Is.True);
+            Assert.That(_warnings, Is.Not.Empty);
+        }
+
+        [Test]
         public void RoundTripsXrShowPlanes()
         {
             var written = SettingsJson.Write(MascotSettings.Defaults.WithXrShowPlanes(true));

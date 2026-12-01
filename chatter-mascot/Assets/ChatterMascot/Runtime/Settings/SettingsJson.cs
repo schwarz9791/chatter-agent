@@ -81,6 +81,7 @@ namespace ChatterMascot.Settings
                 ["normalDimming"] = Round(settings.XrNormalDimming, SettingsMapping.XrDimmingStep),
                 ["dimming"] = Round(settings.XrSharingDimming, SettingsMapping.XrDimmingStep),
                 ["showPlanes"] = settings.XrShowPlanes,
+                ["handControl"] = settings.XrHandControl,
             };
             // ★ 未換算の倍率（古い書式の xr.scale）が残っている間は書き戻す。
             //   height が確定した（= 0 に戻った）ら書かない——両方書き続けると、
@@ -440,6 +441,11 @@ namespace ChatterMascot.Settings
                     case "showPlanes":
                         settings = settings.WithXrShowPlanes(
                             ReadBool(property.Value, "xr.showPlanes", settings.XrShowPlanes, warn));
+                        break;
+
+                    case "handControl":
+                        settings = settings.WithXrHandControl(
+                            ReadBool(property.Value, "xr.handControl", settings.XrHandControl, warn));
                         break;
 
                     default:

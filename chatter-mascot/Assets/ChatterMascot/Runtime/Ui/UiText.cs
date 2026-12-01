@@ -30,6 +30,9 @@ namespace ChatterMascot.Ui
         // ── 減光 ──────────────────────────────────
         public abstract string SectionDimming { get; }
 
+        // ── 画面共有 ──────────────────────────────────
+        public abstract string SectionScreenSharing { get; }
+
         // ── キャラクター ──────────────────────────────────
         public abstract string SectionCharacter { get; }
         public abstract string Size { get; }
@@ -70,6 +73,7 @@ namespace ChatterMascot.Ui
         public abstract string XrNormalDimming { get; }
         public abstract string XrSharingDimming { get; }
         public abstract string XrShowPlanes { get; }
+        public abstract string XrHandControl { get; }
         public abstract string XrCursorGaze { get; }
         public abstract string XrResetPosition { get; }
         public abstract string XrResetScreenPosition { get; }

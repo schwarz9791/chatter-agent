@@ -522,6 +522,14 @@ namespace ChatterMascot.Xr
                     return;
                 }
 
+                case SettingKeys.XrHandControl:
+                {
+                    var on = SettingsPanelJson.ParseBool(value, host.Current.XrHandControl);
+                    host.Apply(host.Current.WithXrHandControl(on));
+                    Refresh();
+                    return;
+                }
+
                 case SettingKeys.XrShowPlanes:
                 {
                     var on = SettingsPanelJson.ParseBool(value, host.Current.XrShowPlanes);

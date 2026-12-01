@@ -565,7 +565,7 @@ impl Inner {
     }
 
     /// エンコーダと取得の大きさを替える。この世代のストリームが続いていなければ `false`。
-    fn resize(&self, generation: u64, w: u32, h: u32) -> bool {
+    fn resize(self: &Arc<Self>, generation: u64, w: u32, h: u32) -> bool {
         let mut encoder = lock(&self.encoder);
         if self.generation.load(Ordering::SeqCst) != generation {
             return false;
@@ -589,10 +589,16 @@ impl Inner {
             .as_ref()
             .map(|s| Unsync(s.0.clone()));
         if let Some(Unsync(stream)) = stream {
-            let hub = self.hub.clone();
+            let inner = self.clone();
             let done = RcBlock::new(move |err: *mut NSError| {
                 if let Some(e) = unsafe { err.as_ref() } {
-                    hub.log(&format!("Screen resize failed: {}", describe(e)));
+                    // 映像が止まったままになるので共有を終える。選び直しで別の stream になっていれば関係ない
+                    if inner.generation.load(Ordering::SeqCst) == generation {
+                        inner.hub.capture_ended(Some(format!(
+                            "updateConfiguration failed: {}",
+                            describe(e)
+                        )));
+                    }
                 }
             });
             unsafe {

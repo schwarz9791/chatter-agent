@@ -198,6 +198,11 @@ impl Screen {
             hub.notice(t.screen_bind_failed(&e));
             return;
         }
+        // 待機中は待ち受けが共有を跨いで残るので、拒否の記憶は共有を始めるたびに忘れる
+        if let Some(l) = lock(&hub.listener).as_mut() {
+            l.denied_fingerprints.clear();
+            l.denied_ips.clear();
+        }
         let capture = Arc::new(Capture::new(hub.app.clone(), hub.clone()));
         {
             // 応答を待つ間に別の操作が先に始めていたら、そちらに任せる
@@ -519,6 +524,8 @@ impl Hub {
         if target == Target::Unknown && !self.control_unknown_logged.swap(true, Ordering::SeqCst) {
             self.log("Input from the device is unavailable: cannot identify the shared display or window");
         }
+        // 繋いだままの相手が押していた入力を、対象が変わる前に放す
+        self.control_end();
         self.announce_hello(width, height);
         true
     }
@@ -591,6 +598,8 @@ impl Hub {
         }
         if let Some(old) = guard.take() {
             old.stop.store(true, Ordering::SeqCst);
+            // 古い待ち受けに繋いだ相手を残さない（閉じた経路から音や入力が流れ続けないように）
+            self.disconnect_viewer();
         }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst) + 1;
         let stop = Arc::new(AtomicBool::new(false));
@@ -611,6 +620,11 @@ impl Hub {
         if self.standby.load(Ordering::SeqCst) || lock(&self.share).is_some() {
             return;
         }
+        self.close_listener();
+    }
+
+    /// 待ち受けを閉じて、繋いでいる相手を切る。
+    fn close_listener(&self) {
         if let Some(l) = lock(&self.listener).take() {
             l.stop.store(true, Ordering::SeqCst);
         }
@@ -657,6 +671,7 @@ impl Hub {
                 .ensure_listener(&host, port)
                 .map_err(|e| format!("Cannot listen for screen viewers: {e}")),
             Err(Failure::UnsupportedHost) => {
+                self.close_listener();
                 Err("Screen standby: host is a specific LAN address, cannot listen".into())
             }
             Err(_) => Err(not_responding()),

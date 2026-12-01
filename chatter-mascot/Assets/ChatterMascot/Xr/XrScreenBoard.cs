@@ -896,7 +896,6 @@ namespace ChatterMascot.Xr
             public const int Ready = 3;
             public const int Streaming = 4;
             public const int CertMismatch = 5;
-            public const int Connected = 6;
         }
 #endif
     }

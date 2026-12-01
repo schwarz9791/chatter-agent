@@ -30,6 +30,7 @@ pub struct Text {
     pub screen_share: &'static str,
     pub screen_stop: &'static str,
     screen_stop_viewer: fn(&str) -> String,
+    screen_share_viewer: fn(&str) -> String,
     pub screen_title: &'static str,
     pub screen_no_server: &'static str,
     screen_bind_failed: fn(&str) -> String,
@@ -93,16 +94,17 @@ pub const JA: Text = Text {
     screen_share: "画面を共有…",
     screen_stop: "画面の共有を止める",
     screen_stop_viewer: |ip| format!("画面の共有を止める（{ip} が表示中）"),
+    screen_share_viewer: |ip| format!("画面を共有…（{ip} と接続中）"),
     screen_title: "画面の共有",
     screen_no_server: "サーバーに繋がらないため、画面を共有できません。",
     screen_bind_failed: |e| format!("画面の共有を始められません。\n\n{e}"),
     screen_failed: "画面の共有が終了しました。",
     screen_unsupported_host: "host が LAN の特定アドレスのため、画面を共有できません。host を 0.0.0.0 にしてください。",
-    screen_confirm: |ip, code| format!("{ip} の端末が、共有している画面の表示を求めています。\n\n確認コード: {code}\n\n端末に出ているコードと同じときだけ許可してください。"),
+    screen_confirm: |ip, code| format!("{ip} の端末が、このホストへの接続を求めています。\n\n確認コード: {code}\n\n許可すると、共有している画面とホストから再生される音がこの端末に届き、端末のマイクをホストに転送できるようになります。端末に出ているコードと同じときだけ許可してください。"),
     screen_allow: "許可",
     screen_deny: "拒否",
-    screen_control_needs_access: "端末から Mac を操作しようとしましたが、ChatterAgent に「デバイスの制御とデータへのアクセス」の許可がないため、操作を入れられません。\n\nシステム設定の一覧の「+」で ChatterAgent を足し、オンにしてください。オンに見えるのに許可されていないときは、その行を「−」で外してから足し直してください。",
-    screen_confirm_control: "「端末から Mac を操作する」がオンなので、許可するとこの端末から Mac を操作できます。",
+    screen_control_needs_access: "端末からホストを操作しようとしましたが、ChatterAgent に「デバイスの制御とデータへのアクセス」の許可がないため、操作を入れられません。\n\nシステム設定の一覧の「+」で ChatterAgent を足し、オンにしてください。オンに見えるのに許可されていないときは、その行を「−」で外してから足し直してください。",
+    screen_confirm_control: "「端末からホストを操作」がオンなので、許可するとこの端末からホストを操作できます。",
     screen_open_settings: "システム設定を開く",
     screen_close: "閉じる",
     autostart: "ログイン時に起動",
@@ -169,16 +171,17 @@ pub const EN: Text = Text {
     screen_share: "Share Screen…",
     screen_stop: "Stop Sharing Screen",
     screen_stop_viewer: |ip| format!("Stop Sharing Screen (shown to {ip})"),
+    screen_share_viewer: |ip| format!("Share Screen… ({ip} connected)"),
     screen_title: "Screen Sharing",
     screen_no_server: "Cannot share the screen because the server is not responding.",
     screen_bind_failed: |e| format!("Could not start sharing the screen.\n\n{e}"),
     screen_failed: "Screen sharing ended.",
     screen_unsupported_host: "Cannot share the screen because host is set to a specific LAN address. Set host to 0.0.0.0.",
-    screen_confirm: |ip, code| format!("The device at {ip} wants to show the screen you are sharing.\n\nConfirmation code: {code}\n\nAllow it only if the device shows the same code."),
+    screen_confirm: |ip, code| format!("The device at {ip} wants to connect to this host.\n\nConfirmation code: {code}\n\nAllowing it delivers the shared screen and the sound played on the host to this device, and lets the host use the device's microphone. Allow it only if the device shows the same code."),
     screen_allow: "Allow",
     screen_deny: "Deny",
-    screen_control_needs_access: "The device tried to control this Mac, but ChatterAgent is not allowed “Device Control and Data Access”, so the input cannot be sent.\n\nIn the list in System Settings, add ChatterAgent with “+” and turn it on. If it looks on but shows as not allowed, remove the row with “−” and add it again.",
-    screen_confirm_control: "“Control the Mac from the device” is on, so allowing it also lets this device control the Mac.",
+    screen_control_needs_access: "The device tried to control the host, but ChatterAgent is not allowed “Device Control and Data Access”, so the input cannot be sent.\n\nIn the list in System Settings, add ChatterAgent with “+” and turn it on. If it looks on but shows as not allowed, remove the row with “−” and add it again.",
+    screen_confirm_control: "“Control the host from the device” is on, so allowing it also lets this device control the host.",
     screen_open_settings: "Open System Settings",
     screen_close: "Close",
     autostart: "Launch at Login",
@@ -260,6 +263,10 @@ impl Text {
 
     pub fn screen_stop_viewer(&self, ip: &str) -> String {
         (self.screen_stop_viewer)(ip)
+    }
+
+    pub fn screen_share_viewer(&self, ip: &str) -> String {
+        (self.screen_share_viewer)(ip)
     }
 
     pub fn screen_bind_failed(&self, e: &str) -> String {

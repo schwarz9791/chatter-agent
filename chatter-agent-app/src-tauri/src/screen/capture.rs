@@ -6,6 +6,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::{null_mut, NonNull};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
@@ -37,9 +39,13 @@ use objc2_video_toolbox::{
     VTSessionSetProperty,
 };
 
+use super::control::Target;
 use super::wire::{self, Frame};
 use super::Hub;
 use crate::server::lock;
+
+/// 窓の大きさを見直す間隔。
+const RESIZE_POLL: Duration = Duration::from_millis(500);
 
 /// ログは英語だけにするので、OS の言語で返る説明文は使わない。
 fn describe(error: &NSError) -> String {
@@ -211,11 +217,12 @@ impl Encoder {
         Ok(())
     }
 
-    fn encode(&self, image: &CVImageBuffer, force_key: bool) {
+    /// 渡したら `true`。大きさが違う画は捨てる。
+    fn encode(&self, image: &CVImageBuffer, force_key: bool) -> bool {
         if CVPixelBufferGetWidth(image) != self.width
             || CVPixelBufferGetHeight(image) != self.height
         {
-            return;
+            return false;
         }
         let props = force_key.then(|| unsafe {
             CFDictionary::<CFString, CFBoolean>::from_slices(
@@ -241,6 +248,7 @@ impl Encoder {
                 }
             }
         }
+        true
     }
 }
 
@@ -433,7 +441,11 @@ impl Inner {
     fn encode(&self, image: &CVImageBuffer) {
         let guard = lock(&self.encoder);
         if let Some(enc) = guard.as_ref() {
-            enc.encode(image, self.force_key.swap(false, Ordering::SeqCst));
+            // 大きさの違う古い画に、キーフレームの要求を食わせない
+            let force = self.force_key.load(Ordering::SeqCst);
+            if enc.encode(image, force) && force {
+                self.force_key.store(false, Ordering::SeqCst);
+            }
         }
     }
 
@@ -500,34 +512,103 @@ impl Inner {
             (rect.size.width * scale).max(0.0) as u32,
             (rect.size.height * scale).max(0.0) as u32,
         );
-        if !self.hub.selected(
-            w,
-            h,
-            super::mic::Shared::of(filter),
-            super::control::Target::of(filter),
-        ) {
+        let target = Target::of(filter);
+        if !self
+            .hub
+            .selected(w, h, super::mic::Shared::of(filter), target)
+        {
             return;
         }
         match self.start(filter, w, h) {
-            Ok(()) => self.streaming.store(true, Ordering::SeqCst),
+            Ok(generation) => {
+                self.streaming.store(true, Ordering::SeqCst);
+                // ponytail: 点から画素への倍率は選んだ時のまま固定で、密度の違う画面へ窓を動かしても追わない。
+                // ponytail: 画面の共有はディスプレイのモード変更に追従しない。
+                if matches!(target, Target::Window { .. }) {
+                    self.watch_resize(generation, target, scale, (w, h));
+                }
+            }
             Err(e) => self.hub.capture_ended(Some(e)),
         }
     }
 
-    fn start(self: &Arc<Self>, filter: &SCContentFilter, w: u32, h: u32) -> Result<(), String> {
+    /// 窓の大きさが 2 回続けて変わったままなら、接続を切らずに映像の大きさを替える。
+    fn watch_resize(
+        self: &Arc<Self>,
+        generation: u64,
+        target: Target,
+        scale: f64,
+        mut current: (u32, u32),
+    ) {
+        let inner = self.clone();
+        thread::spawn(move || {
+            let mut previous = None;
+            while inner.generation.load(Ordering::SeqCst) == generation {
+                thread::sleep(RESIZE_POLL);
+                let Some(rect) = super::control::bounds(target) else {
+                    previous = None;
+                    continue;
+                };
+                let seen = wire::fit_size(
+                    (rect.w * scale).max(0.0) as u32,
+                    (rect.h * scale).max(0.0) as u32,
+                );
+                if wire::resize_due(current, previous, seen) {
+                    if !inner.resize(generation, seen.0, seen.1) {
+                        return;
+                    }
+                    current = seen;
+                }
+                previous = Some(seen);
+            }
+        });
+    }
+
+    /// エンコーダと取得の大きさを替える。この世代のストリームが続いていなければ `false`。
+    fn resize(&self, generation: u64, w: u32, h: u32) -> bool {
+        let mut encoder = lock(&self.encoder);
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return false;
+        }
+        // 古いエンコーダの残りを出し切ってから、新しい大きさの始まりを伝える
+        *encoder = None;
+        self.hub.resized(w, h);
+        match Encoder::new(&self.hub, w, h) {
+            Ok(enc) => *encoder = Some(enc),
+            Err(e) => {
+                drop(encoder);
+                self.hub.capture_ended(Some(e));
+                return false;
+            }
+        }
+        *lock(&self.latest) = None;
+        self.force_key.store(true, Ordering::SeqCst);
+        drop(encoder);
+        let stream = lock(&self.objects)
+            .stream
+            .as_ref()
+            .map(|s| Unsync(s.0.clone()));
+        if let Some(Unsync(stream)) = stream {
+            let hub = self.hub.clone();
+            let done = RcBlock::new(move |err: *mut NSError| {
+                if let Some(e) = unsafe { err.as_ref() } {
+                    hub.log(&format!("Screen resize failed: {}", describe(e)));
+                }
+            });
+            unsafe {
+                stream.updateConfiguration_completionHandler(&stream_config(w, h), Some(&done))
+            };
+        }
+        true
+    }
+
+    fn start(self: &Arc<Self>, filter: &SCContentFilter, w: u32, h: u32) -> Result<u64, String> {
         *lock(&self.encoder) = Some(Encoder::new(&self.hub, w, h)?);
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let handler = Handler::new(self.clone(), generation);
         let queue = DispatchQueue::new("chatter-agent.screen", None);
         unsafe {
-            let config = SCStreamConfiguration::new();
-            config.setWidth(w as usize);
-            config.setHeight(h as usize);
-            config.setMinimumFrameInterval(CMTime::new(1, wire::FPS));
-            config.setPixelFormat(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
-            config.setShowsCursor(true);
-            config.setPreservesAspectRatio(true);
-            config.setQueueDepth(6);
+            let config = stream_config(w, h);
             let stream = SCStream::initWithFilter_configuration_delegate(
                 SCStream::alloc(),
                 filter,
@@ -552,6 +633,21 @@ impl Inner {
             o.stream = Some(Unsync(stream));
             o.handler = Some(Unsync(handler));
         }
-        Ok(())
+        Ok(generation)
+    }
+}
+
+/// 開始時と大きさの変更で同じ設定を使う。
+fn stream_config(w: u32, h: u32) -> Retained<SCStreamConfiguration> {
+    unsafe {
+        let config = SCStreamConfiguration::new();
+        config.setWidth(w as usize);
+        config.setHeight(h as usize);
+        config.setMinimumFrameInterval(CMTime::new(1, wire::FPS));
+        config.setPixelFormat(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+        config.setShowsCursor(true);
+        config.setPreservesAspectRatio(true);
+        config.setQueueDepth(6);
+        config
     }
 }

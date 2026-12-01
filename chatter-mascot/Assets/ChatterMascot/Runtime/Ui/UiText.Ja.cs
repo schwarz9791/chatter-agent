@@ -70,11 +70,11 @@ namespace ChatterMascot.Ui
         public override string XrPairKeyboardUnavailable => "キーボードを開けません";
         public override string XrPairKeyboardInvalid => "4 桁の数字を入れてください";
         public override string XrPair => "ペアリング";
-        public override string XrPairNote => "Mac に表示された 4 桁の PIN を入れます";
+        public override string XrPairNote => "ホストに表示された 4 桁の PIN を入れます";
         public override string XrPairing => "ペアリングしています…";
         public override string XrPairDone => "ペアリングしました";
         public override string XrPairWrongPin(int remaining) => $"PIN が違います（あと {remaining} 回）";
-        public override string XrPairReissue => "Mac のメニュー「Android とペアリング…」で PIN を出し直してください";
+        public override string XrPairReissue => "ホストのメニュー「Android とペアリング…」で PIN を出し直してください";
         public override string XrPairNotFound => "サーバーが見つかりません";
         public override string XrPairUnreachable => "サーバーに繋がりません";
         public override string XrPairOldServer => "このサーバーはペアリングに対応していません。更新してください";
@@ -83,22 +83,22 @@ namespace ChatterMascot.Ui
         public override string ServerUnreachableToast =>
             "サーバーに繋がりません\nサーバーの起動状態を確認し、\nアプリを再起動してください";
         public override string ServerNotFoundToast =>
-            "サーバーが見つかりません\nMac のサーバーが LAN に公開されているか（host 0.0.0.0）、\n同じネットワークにいるか確認してください";
+            "サーバーが見つかりません\nホストのサーバーが LAN に公開されているか（host 0.0.0.0）、\n同じネットワークにいるか確認してください";
         public override string PairingNeededToast =>
-            "サーバーに繋がりません\nMac の ChatterAgent のメニュー「Android とペアリング…」で PIN を表示し、\n" +
+            "サーバーに繋がりません\nホストの ChatterAgent のメニュー「Android とペアリング…」で PIN を表示し、\n" +
             "設定パネルの「ペアリング…」で入力してください";
         public override string UpdateAvailableToast(string version) =>
             $"新しい版 {version} があります\nRelease ページの APK を adb install -r で入れてください";
         public override string PairingDialogMessage =>
-            "Mac の ChatterAgent のメニュー「Android とペアリング…」に出る 4 桁の PIN を入力してください";
+            "ホストの ChatterAgent のメニュー「Android とペアリング…」に出る 4 桁の PIN を入力してください";
         public override string Cancel => "キャンセル";
         public override string XrScreenApprove(string code) =>
-            $"Mac で画面の共有を許可してください\n確認コード {code}";
+            $"ホストで接続を許可してください\n確認コード {code}";
         public override string XrScreenCertChanged =>
-            "Mac の証明書が変わったため、画面を表示できません\nすべての設定をリセットすると、繋ぎ直せます";
-        public override string XrMicOn => "マイクの音声を Mac に転送します";
+            "ホストの証明書が変わったため、接続できません\nすべての設定をリセットすると、繋ぎ直せます";
+        public override string XrMicOn => "マイクの音声をホストに転送します";
         public override string XrMicOff => "マイクの転送を停止しました";
         public override string XrMicPermissionDenied =>
-            "マイクの許可がオフのため、Mac に音声を転送できません\n端末の設定で許可してください";
+            "マイクの許可がオフのため、ホストに音声を転送できません\n端末の設定で許可してください";
     }
 }

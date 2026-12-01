@@ -72,6 +72,9 @@ export type Text = {
   permAxNote: string;
   permAudioLabel: string;
   permAudioNote: string;
+  sectionConnection: string;
+  screenStandbyLabel: string;
+  screenStandbyNote: string;
   screenAudioLabel: string;
   screenAudioOff: string;
   screenAudioRemote: string;
@@ -211,19 +214,23 @@ export const JA: Text = {
   permAudioLabel: "システムオーディオ録音のみ",
   permAudioNote:
     "システム設定の「画面収録とシステムオーディオ録音」にある「システムオーディオ録音のみ」の一覧で、ChatterAgent をオンにしてください",
-  screenAudioLabel: "共有中の音",
+  sectionConnection: "接続",
+  screenStandbyLabel: "共有していない間も端末と繋ぐ",
+  screenStandbyNote:
+    "オンの間は、画面を共有していなくても端末と繋がったままになり、ホストから再生される音とマイクの転送が使えます。初めての端末は、繋いだときに許可を求めます。",
+  screenAudioLabel: "ホストから再生される音",
   screenAudioOff: "送らない",
   screenAudioRemote: "端末だけで鳴らす",
-  screenAudioBoth: "端末とこちらの両方で鳴らす",
+  screenAudioBoth: "端末とホストの両方で鳴らす",
   screenAudioNote:
-    "「端末だけで鳴らす」では、端末が繋がっている間はこちらから音が出ません。切れるとこちらで鳴るので、こちらをミュートしておくと確実です",
-  screenMicLabel: "端末のマイクを Mac に送る",
+    "「端末だけで鳴らす」では、端末が繋がっている間はホストから音が出ません。切れるとホストで鳴るので、ホストをミュートしておくと確実です",
+  screenMicLabel: "端末のマイクをホストに転送",
   screenMicNote:
     "端末のマイクの音を BlackHole へ流します。会議アプリなどが BlackHole を入力に選んでいる間だけ送られます",
   sectionControl: "操作",
-  screenControlLabel: "端末から Mac を操作する",
+  screenControlLabel: "端末からホストを操作",
   screenControlNote:
-    "端末で板の中身を指す・つまむと Mac のマウスとして、物理キーボードを打つと Mac のキーボードとして入ります。共有している間だけ働き、許可した端末のどれからでも操作できます。",
+    "端末で板の中身を指す・つまむとホストのマウスとして、物理キーボードを打つとホストのキーボードとして入ります。共有している間だけ働き、許可した端末のどれからでも操作できます。",
   screenControlNeedsPermission:
     "操作を入れるには「デバイスの制御とデータへのアクセス」の許可が必要です。許可するまで、端末からの操作は捨てられます。",
   blackholeLabel: "BlackHole",
@@ -355,19 +362,23 @@ export const EN: Text = {
   permAudioLabel: "System Audio Recording Only",
   permAudioNote:
     "In System Settings, under “Screen & System Audio Recording”, turn on ChatterAgent in the “System Audio Recording Only” list.",
-  screenAudioLabel: "Sound while sharing",
+  sectionConnection: "Connection",
+  screenStandbyLabel: "Stay connected to the device when not sharing",
+  screenStandbyNote:
+    "While on, the device stays connected even when the screen is not shared, so the sound played on the host and the microphone forwarding keep working. A device that has not connected before asks for your permission when it connects.",
+  screenAudioLabel: "Sound played on the host",
   screenAudioOff: "Don't send",
   screenAudioRemote: "Play on the device only",
-  screenAudioBoth: "Play on the device and here",
+  screenAudioBoth: "Play on the device and the host",
   screenAudioNote:
-    "With “Play on the device only”, this side is silent while the device is connected. If it disconnects, the sound plays here, so mute this side to be sure.",
-  screenMicLabel: "Send the device's microphone to the Mac",
+    "With “Play on the device only”, the host is silent while the device is connected. If it disconnects, the sound plays on the host, so mute the host to be sure.",
+  screenMicLabel: "Forward the device's microphone to the host",
   screenMicNote:
     "Plays the device's microphone into BlackHole. It is sent only while an app, such as a meeting app, uses BlackHole as its input.",
   sectionControl: "Control",
-  screenControlLabel: "Control the Mac from the device",
+  screenControlLabel: "Control the host from the device",
   screenControlNote:
-    "Pointing at or pinching the panel's content on the device acts as the Mac's mouse, and typing on a physical keyboard acts as its keyboard. It works only while the screen is shared, from any device you have allowed.",
+    "Pointing at or pinching the panel's content on the device acts as the host's mouse, and typing on a physical keyboard acts as its keyboard. It works only while the screen is shared, from any device you have allowed.",
   screenControlNeedsPermission:
     "Sending input requires the “Device Control and Data Access” permission. Until it is allowed, input from the device is discarded.",
   blackholeLabel: "BlackHole",

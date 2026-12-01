@@ -1,4 +1,5 @@
-//! Mac の画面を XR の板へ送る。server は通らず、共有している間だけ `port + 1` で待ち受ける。
+//! Mac の画面を XR の板へ送る。server は通らず、`port + 1` で待ち受ける。
+//! 待ち受けと接続の寿命は、取得とエンコード（共有）の寿命から切り離してある。
 
 mod audio;
 mod capture;
@@ -38,6 +39,8 @@ const MAX_CONNECTIONS: usize = 16;
 const ACCEPT_POLL: Duration = Duration::from_millis(100);
 /// マイクを求めるかどうかを見直す間隔。
 const MIC_POLL: Duration = Duration::from_secs(1);
+/// 待機中に、server の host / port の変化を拾い直す間隔。
+const STANDBY_POLL: Duration = Duration::from_secs(5);
 /// 詰まりをカーネルに隠さず、送信待ちの上限で受けるための小さな送信バッファ。
 const SEND_BUFFER: libc::c_int = 256 * 1024;
 
@@ -64,16 +67,20 @@ impl Viewer {
     }
 }
 
-struct Share {
+/// 待ち受け。拒否した相手の記憶は待ち受けの間だけ持つ。
+struct Listener {
     id: u64,
-    capture: Arc<Capture>,
     host: String,
     port: u16,
-    listening: bool,
     stop: Arc<AtomicBool>,
-    size: Option<(u32, u32)>,
     denied_fingerprints: HashSet<String>,
     denied_ips: HashSet<IpAddr>,
+}
+
+/// 取得とエンコード。
+struct Share {
+    capture: Arc<Capture>,
+    size: Option<(u32, u32)>,
     shared: mic::Shared,
     target: Target,
 }
@@ -93,6 +100,7 @@ pub struct Hub {
     tls: Arc<ServerConfig>,
     on_change: Box<dyn Fn(&View) + Send + Sync>,
     share: Mutex<Option<Share>>,
+    listener: Mutex<Option<Listener>>,
     viewer: Mutex<Option<Viewer>>,
     has_viewer: AtomicBool,
     asking: AtomicBool,
@@ -105,13 +113,17 @@ pub struct Hub {
     control_access_asked: AtomicBool,
     /// 設定の値。イベントのたびにファイルを読まない。
     screen_control: AtomicBool,
+    /// 共有していない間も待ち受けるか。
+    standby: AtomicBool,
+    /// 最新の待機の見張りだけが動く。
+    standby_generation: AtomicU64,
     /// 視聴者ごとのポインタの状態。
     control: Mutex<Control>,
     /// 求めるかどうかの判断と切り替えを直列にする。
     mic: Mutex<MicState>,
     /// 端末の音を鳴らしている間だけ置く。
     mic_play: Mutex<Option<Arc<mic::Playback>>>,
-    /// 動いている取得とその時のモード。視聴者が居て共有中のときだけ置く。
+    /// 動いている取得とその時のモード。視聴者が居るときだけ置く。
     audio: Mutex<Option<(ScreenAudio, audio::Tap)>>,
     next_id: AtomicU64,
     connections: AtomicUsize,
@@ -129,13 +141,14 @@ impl Screen {
         let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
         let identity = tls::load_or_create(&dir.join("screen")).map_err(|e| e.to_string())?;
         let tls = tls::server_config(&identity).map_err(|e| e.to_string())?;
-        let screen_control = Settings::load(&settings_path).screen_control;
-        Ok(Screen(Arc::new(Hub {
+        let settings = Settings::load(&settings_path);
+        let hub = Arc::new(Hub {
             app,
             settings_path,
             tls,
             on_change: Box::new(on_change),
             share: Mutex::new(None),
+            listener: Mutex::new(None),
             viewer: Mutex::new(None),
             has_viewer: AtomicBool::new(false),
             asking: AtomicBool::new(false),
@@ -145,14 +158,20 @@ impl Screen {
             control_unknown_logged: AtomicBool::new(false),
             control_denied_logged: AtomicBool::new(false),
             control_access_asked: AtomicBool::new(false),
-            screen_control: AtomicBool::new(screen_control),
+            screen_control: AtomicBool::new(settings.screen_control),
+            standby: AtomicBool::new(settings.screen_standby),
+            standby_generation: AtomicU64::new(0),
             control: Mutex::new(Control::default()),
             mic: Mutex::new(MicState::default()),
             mic_play: Mutex::new(None),
             audio: Mutex::new(None),
             next_id: AtomicU64::new(0),
             connections: AtomicUsize::new(0),
-        })))
+        });
+        if settings.screen_standby {
+            hub.start_standby();
+        }
+        Ok(Screen(hub))
     }
 
     pub fn toggle(&self) {
@@ -174,6 +193,11 @@ impl Screen {
                 return;
             }
         };
+        if let Err(e) = hub.ensure_listener(&host, port) {
+            hub.log(&format!("Cannot listen for screen viewers: {e}"));
+            hub.notice(t.screen_bind_failed(&e));
+            return;
+        }
         let capture = Arc::new(Capture::new(hub.app.clone(), hub.clone()));
         {
             // 応答を待つ間に別の操作が先に始めていたら、そちらに任せる
@@ -182,20 +206,11 @@ impl Screen {
                 return;
             }
             hub.encode_failure_logged.store(false, Ordering::SeqCst);
-            hub.audio_failure_logged.store(false, Ordering::SeqCst);
-            hub.mic_failure_logged.store(false, Ordering::SeqCst);
             hub.control_unknown_logged.store(false, Ordering::SeqCst);
             hub.control_denied_logged.store(false, Ordering::SeqCst);
             *share = Some(Share {
-                id: hub.next_id.fetch_add(1, Ordering::SeqCst) + 1,
                 capture: capture.clone(),
-                host,
-                port,
-                listening: false,
-                stop: Arc::new(AtomicBool::new(false)),
                 size: None,
-                denied_fingerprints: HashSet::new(),
-                denied_ips: HashSet::new(),
                 shared: mic::Shared::Display,
                 target: Target::Unknown,
             });
@@ -211,10 +226,27 @@ impl Screen {
     /// 設定が変わったときに、取得を合わせる。
     pub fn audio_changed(&self, from: ScreenAudio, to: ScreenAudio) {
         let hub = &self.0;
-        if from == ScreenAudio::Off && to != ScreenAudio::Off && lock(&hub.share).is_some() {
+        let present = lock(&hub.share).is_some() || hub.standby.load(Ordering::SeqCst);
+        if from == ScreenAudio::Off && to != ScreenAudio::Off && present {
             hub.ask_audio_access();
         }
         hub.sync_audio();
+    }
+
+    /// 待機の設定が変わったとき。入れたら待ち受けを始め、切ったら共有していなければ待ち受けを閉じる。
+    pub fn standby_changed(&self, enabled: bool) {
+        let hub = &self.0;
+        hub.standby.store(enabled, Ordering::SeqCst);
+        if enabled {
+            hub.start_standby();
+            // ここならユーザーは Mac の前に居る。
+            if Settings::load(&hub.settings_path).screen_audio != ScreenAudio::Off {
+                hub.ask_audio_access();
+            }
+        } else {
+            hub.standby_generation.fetch_add(1, Ordering::SeqCst);
+            hub.release_listener_if_unused();
+        }
     }
 
     /// マイクの設定が変わったときに、すぐ求め直す。
@@ -313,10 +345,12 @@ impl Hub {
         if !Settings::load(&self.settings_path).screen_mic {
             return None;
         }
-        let shared = lock(&self.share).as_ref()?.shared.clone();
         let devices = mic::blackhole_devices();
         let users = mic::input_users(&devices, std::process::id() as i32)?;
-        let indicator = shared.includes(&users.pids, mic::responsible_pid);
+        // 板が無ければ、印を付ける先が無い
+        let indicator = lock(&self.share).as_ref().is_some_and(|s| {
+            s.size.is_some() && s.shared.includes(&users.pids, mic::responsible_pid)
+        });
         Some((users.device, indicator))
     }
 
@@ -359,7 +393,7 @@ impl Hub {
             ));
             let body = format!("{{\"on\":{},\"indicator\":{}}}", value.0, value.1);
             if let Some(v) = lock(&self.viewer).as_ref() {
-                lock(&v.queue.0).push_mic(body.into_bytes());
+                lock(&v.queue.0).push_control(wire::MIC, body.into_bytes());
                 v.queue.1.notify_one();
             }
         }
@@ -427,11 +461,11 @@ impl Hub {
         });
     }
 
-    /// 取得を「共有中で視聴者が居て、設定が送る」ときだけ動かす。誰も聞いていないのに
-    /// タップを残すと、Mac だけが黙ってしまう。
+    /// 取得を「視聴者が居て、設定が送る」ときだけ動かす。誰も聞いていないのに
+    /// タップを残すと、Mac だけが黙ってしまう。共有しているかどうかには依らない。
     pub(crate) fn sync_audio(self: &Arc<Self>) {
         let mut current = lock(&self.audio);
-        let want = if lock(&self.share).is_some() && self.has_viewer() {
+        let want = if self.has_viewer() {
             Some(Settings::load(&self.settings_path).screen_audio)
                 .filter(|m| *m != ScreenAudio::Off)
         } else {
@@ -464,8 +498,8 @@ impl Hub {
         }
     }
 
-    /// 解像度が変わるときは、映している相手を切ってから繋ぎ直させる。
-    /// 待ち受けを始められなければ共有をやめて `false`。
+    /// 映す対象が決まった。繋いでいる相手には映像の始まりとして伝え、切らない。
+    /// 共有が既に無ければ `false`。
     pub(crate) fn selected(
         self: &Arc<Self>,
         width: u32,
@@ -473,8 +507,7 @@ impl Hub {
         shared: mic::Shared,
         target: Target,
     ) -> bool {
-        self.disconnect_viewer();
-        let start = {
+        {
             let mut guard = lock(&self.share);
             let Some(share) = guard.as_mut() else {
                 return false;
@@ -482,22 +515,37 @@ impl Hub {
             share.size = Some((width, height));
             share.shared = shared;
             share.target = target;
-            let first = !share.listening;
-            share.listening = true;
-            first.then(|| (share.id, share.host.clone(), share.port, share.stop.clone()))
-        };
+        }
         if target == Target::Unknown && !self.control_unknown_logged.swap(true, Ordering::SeqCst) {
             self.log("Input from the device is unavailable: cannot identify the shared display or window");
         }
-        if let Some((id, host, port, stop)) = start {
-            if let Err(e) = self.listen(id, &host, port, stop) {
-                self.log(&format!("Cannot listen for screen viewers: {e}"));
-                self.stop_sharing();
-                self.notice(text::current().screen_bind_failed(&e));
-                return false;
-            }
-        }
+        self.announce_hello(width, height);
         true
+    }
+
+    /// 映している大きさが変わった。
+    pub(crate) fn resized(&self, width: u32, height: u32) {
+        if let Some(share) = lock(&self.share).as_mut() {
+            share.size = Some((width, height));
+        }
+        self.announce_hello(width, height);
+    }
+
+    /// 繋いでいる相手の映像を切り替える。古い映像は捨て、次のキーフレームから出し直す。
+    fn announce(&self, kind: u8, body: Vec<u8>) {
+        if let Some(v) = lock(&self.viewer).as_ref() {
+            {
+                let mut q = lock(&v.queue.0);
+                q.reset_video();
+                q.push_control(kind, body);
+            }
+            v.queue.1.notify_one();
+        }
+    }
+
+    fn announce_hello(&self, width: u32, height: u32) {
+        let hello = format!("{{\"width\":{width},\"height\":{height}}}");
+        self.announce(wire::HELLO, hello.into_bytes());
     }
 
     pub(crate) fn capture_ended(self: &Arc<Self>, reason: Option<String>) {
@@ -514,10 +562,13 @@ impl Hub {
     fn stop_sharing(self: &Arc<Self>) {
         let share = lock(&self.share).take();
         if let Some(share) = share {
-            share.stop.store(true, Ordering::SeqCst);
             share.capture.stop();
         }
-        self.disconnect_viewer();
+        if self.standby.load(Ordering::SeqCst) {
+            self.announce(wire::VIDEO_END, Vec::new());
+        } else {
+            self.release_listener_if_unused();
+        }
         self.control_end();
         self.sync_audio();
         self.changed();
@@ -526,6 +577,89 @@ impl Hub {
     fn disconnect_viewer(&self) {
         if let Some(v) = lock(&self.viewer).as_ref() {
             v.close();
+        }
+    }
+
+    /// 同じ host / port で待ち受けていれば何もしない。違えば閉じて張り直す。
+    fn ensure_listener(self: &Arc<Self>, host: &str, port: u16) -> Result<(), String> {
+        let mut guard = lock(&self.listener);
+        if guard
+            .as_ref()
+            .is_some_and(|l| l.host == host && l.port == port)
+        {
+            return Ok(());
+        }
+        if let Some(old) = guard.take() {
+            old.stop.store(true, Ordering::SeqCst);
+        }
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst) + 1;
+        let stop = Arc::new(AtomicBool::new(false));
+        self.listen(id, host, port, stop.clone())?;
+        *guard = Some(Listener {
+            id,
+            host: host.into(),
+            port,
+            stop,
+            denied_fingerprints: HashSet::new(),
+            denied_ips: HashSet::new(),
+        });
+        Ok(())
+    }
+
+    /// 待機が切れていて共有も無ければ、待ち受けを閉じて繋いでいる相手を切る。
+    fn release_listener_if_unused(&self) {
+        if self.standby.load(Ordering::SeqCst) || lock(&self.share).is_some() {
+            return;
+        }
+        if let Some(l) = lock(&self.listener).take() {
+            l.stop.store(true, Ordering::SeqCst);
+        }
+        self.disconnect_viewer();
+    }
+
+    /// 待機の間、server の host / port に待ち受けを合わせ続ける。
+    fn start_standby(self: &Arc<Self>) {
+        let generation = self.standby_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let hub = self.clone();
+        thread::spawn(move || {
+            let current = || {
+                hub.standby.load(Ordering::SeqCst)
+                    && hub.standby_generation.load(Ordering::SeqCst) == generation
+            };
+            let mut last_failure: Option<String> = None;
+            while current() {
+                match hub.standby_attempt() {
+                    Ok(()) => last_failure = None,
+                    Err(msg) => {
+                        if last_failure.as_deref() != Some(&msg) {
+                            hub.log(&msg);
+                            last_failure = Some(msg);
+                        }
+                    }
+                }
+                for _ in 0..(STANDBY_POLL.as_millis() / ACCEPT_POLL.as_millis()) {
+                    if !current() {
+                        break;
+                    }
+                    thread::sleep(ACCEPT_POLL);
+                }
+            }
+            // 切られた直後の試行が、閉じた後に待ち受けを作り直していないようにする
+            hub.release_listener_if_unused();
+        });
+    }
+
+    fn standby_attempt(self: &Arc<Self>) -> Result<(), String> {
+        let not_responding = || "Screen standby: server is not responding, retrying".to_string();
+        let manager = self.app.try_state::<Manager>().ok_or_else(not_responding)?;
+        match crate::control::server_listen(&manager.env()) {
+            Ok((host, port)) => self
+                .ensure_listener(&host, port)
+                .map_err(|e| format!("Cannot listen for screen viewers: {e}")),
+            Err(Failure::UnsupportedHost) => {
+                Err("Screen standby: host is a specific LAN address, cannot listen".into())
+            }
+            Err(_) => Err(not_responding()),
         }
     }
 
@@ -572,8 +706,8 @@ impl Hub {
         Ok(())
     }
 
-    fn is_sharing(&self, id: u64) -> bool {
-        lock(&self.share).as_ref().is_some_and(|s| s.id == id)
+    fn is_listening(&self, id: u64) -> bool {
+        lock(&self.listener).as_ref().is_some_and(|l| l.id == id)
     }
 
     fn serve(self: Arc<Self>, id: u64, tcp: TcpStream, ip: IpAddr) {
@@ -607,8 +741,8 @@ impl Hub {
             .iter()
             .any(|p| p.fingerprint == fingerprint);
         let decision = {
-            let guard = lock(&self.share);
-            let Some(share) = guard.as_ref().filter(|s| s.id == id) else {
+            let guard = lock(&self.listener);
+            let Some(listener) = guard.as_ref().filter(|l| l.id == id) else {
                 return Ok(());
             };
             let busy = self.asking.load(Ordering::SeqCst);
@@ -616,8 +750,8 @@ impl Hub {
                 &fingerprint,
                 ip,
                 approved,
-                &share.denied_fingerprints,
-                &share.denied_ips,
+                &listener.denied_fingerprints,
+                &listener.denied_ips,
                 busy,
             )
         };
@@ -630,13 +764,13 @@ impl Hub {
                 }
                 let allowed = self.ask(ip, &fingerprint);
                 self.asking.store(false, Ordering::SeqCst);
-                if !self.is_sharing(id) {
+                if !self.is_listening(id) {
                     return Ok(());
                 }
                 if !allowed {
-                    if let Some(share) = lock(&self.share).as_mut() {
-                        share.denied_fingerprints.insert(fingerprint);
-                        share.denied_ips.insert(ip);
+                    if let Some(l) = lock(&self.listener).as_mut().filter(|l| l.id == id) {
+                        l.denied_fingerprints.insert(fingerprint);
+                        l.denied_ips.insert(ip);
                     }
                     return Ok(());
                 }
@@ -688,17 +822,9 @@ impl Hub {
         ip: IpAddr,
         fingerprint: String,
     ) -> Result<(), String> {
-        let (capture, size) = {
-            let guard = lock(&self.share);
-            match guard.as_ref().filter(|s| s.id == id) {
-                Some(Share {
-                    capture,
-                    size: Some(size),
-                    ..
-                }) => (capture.clone(), *size),
-                _ => return Ok(()),
-            }
-        };
+        if !self.is_listening(id) {
+            return Ok(());
+        }
         let queue: Queue = Arc::new((Mutex::new(SendQueue::new()), Condvar::new()));
         let generation = self.next_id.fetch_add(1, Ordering::SeqCst) + 1;
         if let Some(old) = lock(&self.viewer).replace(Viewer {
@@ -711,8 +837,15 @@ impl Hub {
             old.close();
         }
         self.has_viewer.store(true, Ordering::SeqCst);
+        self.audio_failure_logged.store(false, Ordering::SeqCst);
+        self.mic_failure_logged.store(false, Ordering::SeqCst);
         self.control_end();
         self.mic_stop();
+        // 共有の最中に繋いだ相手には、今の映像の始まりを伝える
+        let size = lock(&self.share).as_ref().and_then(|s| s.size);
+        if let Some((w, h)) = size {
+            self.announce_hello(w, h);
+        }
         self.changed();
         self.log(&format!("Screen viewer attached: {ip}"));
 
@@ -737,7 +870,7 @@ impl Hub {
             hub.close_viewer(generation);
         });
 
-        let result = self.write_loop(generation, &mut out, &queue, &capture, size);
+        let result = self.write_loop(generation, &mut out, &queue);
 
         let mut guard = lock(&self.viewer);
         if guard.as_ref().is_some_and(|v| v.generation == generation) {
@@ -759,8 +892,6 @@ impl Hub {
         generation: u64,
         out: &mut impl Write,
         queue: &Queue,
-        capture: &Capture,
-        (width, height): (u32, u32),
     ) -> Result<(), String> {
         let send = |out: &mut dyn Write, kind: u8, body: &[u8]| -> Result<(), String> {
             out.write_all(&wire::frame(kind, body))
@@ -772,9 +903,8 @@ impl Hub {
                 .as_ref()
                 .is_some_and(|v| v.generation == generation)
         };
-        let hello = format!("{{\"width\":{width},\"height\":{height}}}");
-        send(out, wire::HELLO, hello.as_bytes())?;
-        capture.request_keyframe();
+        // 承認の合図。最初のフレームが届いたら、端末は繋がったとみなす
+        send(out, wire::KEEPALIVE, &[])?;
         self.sync_audio();
         self.mic_watch(generation);
 
@@ -795,10 +925,13 @@ impl Hub {
                 (frame, q.take_needs_keyframe())
             };
             if need_key {
-                capture.request_keyframe();
+                let capture = lock(&self.share).as_ref().map(|s| s.capture.clone());
+                if let Some(capture) = capture {
+                    capture.request_keyframe();
+                }
             }
             match next {
-                Some(Outgoing::Mic(m)) => send(out, wire::MIC, &m)?,
+                Some(Outgoing::Control(kind, body)) => send(out, kind, &body)?,
                 Some(Outgoing::Audio(a)) => send(out, wire::AUDIO, &a)?,
                 Some(Outgoing::Video(f)) => send(out, wire::VIDEO, &f.data)?,
                 None if last_write.elapsed() >= KEEPALIVE_AFTER => send(out, wire::KEEPALIVE, &[])?,

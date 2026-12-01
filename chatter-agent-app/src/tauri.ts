@@ -66,6 +66,8 @@ export const screenAudio = () => invoke<ScreenAudio>("screen_audio");
 export const screenAudioSet = (mode: ScreenAudio) => invoke<void>("screen_audio_set", { mode });
 export const screenMic = () => invoke<boolean>("screen_mic");
 export const screenMicSet = (enabled: boolean) => invoke<void>("screen_mic_set", { enabled });
+export const screenStandby = () => invoke<boolean>("screen_standby");
+export const screenStandbySet = (enabled: boolean) => invoke<void>("screen_standby_set", { enabled });
 export const screenControl = () => invoke<boolean>("screen_control");
 export const screenControlSet = (enabled: boolean) => invoke<void>("screen_control_set", { enabled });
 export const openBlackholePage = () => invoke<void>("open_blackhole_page");

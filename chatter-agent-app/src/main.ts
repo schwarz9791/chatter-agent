@@ -38,6 +38,8 @@ import {
   screenControlSet,
   screenMic,
   screenMicSet,
+  screenStandby,
+  screenStandbySet,
   screenPeers,
   screenRevoke,
   updateInfo,
@@ -72,6 +74,7 @@ let perms: Permissions | null = null;
 let audioMode: ScreenAudio = "remote";
 let micOn = false;
 let controlOn = false;
+let standbyOn = false;
 
 /** 行ごとの一時的な注記（失敗理由など）。成功すると消える */
 const flash: Record<string, string> = {};
@@ -312,6 +315,23 @@ async function setMic(enabled: boolean): Promise<void> {
   render();
 }
 
+async function loadStandby(): Promise<void> {
+  standbyOn = await screenStandby().catch(() => standbyOn);
+}
+
+async function setStandby(enabled: boolean): Promise<void> {
+  try {
+    await screenStandbySet(enabled);
+    delete flash.screenStandby;
+    warn.delete("screenStandby");
+  } catch (e) {
+    flash.screenStandby = String(e);
+    warn.add("screenStandby");
+  }
+  await Promise.all([loadStandby(), loadPerms()]);
+  render();
+}
+
 async function loadControl(): Promise<void> {
   controlOn = await screenControl().catch(() => controlOn);
 }
@@ -345,6 +365,7 @@ async function reloadAll(): Promise<void> {
     loadAudioMode(),
     loadMic(),
     loadControl(),
+    loadStandby(),
   ]);
   render();
 }
@@ -597,6 +618,11 @@ function build(): void {
     row(s, id, label, [state, open], { staticNote: () => (denied() ? note() : "") });
   }
 
+  s = section(screen, () => t.sectionConnection);
+  const standbyCheck = checkbox((v) => void setStandby(v));
+  ui.screenStandby = standbyCheck;
+  row(s, "screenStandby", () => t.screenStandbyLabel, [standbyCheck], { staticNote: () => t.screenStandbyNote });
+
   s = section(screen, () => t.sectionAudio);
   const audioSelect = select((v) => void setAudioMode(v as ScreenAudio));
   ui.screenAudio = audioSelect;
@@ -804,6 +830,7 @@ function render(): void {
     audioMode,
   );
   (ui.screenMic as HTMLInputElement).checked = micOn;
+  (ui.screenStandby as HTMLInputElement).checked = standbyOn;
   (ui.screenControl as HTMLInputElement).checked = controlOn;
   (ui.autoCheck as HTMLInputElement).checked = updates.auto;
   (ui.idle as HTMLInputElement).checked = mascotGet(mascot, "character.idleMotion");

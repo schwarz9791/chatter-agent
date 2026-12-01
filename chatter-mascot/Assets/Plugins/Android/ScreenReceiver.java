@@ -57,7 +57,11 @@ import javax.security.auth.x500.X500Principal;
  * C# から state() などを引いて使う。start 1 回が接続 1 回で、切れたら IDLE に戻る。
  * 繋ぎ直しは呼び出し側が決める。start / stop は呼び出しスレッドを待たせない。
  *
- * hello の後は Surface が渡るまでセッションのスレッドを止める。その間に届く映像はソケットに溜まり、
+ * Mac は承認するまで何も送らない。承認の後の最初のフレーム（種別は問わない）を承認の合図とし、
+ * ここから音とマイクの制御が映像の有無に関わらず届く。映像は hello（種別 0）で始まり、種別 10 で終わる。
+ * hello は映像の開始と解像度の変化のたびに何度でも届き、接続は映像が無い間も保たれる。
+ *
+ * 映像の最初の hello の後は Surface が渡るまでセッションのスレッドを止める。その間に届く映像はソケットに溜まり、
  * Mac 側のキューが背圧を引き受ける。
  */
 public final class ScreenReceiver {
@@ -67,6 +71,8 @@ public final class ScreenReceiver {
     public static final int READY = 3;
     public static final int STREAMING = 4;
     public static final int CERT_MISMATCH = 5;
+    // 承認済みで、映像が無い
+    public static final int CONNECTED = 6;
 
     private static final String TAG = "ChatterMascot";
     private static final String LOG = "[Mascot] XR screen: ";
@@ -104,8 +110,9 @@ public final class ScreenReceiver {
     private static final int KIND_SCROLL = 7;
     private static final int KIND_LEAVE = 8;
     private static final int KIND_KEY = 9;
+    private static final int KIND_VIDEO_END = 10;
 
-    private static final String[] STATE_NAMES = {"IDLE", "CONNECTING", "WAITING_APPROVAL", "READY", "STREAMING", "CERT_MISMATCH"};
+    private static final String[] STATE_NAMES = {"IDLE", "CONNECTING", "WAITING_APPROVAL", "READY", "STREAMING", "CERT_MISMATCH", "CONNECTED"};
 
     private static volatile Session current;
     private static volatile String confirmCode = "";
@@ -141,6 +148,12 @@ public final class ScreenReceiver {
         return s == null ? 0 : s.height;
     }
 
+    // 板の Surface を渡す必要があるか。新しい映像が Surface を待っている間だけ true
+    public static boolean wantsSurface() {
+        Session s = current;
+        return s != null && s.wantsSurface();
+    }
+
     public static boolean micRequested() {
         Session s = current;
         return s != null && !s.stopped && s.micRequested;
@@ -167,7 +180,7 @@ public final class ScreenReceiver {
         return confirmCode;
     }
 
-    // 板の中身への操作。位置は映像の上の比（左上が 0、右下が 1）。hello の前と切れた後は捨てる
+    // 板の中身への操作。位置は映像の上の比（左上が 0、右下が 1）。映像が無い間は捨てる
     public static void pointer(float x, float y, int buttons) {
         Session s = current;
         if (s != null) s.enqueuePointer(x, y, buttons);
@@ -288,7 +301,10 @@ public final class ScreenReceiver {
         volatile boolean stopped;
         volatile int state = CONNECTING;
         volatile long handshakeEndMs;
-        volatile boolean helloReceived;
+        // 承認済み（最初のフレームが届いた）
+        volatile boolean approved;
+        // hello を受けて、映像の終わりをまだ受けていない
+        volatile boolean video;
         volatile boolean mismatch;
         volatile int width;
         volatile int height;
@@ -330,7 +346,7 @@ public final class ScreenReceiver {
             if (stopped) return IDLE;
             int s = state;
             long end = handshakeEndMs;
-            if (s == CONNECTING && end > 0 && !helloReceived && System.currentTimeMillis() - end > APPROVAL_NOTICE_MS) {
+            if (s == CONNECTING && end > 0 && !approved && System.currentTimeMillis() - end > APPROVAL_NOTICE_MS) {
                 return WAITING_APPROVAL;
             }
             return s;
@@ -345,6 +361,12 @@ public final class ScreenReceiver {
             synchronized (surfaceLock) {
                 if (surface == null) surface = s;
                 surfaceLock.notifyAll();
+            }
+        }
+
+        boolean wantsSurface() {
+            synchronized (surfaceLock) {
+                return !stopped && state == READY && surface == null;
             }
         }
 
@@ -462,7 +484,7 @@ public final class ScreenReceiver {
         }
 
         boolean ready() {
-            return helloReceived && !stopped;
+            return video && !stopped;
         }
 
         static boolean finite(float a, float b) {
@@ -604,22 +626,25 @@ public final class ScreenReceiver {
                 int kind = in.readByte() & 0xFF;
                 byte[] body = new byte[length];
                 in.readFully(body);
+                if (!approved) onApproved(t);
                 if (kind == 0) {
-                    onHello(body, t);
+                    onHello(body);
                 } else if (kind == 1) {
-                    if (codec == null) throw new IOException("video before hello");
-                    feed(body);
+                    // 映像の終わりの後に残った分は捨てる
+                    if (codec != null) feed(body);
                 } else if (kind == 3) {
                     onAudio(body);
                 } else if (kind == KIND_MIC_CONTROL) {
                     onMicControl(body);
+                } else if (kind == KIND_VIDEO_END) {
+                    onVideoEnd();
                 }
             }
         }
 
         // 読み取りスレッドは映像も運ぶので、音のために待たない。入力に空きが無ければそのフレームを捨てる
         void onAudio(byte[] data) {
-            if (audioDisabled || codec == null) return;
+            if (audioDisabled || !approved) return;
             try {
                 MediaCodec c = audioCodec;
                 if (c == null) c = createAudioCodec();
@@ -722,9 +747,9 @@ public final class ScreenReceiver {
             return t;
         }
 
-        // hello より前の種別 4 は無視する
+        // 承認より前の種別 4 は無視する
         void onMicControl(byte[] body) {
-            if (!helloReceived) return;
+            if (!approved) return;
             try {
                 JSONObject json = new JSONObject(new String(body, "UTF-8"));
                 micIndicator = json.optBoolean("indicator", false);
@@ -924,24 +949,43 @@ public final class ScreenReceiver {
             }
         }
 
-        void onHello(byte[] body, SSLSocket t) throws Exception {
-            if (helloReceived) throw new IOException("second hello");
+        // Mac が承認した後にだけ指紋を覚える。承認は映像が無くても成り立つ
+        void onApproved(SSLSocket t) throws Exception {
+            SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            if (prefs.getString(PIN_KEY, null) == null && candidateFingerprint != null) {
+                prefs.edit().putString(PIN_KEY, candidateFingerprint).apply();
+            }
+            approved = true;
+            t.setSoTimeout(STREAM_TIMEOUT_MS);
+            startInput();
+            setState(CONNECTED);
+        }
+
+        void onHello(byte[] body) throws Exception {
             JSONObject json = new JSONObject(new String(body, "UTF-8"));
             int w = json.getInt("width");
             int h = json.getInt("height");
             if (w <= 0 || h <= 0) throw new IOException("bad hello size");
 
-            // Mac が承認した後にだけ指紋を覚える
-            SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-            if (prefs.getString(PIN_KEY, null) == null && candidateFingerprint != null) {
-                prefs.edit().putString(PIN_KEY, candidateFingerprint).apply();
+            if (codec != null) {
+                // 同じ大きさなら、デコーダーを保つ（直後にキーフレームが来る）
+                if (w == width && h == height) return;
+                // 解像度の変化は、同じ Surface のままデコーダーだけ作り直す。
+                // 端末で描けないと分かったら、Surface を手放して新しい Surface を待つ形（最初の hello と同じ）へ替える
+                Surface same;
+                synchronized (surfaceLock) {
+                    same = surface;
+                }
+                releaseCodec();
+                width = w;
+                height = h;
+                createCodec(same, w, h);
+                return;
             }
 
             width = w;
             height = h;
-            helloReceived = true;
-            t.setSoTimeout(STREAM_TIMEOUT_MS);
-            startInput();
+            video = true;
             setState(READY);
 
             Surface s;
@@ -957,6 +1001,19 @@ public final class ScreenReceiver {
             if (stopped) return;
             createCodec(s, w, h);
             setState(STREAMING);
+        }
+
+        // 映像だけを畳む。接続と音は保つ。Surface は板と一緒に無くなるので、次の映像で新しく受ける
+        void onVideoEnd() {
+            if (!video) return;
+            video = false;
+            releaseCodec();
+            synchronized (surfaceLock) {
+                surface = null;
+            }
+            width = 0;
+            height = 0;
+            setState(CONNECTED);
         }
 
         void createCodec(Surface s, int w, int h) throws Exception {

@@ -13,6 +13,8 @@ pub const POINTER: u8 = 6;
 pub const SCROLL: u8 = 7;
 pub const LEAVE: u8 = 8;
 pub const KEY: u8 = 9;
+/// ChatterAgent → クライアント。共有が終わっても接続は残るときに送る（本文なし）。
+pub const VIDEO_END: u8 = 10;
 /// クライアントから受ける 1 フレームの本文の上限。
 pub const MAX_INCOMING_BODY: usize = 64 * 1024;
 
@@ -115,6 +117,15 @@ pub fn fit_size(w: u32, h: u32) -> (u32, u32) {
     (even(w * s), even(h * s))
 }
 
+/// 大きさが 2 回続けて同じ値で、今の大きさと違うときだけ作り直す。ウインドウの途中の大きさを追わないため。
+pub fn resize_due(
+    current: (u32, u32),
+    previous_poll: Option<(u32, u32)>,
+    seen: (u32, u32),
+) -> bool {
+    seen != current && previous_poll == Some(seen)
+}
+
 pub struct Frame {
     pub data: Vec<u8>,
     pub keyframe: bool,
@@ -122,8 +133,8 @@ pub struct Frame {
 
 /// 送信待ちから取り出した 1 件。
 pub enum Outgoing {
-    /// 種別 4 の本文。
-    Mic(Vec<u8>),
+    /// 種別と本文。
+    Control(u8, Vec<u8>),
     Audio(Vec<u8>),
     Video(Frame),
 }
@@ -132,7 +143,7 @@ pub enum Outgoing {
 pub struct SendQueue {
     frames: VecDeque<Frame>,
     audio: VecDeque<Vec<u8>>,
-    control: VecDeque<Vec<u8>>,
+    control: VecDeque<(u8, Vec<u8>)>,
     waiting_keyframe: bool,
     needs_keyframe: bool,
 }
@@ -172,15 +183,22 @@ impl SendQueue {
         self.audio.push_back(frame);
     }
 
-    /// 状態の通知は音と映像より先に出す。溜まっても捨てない（数が増えるのは状態が変わったときだけ）。
-    pub fn push_mic(&mut self, body: Vec<u8>) {
-        self.control.push_back(body);
+    /// 状態の通知は音と映像より先に、積んだ順に出す。溜まっても捨てない（数が増えるのは状態が変わったときだけ）。
+    pub fn push_control(&mut self, kind: u8, body: Vec<u8>) {
+        self.control.push_back((kind, body));
+    }
+
+    /// 映像の列を切り替える前に呼ぶ。古い映像を捨て、次のキーフレームから出し直す。
+    pub fn reset_video(&mut self) {
+        self.frames.clear();
+        self.waiting_keyframe = true;
+        self.needs_keyframe = true;
     }
 
     /// 音は映像より先に出す。
     pub fn pop(&mut self) -> Option<Outgoing> {
-        if let Some(c) = self.control.pop_front() {
-            return Some(Outgoing::Mic(c));
+        if let Some((kind, body)) = self.control.pop_front() {
+            return Some(Outgoing::Control(kind, body));
         }
         if let Some(a) = self.audio.pop_front() {
             return Some(Outgoing::Audio(a));
@@ -327,13 +345,41 @@ mod tests {
     }
 
     #[test]
-    fn mic_state_goes_out_first() {
+    fn control_goes_out_first_in_order() {
         let mut q = SendQueue::new();
         q.push(f(true));
         q.push_audio(vec![1]);
-        q.push_mic(vec![9]);
-        assert!(matches!(q.pop(), Some(Outgoing::Mic(m)) if m == [9]));
+        q.push_control(MIC, vec![9]);
+        q.push_control(HELLO, vec![8]);
+        assert!(matches!(q.pop(), Some(Outgoing::Control(MIC, m)) if m == [9]));
+        assert!(matches!(q.pop(), Some(Outgoing::Control(HELLO, m)) if m == [8]));
         assert!(matches!(q.pop(), Some(Outgoing::Audio(_))));
+        assert!(video(q.pop()).unwrap().keyframe);
+    }
+
+    #[test]
+    fn reset_video_drops_frames_and_waits_for_a_keyframe() {
+        let mut q = SendQueue::new();
+        q.push(f(true));
+        q.push(f(false));
+        q.reset_video();
+        assert!(q.pop().is_none());
+        assert!(q.take_needs_keyframe());
+        assert!(!q.take_needs_keyframe());
+        q.push(f(false));
+        assert!(q.pop().is_none());
+        q.push(f(true));
+        assert!(video(q.pop()).unwrap().keyframe);
+    }
+
+    #[test]
+    fn resize_needs_two_equal_polls_that_differ_from_current() {
+        let cur = (1280, 720);
+        let new = (800, 600);
+        assert!(!resize_due(cur, None, new));
+        assert!(!resize_due(cur, Some((900, 600)), new));
+        assert!(resize_due(cur, Some(new), new));
+        assert!(!resize_due(cur, Some(cur), cur));
     }
 
     fn read_all(r: &mut FrameReader, chunks: &[&[u8]]) -> Vec<(u8, Vec<u8>)> {

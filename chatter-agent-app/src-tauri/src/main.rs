@@ -48,6 +48,9 @@ struct Settings {
     /// 共有中、端末からの操作を Mac のマウスとして入れる。
     #[serde(default)]
     screen_control: bool,
+    /// 共有していない間も `port + 1` で待ち受け、承認済みの端末と繋いだままにする。
+    #[serde(default)]
+    screen_standby: bool,
 }
 
 /// 共有中の音。`Remote` は端末だけで鳴らし、`Both` は Mac でも鳴らす。
@@ -84,6 +87,7 @@ impl Default for Settings {
             screen_audio: ScreenAudio::default(),
             screen_mic: false,
             screen_control: false,
+            screen_standby: false,
         }
     }
 }
@@ -200,6 +204,28 @@ async fn screen_mic_set(app: tauri::AppHandle, enabled: bool) -> Result<(), Stri
         #[cfg(target_os = "macos")]
         if let Some(screen) = app.try_state::<screen::Screen>() {
             screen.mic_changed();
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn screen_standby(app: tauri::AppHandle) -> Result<bool, String> {
+    Ok(Settings::read(&settings_file(&app)?)
+        .map_err(|e| e.to_string())?
+        .screen_standby)
+}
+
+#[tauri::command]
+async fn screen_standby_set(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        update_settings(&settings_file(&app)?, |s| s.screen_standby = enabled)
+            .map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        if let Some(screen) = app.try_state::<screen::Screen>() {
+            screen.standby_changed(enabled);
         }
         Ok(())
     })
@@ -413,6 +439,8 @@ fn main() {
             screen_mic_set,
             screen_control,
             screen_control_set,
+            screen_standby,
+            screen_standby_set,
             open_blackhole_page,
             permissions,
             open_privacy_pane,
@@ -530,7 +558,8 @@ fn main() {
             if let Some(item) = screen_item.clone() {
                 match screen::Screen::new(app.handle().clone(), settings_path.clone(), move |v| {
                     let _ = item.set_text(match (v.sharing, v.viewer) {
-                        (false, _) => t.screen_share.into(),
+                        (false, None) => t.screen_share.into(),
+                        (false, Some(ip)) => t.screen_share_viewer(&ip.to_string()),
                         (true, None) => t.screen_stop.into(),
                         (true, Some(ip)) => t.screen_stop_viewer(&ip.to_string()),
                     });

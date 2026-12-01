@@ -193,6 +193,8 @@ public final class ScreenReceiver {
         if (s == null) return false;
         int code = e.getScanCode();
         if (e.getAction() == KeyEvent.ACTION_UP) return s.releaseKey(code);
+        // リピートは押し始めの判断に従う（押し始めを Android に渡したキーのリピートを Mac へ送らない）
+        if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() > 0) return s.repeatKey(code);
         if (e.getAction() != KeyEvent.ACTION_DOWN || typing || code <= 0 || e.isSystem()) return false;
         InputDevice d = e.getDevice();
         if (d == null || d.isVirtual() || d.getKeyboardType() != InputDevice.KEYBOARD_TYPE_ALPHABETIC) return false;
@@ -422,6 +424,17 @@ public final class ScreenReceiver {
                 heldKeys.add(code);
                 inputQueue.add(InputOp.key(code, true));
                 inputLock.notifyAll();
+                return true;
+            }
+        }
+
+        boolean repeatKey(int code) {
+            synchronized (inputLock) {
+                if (!heldKeys.contains(code)) return false;
+                if (ready()) {
+                    inputQueue.add(InputOp.key(code, true));
+                    inputLock.notifyAll();
+                }
                 return true;
             }
         }

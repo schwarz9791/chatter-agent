@@ -30,6 +30,9 @@ use crate::text;
 const GATE_TTL: Duration = Duration::from_secs(1);
 /// 共有しているウインドウのアプリが前面かどうかの確認は、移動のたびには呼ばない。
 const FRONT_CHECK_INTERVAL: Duration = Duration::from_millis(250);
+/// キーを入れる前に前面化を待つ間隔と上限。
+const FRONT_WAIT_STEP: Duration = Duration::from_millis(10);
+const FRONT_WAIT_MAX: Duration = Duration::from_millis(200);
 /// 手のレイは揺れるので、ダブルクリックと見なす距離は macOS の既定より広くとる（ポイント）。
 const DOUBLE_CLICK_RADIUS: f64 = 12.0;
 /// 端末の「正は中身が右・下へ動く向き」を、CGEvent のスクロールの符号へ直す係数。
@@ -351,15 +354,26 @@ fn mac_key(code: u16) -> Option<u16> {
     })
 }
 
-/// 修飾キーなら、それが立てるフラグ。左右は区別しない。
+/// 修飾キーの仮想キーコードから、それが立てるフラグと左右のビット。
+/// 実キーのイベントと同じ値にするため、左右のビットも持つ。
+fn modifier_of_vk(vk: u16) -> Option<CGEventFlags> {
+    let (mask, side) = match vk {
+        0x38 => (CGEventFlags::MaskShift, 0x2),
+        0x3C => (CGEventFlags::MaskShift, 0x4),
+        0x3B => (CGEventFlags::MaskControl, 0x1),
+        0x3E => (CGEventFlags::MaskControl, 0x2000),
+        0x3A => (CGEventFlags::MaskAlternate, 0x20),
+        0x3D => (CGEventFlags::MaskAlternate, 0x40),
+        0x37 => (CGEventFlags::MaskCommand, 0x8),
+        0x36 => (CGEventFlags::MaskCommand, 0x10),
+        _ => return None,
+    };
+    Some(CGEventFlags(mask.0 | side))
+}
+
+/// Linux のキーコードが修飾キーなら、立てるフラグ。
 fn modifier_flag(code: u16) -> Option<CGEventFlags> {
-    match code {
-        42 | 54 => Some(CGEventFlags::MaskShift),
-        29 | 97 => Some(CGEventFlags::MaskControl),
-        100 => Some(CGEventFlags::MaskAlternate),
-        56 | 125 | 126 => Some(CGEventFlags::MaskCommand),
-        _ => None,
-    }
+    mac_key(code).and_then(modifier_of_vk)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -367,7 +381,6 @@ pub struct KeyEvent {
     pub vk: u16,
     pub down: bool,
     pub repeat: bool,
-    pub modifier: bool,
     /// このキー自身の押下・解放を反映した後の修飾の状態。
     pub flags: CGEventFlags,
 }
@@ -489,12 +502,12 @@ impl Session {
         (!actions.is_empty()).then_some((at, actions))
     }
 
-    /// 押されているキーから作る修飾の状態。マウスのイベントにも付ける。
+    /// 押されているキーから作る修飾の状態（左右のビット込み）。マウスのイベントにも付ける。
     pub fn flags(&self) -> CGEventFlags {
         self.keys
             .iter()
             .filter_map(|c| modifier_flag(*c))
-            .fold(CGEventFlags::empty(), |a, f| a | f)
+            .fold(CGEventFlags::empty(), |a, f| CGEventFlags(a.0 | f.0))
     }
 
     /// 押下・解放を状態へ反映する。知らないキーと、押されていないキーの解放は `None`。
@@ -502,6 +515,10 @@ impl Session {
     pub fn key(&mut self, code: u16, down: bool) -> Option<KeyEvent> {
         let vk = mac_key(code)?;
         let held = self.keys.contains(&code);
+        // 直接繋いだキーボードは、修飾キーだけの押しっぱなしではリピートしない
+        if down && held && modifier_flag(code).is_some() {
+            return None;
+        }
         if down && !held {
             self.keys.push(code);
         } else if !down {
@@ -514,7 +531,6 @@ impl Session {
             vk,
             down,
             repeat: down && held,
-            modifier: modifier_flag(code).is_some(),
             flags: self.flags(),
         })
     }
@@ -546,6 +562,14 @@ fn take(carry: &mut f64, amount: f64) -> i32 {
 
 // ── CGEvent ──
 
+/// 生成時に付くフラグ（SecondaryFn・NumericPad・左右のビットなど）を消さないよう、置き換えず足す。
+fn add_flags(event: &CGEvent, flags: CGEventFlags) {
+    CGEvent::set_flags(
+        Some(event),
+        CGEventFlags(CGEvent::flags(Some(event)).0 | flags.0),
+    );
+}
+
 fn post_action(action: Action, at: Point, flags: CGEventFlags) {
     let (kind, button, click) = match action {
         Action::Move => (CGEventType::MouseMoved, CGMouseButton::Left, None),
@@ -565,7 +589,7 @@ fn post_action(action: Action, at: Point, flags: CGEventFlags) {
     if let Some(n) = click {
         CGEvent::set_integer_value_field(Some(&event), CGEventField::MouseEventClickState, n);
     }
-    CGEvent::set_flags(Some(&event), flags);
+    add_flags(&event, flags);
     CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
 }
 
@@ -573,10 +597,7 @@ fn post_key(key: KeyEvent) {
     let Some(event) = CGEvent::new_keyboard_event(None, key.vk, key.down) else {
         return;
     };
-    CGEvent::set_flags(Some(&event), key.flags);
-    if key.modifier {
-        CGEvent::set_type(Some(&event), CGEventType::FlagsChanged);
-    }
+    add_flags(&event, key.flags);
     if key.repeat {
         CGEvent::set_integer_value_field(Some(&event), CGEventField::KeyboardEventAutorepeat, 1);
     }
@@ -587,7 +608,7 @@ fn post_scroll(vertical: i32, horizontal: i32, flags: CGEventFlags) {
     if let Some(event) =
         CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 2, vertical, horizontal, 0)
     {
-        CGEvent::set_flags(Some(&event), flags);
+        add_flags(&event, flags);
         CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
     }
 }
@@ -638,16 +659,39 @@ fn screen_locked() -> bool {
 }
 
 /// 共有しているウインドウのアプリを前面に出す。`force` でなければ、前面に居るときは何もしない。
+/// 前面化を依頼したら true。
 // ponytail: アプリ単位で前面に出すだけで、複数の窓を持つアプリでは対象の窓が奥に残りうる。
-fn bring_to_front(target: Target, force: bool) {
-    if let Target::Window { pid, .. } = target {
-        autoreleasepool(|_| {
-            if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
-                if force || !app.isActive() {
-                    app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
-                }
-            }
+fn bring_to_front(target: Target, force: bool) -> bool {
+    let Target::Window { pid, .. } = target else {
+        return false;
+    };
+    autoreleasepool(|_| {
+        let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else {
+            return false;
+        };
+        if force || !app.isActive() {
+            app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
+            return true;
+        }
+        false
+    })
+}
+
+/// 前面化の依頼は戻るだけなので、キーは前面のアプリに届くまで待ってから入れる。上限つき。
+fn wait_until_active(target: Target) {
+    let Target::Window { pid, .. } = target else {
+        return;
+    };
+    let start = Instant::now();
+    while start.elapsed() < FRONT_WAIT_MAX {
+        let active = autoreleasepool(|_| {
+            NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+                .is_none_or(|app| app.isActive())
         });
+        if active {
+            return;
+        }
+        thread::sleep(FRONT_WAIT_STEP);
     }
 }
 
@@ -707,6 +751,13 @@ impl Hub {
             session.leave();
             return;
         }
+        // キーは差分なので、解放を捨てると Mac で押されたまま残る。ゲートに依らず通す。
+        if let Input::Key { code, down: false } = input {
+            if let Some(key) = session.key(code, false) {
+                post_key(key);
+            }
+            return;
+        }
         if !self.screen_control.load(Ordering::SeqCst) {
             return;
         }
@@ -734,7 +785,7 @@ impl Hub {
             let acts = match input {
                 Input::Pointer(p) => p.buttons != 0,
                 Input::Scroll(_) => true,
-                Input::Key { down, .. } => down,
+                Input::Key { .. } => true,
                 Input::Leave => false,
             };
             if acts {
@@ -748,11 +799,10 @@ impl Hub {
                 return;
             };
             if down && !key.repeat {
-                let now = Instant::now();
-                if front_check_due(*front_checked, now, true) {
-                    bring_to_front(target, false);
-                    *front_checked = Some(now);
+                if bring_to_front(target, false) {
+                    wait_until_active(target);
                 }
+                *front_checked = Some(Instant::now());
             }
             post_key(key);
             return;
@@ -827,9 +877,10 @@ impl Hub {
                     post_action(action, at, flags);
                 }
             }
-            for key in keys {
-                post_key(key);
-            }
+        }
+        // キーの解放はゲートに依らず投げる（未許可の間は OS が捨てるだけ）
+        for key in keys {
+            post_key(key);
         }
     }
 
@@ -1172,10 +1223,7 @@ mod tests {
     fn key_down_up_and_repeat() {
         let mut s = Session::default();
         let e = s.key(30, true).unwrap();
-        assert_eq!(
-            (e.vk, e.down, e.repeat, e.modifier),
-            (0x00, true, false, false)
-        );
+        assert_eq!((e.vk, e.down, e.repeat), (0x00, true, false));
         assert!(e.flags.is_empty());
         // 押されたままの押下はリピート
         let e = s.key(30, true).unwrap();
@@ -1195,25 +1243,45 @@ mod tests {
         assert_eq!(s.release_keys(), vec![]);
     }
 
+    fn side(mask: CGEventFlags, bits: u64) -> CGEventFlags {
+        CGEventFlags(mask.0 | bits)
+    }
+
     #[test]
     fn modifiers_flag_following_events() {
         let mut s = Session::default();
+        let left_shift = side(CGEventFlags::MaskShift, 0x2);
         let shift = s.key(42, true).unwrap();
-        assert!(shift.modifier && shift.flags == CGEventFlags::MaskShift);
-        let a = s.key(30, true).unwrap();
-        assert!(!a.modifier && a.flags == CGEventFlags::MaskShift);
-        assert_eq!(s.flags(), CGEventFlags::MaskShift);
+        assert_eq!(shift.flags, left_shift);
+        assert_eq!(s.key(30, true).unwrap().flags, left_shift);
+        assert_eq!(s.flags(), left_shift);
         // 修飾キー自身の解放は、離した後の状態
-        let up = s.key(42, false).unwrap();
-        assert!(up.modifier && up.flags.is_empty());
-        // 左 Alt は ⌘、右 Alt は ⌥
+        assert!(s.key(42, false).unwrap().flags.is_empty());
+        s.key(30, false);
+        assert!(s.flags().is_empty());
+        // 左 Alt は ⌘、右 Alt は ⌥。左右のビットも付く
         s.key(56, true);
-        assert_eq!(s.flags(), CGEventFlags::MaskCommand);
+        let command = side(CGEventFlags::MaskCommand, 0x8);
+        assert_eq!(s.flags(), command);
+        s.release_keys();
         s.key(100, true);
-        assert_eq!(
-            s.flags(),
-            CGEventFlags::MaskCommand | CGEventFlags::MaskAlternate
-        );
+        let option = side(CGEventFlags::MaskAlternate, 0x40);
+        assert_eq!(s.key(30, true).unwrap().flags, option);
+        s.key(56, true);
+        assert_eq!(s.flags(), CGEventFlags(command.0 | option.0));
+        s.release_keys();
+        assert!(s.flags().is_empty());
+    }
+
+    #[test]
+    fn modifier_repeat_is_dropped() {
+        let mut s = Session::default();
+        assert!(s.key(42, true).is_some());
+        assert_eq!(s.key(42, true), None);
+        assert!(s.key(42, false).is_some());
+        // 通常のキーのリピートは残る
+        s.key(30, true);
+        assert!(s.key(30, true).unwrap().repeat);
     }
 
     #[test]
@@ -1225,13 +1293,15 @@ mod tests {
         s.key(31, true);
         let events = s.release_keys();
         let order: Vec<(u16, CGEventFlags)> = events.iter().map(|e| (e.vk, e.flags)).collect();
-        let both = CGEventFlags::MaskShift | CGEventFlags::MaskControl;
+        let shift = side(CGEventFlags::MaskShift, 0x2);
+        let control = side(CGEventFlags::MaskControl, 0x1);
+        let both = CGEventFlags(shift.0 | control.0);
         assert_eq!(
             order,
             vec![
                 (0x00, both),
                 (0x01, both),
-                (0x38, CGEventFlags::MaskControl),
+                (0x38, control),
                 (0x3B, CGEventFlags::empty()),
             ]
         );

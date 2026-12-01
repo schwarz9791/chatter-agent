@@ -29,8 +29,9 @@ pub struct Text {
     pub pairing_title: &'static str,
     pub screen_share: &'static str,
     pub screen_stop: &'static str,
-    screen_stop_viewer: fn(&str) -> String,
-    screen_share_viewer: fn(&str) -> String,
+    pub screen_device_none: &'static str,
+    screen_device_connected: fn(&str) -> String,
+    screen_device_viewing: fn(&str) -> String,
     pub screen_title: &'static str,
     pub screen_no_server: &'static str,
     screen_bind_failed: fn(&str) -> String,
@@ -93,8 +94,9 @@ pub const JA: Text = Text {
     pairing_title: "Android とペアリング",
     screen_share: "画面を共有…",
     screen_stop: "画面の共有を止める",
-    screen_stop_viewer: |ip| format!("画面の共有を止める（{ip} が表示中）"),
-    screen_share_viewer: |ip| format!("画面を共有…（{ip} と接続中）"),
+    screen_device_none: "端末: 未接続",
+    screen_device_connected: |ip| format!("端末: {ip} と接続中"),
+    screen_device_viewing: |ip| format!("端末: {ip} が表示中"),
     screen_title: "画面の共有",
     screen_no_server: "サーバーに繋がらないため、画面を共有できません。",
     screen_bind_failed: |e| format!("画面の共有を始められません。\n\n{e}"),
@@ -170,8 +172,9 @@ pub const EN: Text = Text {
     pairing_title: "Pair with Android",
     screen_share: "Share Screen…",
     screen_stop: "Stop Sharing Screen",
-    screen_stop_viewer: |ip| format!("Stop Sharing Screen (shown to {ip})"),
-    screen_share_viewer: |ip| format!("Share Screen… ({ip} connected)"),
+    screen_device_none: "Device: Not connected",
+    screen_device_connected: |ip| format!("Device: {ip} connected"),
+    screen_device_viewing: |ip| format!("Device: {ip} viewing"),
     screen_title: "Screen Sharing",
     screen_no_server: "Cannot share the screen because the server is not responding.",
     screen_bind_failed: |e| format!("Could not start sharing the screen.\n\n{e}"),
@@ -261,12 +264,12 @@ impl Text {
         (self.mascot_not_found)(places)
     }
 
-    pub fn screen_stop_viewer(&self, ip: &str) -> String {
-        (self.screen_stop_viewer)(ip)
+    pub fn screen_device_connected(&self, ip: &str) -> String {
+        (self.screen_device_connected)(ip)
     }
 
-    pub fn screen_share_viewer(&self, ip: &str) -> String {
-        (self.screen_share_viewer)(ip)
+    pub fn screen_device_viewing(&self, ip: &str) -> String {
+        (self.screen_device_viewing)(ip)
     }
 
     pub fn screen_bind_failed(&self, e: &str) -> String {

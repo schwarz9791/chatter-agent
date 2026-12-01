@@ -469,10 +469,17 @@ fn main() {
             .build(app)?;
             let settings_item = MenuItemBuilder::with_id("settings", t.settings).build(app)?;
             let pairing_item = MenuItemBuilder::with_id("pairing", t.pairing).build(app)?;
-            // 画面の取得に使うピッカーは macOS 14 から。
+            // 画面の取得に使うピッカーは macOS 14 から。端末との接続の状態は、共有の操作と別の行に出す。
             #[cfg(target_os = "macos")]
-            let screen_item = objc2::available!(macos = 14.0)
-                .then(|| MenuItemBuilder::with_id("screen", t.screen_share).build(app))
+            let screen_items = objc2::available!(macos = 14.0)
+                .then(|| -> tauri::Result<_> {
+                    Ok((
+                        MenuItemBuilder::with_id("screen_status", t.screen_device_none)
+                            .enabled(false)
+                            .build(app)?,
+                        MenuItemBuilder::with_id("screen", t.screen_share).build(app)?,
+                    ))
+                })
                 .transpose()?;
             let update_item = MenuItemBuilder::with_id("update", t.update_check).build(app)?;
             let restart_item = MenuItemBuilder::with_id("restart", t.start)
@@ -491,8 +498,8 @@ fn main() {
                 .item(&PredefinedMenuItem::separator(app)?)
                 .item(&settings_item);
             #[cfg(target_os = "macos")]
-            if let Some(item) = &screen_item {
-                menu = menu.item(item);
+            if let Some((status, item)) = &screen_items {
+                menu = menu.item(status).item(item);
             }
             let menu = menu
                 .item(&pairing_item)
@@ -555,13 +562,17 @@ fn main() {
             app.manage(manager.clone());
             app.manage(clients.clone());
             #[cfg(target_os = "macos")]
-            if let Some(item) = screen_item.clone() {
+            if let Some((status, item)) = screen_items.clone() {
                 match screen::Screen::new(app.handle().clone(), settings_path.clone(), move |v| {
-                    let _ = item.set_text(match (v.sharing, v.viewer) {
-                        (false, None) => t.screen_share.into(),
-                        (false, Some(ip)) => t.screen_share_viewer(&ip.to_string()),
-                        (true, None) => t.screen_stop.into(),
-                        (true, Some(ip)) => t.screen_stop_viewer(&ip.to_string()),
+                    let _ = item.set_text(if v.sharing {
+                        t.screen_stop
+                    } else {
+                        t.screen_share
+                    });
+                    let _ = status.set_text(match (v.sharing, v.viewer) {
+                        (_, None) => t.screen_device_none.into(),
+                        (false, Some(ip)) => t.screen_device_connected(&ip.to_string()),
+                        (true, Some(ip)) => t.screen_device_viewing(&ip.to_string()),
                     });
                 }) {
                     Ok(screen) => {

@@ -3,8 +3,9 @@
 //! 受け付けるかどうかは Mac 側だけで決め、端末には知らせない。純粋な部分（解析・座標・ボタンの差分）と、
 //! CGEvent を作って入れる薄い部分を分けてある。
 
-use std::ffi::c_void;
+use std::ffi::{c_void, CStr};
 use std::sync::atomic::Ordering;
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -575,6 +576,7 @@ fn has_native_fn(vk: u16) -> bool {
             | 0x6B
             | 0x6D
             | 0x6F
+            | 0x71
             | 0x40
             | 0x4F
             | 0x50
@@ -704,8 +706,8 @@ pub(super) fn window_state(id: u32) -> Option<(Option<Rect>, bool)> {
 }
 
 /// 画面から消えた共有中のウインドウを戻す。消えている間は映像が来ない。
-/// 戻せる（アプリを隠した・最小化した）か、AX に載っていて戻る途中なら `true`。
-/// `false` は、閉じたのに捨てずに残っているウインドウや、裏に回ったタブ（どちらも AX に載らない）。
+/// 戻せる・戻る途中・別の Space にある・最小化と閉じたのを見分けられないときは `true`。
+/// `false` は、閉じたのに捨てずに残っているウインドウや、裏に回ったタブ。
 pub(super) fn restore(target: Target) -> bool {
     let Target::Window { id, pid } = target else {
         return false;
@@ -716,7 +718,49 @@ pub(super) fn restore(target: Target) -> bool {
             .map(|app| app.unhide())
             .is_some()
     });
-    hidden || super::ax::unminimize(pid, id)
+    keeps_window(hidden, || super::ax::unminimize(pid, id), || ordered_in(id))
+}
+
+/// 画面から消えて見える窓を、共有に残すか。
+/// AX が使えない（最小化と閉じたのを見分けられない）・別の Space にある窓は残す。
+/// AX の窓の一覧にも無く、どの Space でも前に出ていない窓だけが閉じられたものとして `false`。
+fn keeps_window(
+    hidden: bool,
+    ax: impl FnOnce() -> Option<bool>,
+    ordered_in: impl FnOnce() -> bool,
+) -> bool {
+    hidden
+        || match ax() {
+            None | Some(true) => true,
+            Some(false) => ordered_in(),
+        }
+}
+
+type MainConnection = unsafe extern "C" fn() -> i32;
+type WindowIsOrderedIn = unsafe extern "C" fn(i32, u32, *mut u8) -> i32;
+
+/// 窓がいずれかの Space で前に出ているか（非公開 API）。引けない・失敗したときは `true`。
+fn ordered_in(id: u32) -> bool {
+    static F: OnceLock<Option<(MainConnection, WindowIsOrderedIn)>> = OnceLock::new();
+    let f = F.get_or_init(|| {
+        let sym = |a: &CStr, b: &CStr| super::audio::symbol(a).or_else(|| super::audio::symbol(b));
+        let conn = sym(c"CGSMainConnectionID", c"SLSMainConnectionID")?;
+        let ordered = sym(c"CGSWindowIsOrderedIn", c"SLSWindowIsOrderedIn")?;
+        // SAFETY: 実在するシンボルの型を、呼び側の宣言と揃えて読み替える。
+        Some(unsafe {
+            (
+                std::mem::transmute::<*mut c_void, MainConnection>(conn.as_ptr()),
+                std::mem::transmute::<*mut c_void, WindowIsOrderedIn>(ordered.as_ptr()),
+            )
+        })
+    });
+    let Some((conn, ordered)) = f else {
+        return true;
+    };
+    let mut flag = 0u8;
+    // SAFETY: 出力は有効な u8 へ。
+    let status = unsafe { ordered(conn(), id, &mut flag) };
+    status != 0 || flag != 0
 }
 
 fn screen_locked() -> bool {
@@ -1328,7 +1372,9 @@ mod tests {
         assert!(has_native_fn(0x7B));
         assert_eq!(merged_flags(fn_bit | pad, 0, true), fn_bit | pad);
         // F1・Home・Fwd Delete・F20 は持つ。英数・かなは持たない
-        assert!([0x7A, 0x73, 0x75, 0x5A].iter().all(|vk| has_native_fn(*vk)));
+        assert!([0x7A, 0x73, 0x75, 0x5A, 0x71]
+            .iter()
+            .all(|vk| has_native_fn(*vk)));
         assert!(!has_native_fn(0x66) && !has_native_fn(0x68));
     }
 
@@ -1422,5 +1468,15 @@ mod tests {
         assert!(s.flags().is_empty());
         assert_eq!(s.release_keys(), vec![]);
         assert_eq!(s.key(30, false), None);
+    }
+
+    #[test]
+    fn closed_window_is_dropped_only_when_nothing_explains_its_absence() {
+        let never = || -> Option<bool> { panic!("not asked") };
+        assert!(keeps_window(true, never, || panic!("not asked")));
+        assert!(keeps_window(false, || None, || panic!("not asked")));
+        assert!(keeps_window(false, || Some(true), || panic!("not asked")));
+        assert!(keeps_window(false, || Some(false), || true));
+        assert!(!keeps_window(false, || Some(false), || false));
     }
 }

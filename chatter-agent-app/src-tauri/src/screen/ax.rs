@@ -7,7 +7,7 @@ use std::ffi::{c_void, CStr};
 use std::ptr::NonNull;
 use std::sync::OnceLock;
 
-use objc2_core_foundation::{CFArray, CFBoolean, CFRetained, CFString, CFType};
+use objc2_core_foundation::{CFArray, CFBoolean, CFRetained, CFString, CFType, CGSize};
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
@@ -24,7 +24,12 @@ extern "C" {
     ) -> i32;
     fn AXUIElementPerformAction(element: *const CFType, action: *const CFString) -> i32;
     fn AXUIElementSetMessagingTimeout(element: *const CFType, seconds: f32) -> i32;
+    fn AXUIElementCreateSystemWide() -> *const CFType;
+    fn AXValueGetValue(value: *const CFType, kind: u32, out: *mut c_void) -> u8;
 }
+
+/// `kAXValueCGSizeType`
+const AX_VALUE_CG_SIZE: u32 = 2;
 
 type GetWindow = unsafe extern "C" fn(*const CFType, *mut u32) -> i32;
 
@@ -69,6 +74,18 @@ fn is_minimized(window: &CFType) -> bool {
     })
 }
 
+/// システム全体の要素に掛けた値が、プロセス内のすべての AX 呼び出しに効く。
+fn set_global_timeout() {
+    static ONCE: OnceLock<()> = OnceLock::new();
+    ONCE.get_or_init(|| {
+        // SAFETY: Create 規則で +1。値はプロセス全体に残る。
+        if let Some(p) = NonNull::new(unsafe { AXUIElementCreateSystemWide() } as *mut CFType) {
+            let system = unsafe { CFRetained::from_raw(p) };
+            unsafe { AXUIElementSetMessagingTimeout(&*system, MESSAGING_TIMEOUT_SECS) };
+        }
+    });
+}
+
 fn application(pid: i32) -> Option<CFRetained<CFType>> {
     if !crate::accessibility_trusted() {
         return None;
@@ -76,7 +93,7 @@ fn application(pid: i32) -> Option<CFRetained<CFType>> {
     // SAFETY: Create 規則で +1。
     let app = NonNull::new(unsafe { AXUIElementCreateApplication(pid) } as *mut CFType)
         .map(|p| unsafe { CFRetained::from_raw(p) })?;
-    unsafe { AXUIElementSetMessagingTimeout(&*app, MESSAGING_TIMEOUT_SECS) };
+    set_global_timeout();
     Some(app)
 }
 
@@ -90,6 +107,24 @@ fn find(app: &CFType, id: u32) -> Option<CFRetained<CFType>> {
         let w = unsafe { CFRetained::retain(p) };
         (id_of(&w) == Some(id)).then_some(w)
     })
+}
+
+/// ウインドウの大きさ（ポイント）。AX で引けなければ `None`。
+/// ★ Mission Control の間も本来の大きさを返す（`kCGWindowBounds` は縮小表示の大きさになる）。
+pub(super) fn size(pid: i32, id: u32) -> Option<(f64, f64)> {
+    let app = application(pid)?;
+    let window = find(&app, id)?;
+    let value = copy(&window, c"AXSize")?;
+    let mut size = CGSize::default();
+    // SAFETY: AXSize は CGSize を包んだ AXValue。出力は有効な CGSize へ。
+    let ok = unsafe {
+        AXValueGetValue(
+            &*value,
+            AX_VALUE_CG_SIZE,
+            &mut size as *mut CGSize as *mut c_void,
+        )
+    };
+    (ok != 0).then_some((size.width, size.height))
 }
 
 /// 最小化されているウインドウの CGWindowID。AX で引けなければ空。
@@ -113,19 +148,18 @@ pub(super) fn minimized(pid: i32) -> Vec<u32> {
         .collect()
 }
 
-/// 最小化を戻す。AX のウインドウの一覧に載っていれば `true`（最小化していなくても）。
-/// 載っていない・AX が使えないときは `false`。
-pub(super) fn unminimize(pid: i32, id: u32) -> bool {
-    let Some(app) = application(pid) else {
-        return false;
-    };
+/// 最小化を戻す。AX が使えなければ `None`、AX のウインドウの一覧に載っていなければ `Some(false)`、
+/// 載っていれば `Some(true)`（最小化していなくても）。
+pub(super) fn unminimize(pid: i32, id: u32) -> Option<bool> {
+    let app = application(pid)?;
+    get_window()?;
     let Some(w) = find(&app, id) else {
-        return false;
+        return Some(false);
     };
     if is_minimized(&w) {
         set_minimized(&w, false);
     }
-    true
+    Some(true)
 }
 
 fn set_minimized(window: &CFType, minimized: bool) {

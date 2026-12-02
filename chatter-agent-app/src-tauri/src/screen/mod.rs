@@ -121,7 +121,7 @@ pub struct Hub {
     /// 一覧を求められたのに画面収録の許可が無いこと。ログは接続ごとに 1 回、案内は起動ごとに 1 回。
     windows_denied_logged: AtomicBool,
     windows_access_asked: AtomicBool,
-    /// 一覧を求める・やめるたびに進める。古い見張りはこれが変わると終わる。
+    /// 一覧を求める・やめるたびに進める。古い見張りと、アプリを開くのを待つ側は、これが変わると終わる。
     windows_seq: AtomicU64,
     /// 種別 13〜15 を受ける・視聴者が替わるたびに進める。アプリを開くのを待つ側はこれが変わると諦める。
     share_seq: AtomicU64,
@@ -227,7 +227,7 @@ impl Screen {
         }
         let capture = Arc::new(Capture::new(hub.app.clone(), hub.clone()));
         // 応答を待つ間に別の操作が先に始めていたら、そちらに任せる
-        if hub.install_share(&capture, false).is_err() {
+        if hub.install_share(&capture, false, None).is_err() {
             return;
         }
         hub.changed();
@@ -319,9 +319,18 @@ impl Hub {
     }
 
     /// 共有の記録を置く。`replace` でなければ、既にあれば `Err`。置き換えたときは古い共有を返す。
-    fn install_share(&self, capture: &Arc<Capture>, replace: bool) -> Result<Option<Share>, ()> {
+    /// `seq` を渡したときは、その後に別の要求が来ていれば `Err`（何も置かない）。
+    fn install_share(
+        &self,
+        capture: &Arc<Capture>,
+        replace: bool,
+        seq: Option<u64>,
+    ) -> Result<Option<Share>, ()> {
         let mut share = lock(&self.share);
         if share.is_some() && !replace {
+            return Err(());
+        }
+        if seq.is_some_and(|s| self.share_seq.load(Ordering::SeqCst) != s) {
             return Err(());
         }
         self.encode_failure_logged.store(false, Ordering::SeqCst);
@@ -343,8 +352,11 @@ impl Hub {
         else {
             return;
         };
+        if !self.is_viewer(generation) {
+            return;
+        }
         let seq = self.windows_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        if !open || !self.is_viewer(generation) {
+        if !open {
             return;
         }
         let hub = self.clone();
@@ -411,8 +423,18 @@ impl Hub {
         if !self.is_viewer(generation) {
             return;
         }
-        self.share_seq.fetch_add(1, Ordering::SeqCst);
-        self.start_window_share(id);
+        let seq = self.share_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let listed = {
+            let listed = lock(&self.listed);
+            listed.0 == generation && listed.1.windows.contains(&id)
+        };
+        if !listed {
+            self.log("Window share requested by the device was ignored: the window is not in the last list sent");
+            return;
+        }
+        // 読み取りスレッドを、一覧の取得や共有の開始で止めない
+        let hub = self.clone();
+        thread::spawn(move || hub.start_window_share(id, seq));
     }
 
     /// 端末が選んだアプリを開き、共有できるウインドウが出たらその共有を始める。
@@ -430,7 +452,7 @@ impl Hub {
         let url = {
             let listed = lock(&self.listed);
             (listed.0 == generation && !id.is_empty())
-                .then(|| listed.1.get(&id).cloned())
+                .then(|| listed.1.apps.get(&id).cloned())
                 .flatten()
         };
         let Some(url) = url else {
@@ -445,17 +467,20 @@ impl Hub {
             self.log("App open requested by the device was ignored: cannot find the app");
             return;
         }
+        // 一覧を閉じる・出し直すと（種別 12）、待つのを諦める。選んだ直後にパネルを閉じても、種別 13 の共有は取り消さない
+        let list_seq = self.windows_seq.load(Ordering::SeqCst);
         let hub = self.clone();
         thread::spawn(move || {
             let deadline = Instant::now() + windows::OPEN_TIMEOUT;
             while Instant::now() < deadline {
-                if hub.share_seq.load(Ordering::SeqCst) != seq || !hub.is_viewer(generation) {
+                if hub.share_seq.load(Ordering::SeqCst) != seq
+                    || hub.windows_seq.load(Ordering::SeqCst) != list_seq
+                    || !hub.is_viewer(generation)
+                {
                     return;
                 }
                 if let Some(window) = windows::find_app_window(&id) {
-                    if hub.share_seq.load(Ordering::SeqCst) == seq {
-                        hub.start_window_share(window);
-                    }
+                    hub.start_window_share(window, seq);
                     return;
                 }
                 thread::sleep(windows::OPEN_POLL);
@@ -464,7 +489,7 @@ impl Hub {
         });
     }
 
-    fn start_window_share(self: &Arc<Self>, id: u32) {
+    fn start_window_share(self: &Arc<Self>, id: u32, seq: u64) {
         if !windows::permitted() {
             self.log("Window share requested by the device was ignored: Screen Recording access is not allowed");
             return;
@@ -481,19 +506,31 @@ impl Hub {
             );
             return;
         };
+        let capture = Arc::new(Capture::new(self.app.clone(), self.clone()));
+        // 後から別の要求が来ていたら、何も始めない
+        let Ok(old) = self.install_share(&capture, true, Some(seq)) else {
+            return;
+        };
+        if let Some(old) = old {
+            old.capture.stop();
+        }
+        self.changed();
+        let app = unsafe { window.owningApplication() };
+        let target = match &app {
+            Some(app) => Target::Window {
+                id,
+                pid: unsafe { app.processID() },
+            },
+            None => Target::Unknown,
+        };
         // 最小化されている間はフレームが来ない
-        if let Some(app) = unsafe { window.owningApplication() } {
-            ax::unminimize(unsafe { app.processID() }, id);
+        if let Target::Window { pid, .. } = target {
+            ax::unminimize(pid, id);
         }
         let filter = unsafe {
             SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &window)
         };
-        let capture = Arc::new(Capture::new(self.app.clone(), self.clone()));
-        if let Ok(Some(old)) = self.install_share(&capture, true) {
-            old.capture.stop();
-        }
-        self.changed();
-        capture.start_with(&filter);
+        capture.start_with(&filter, target);
     }
 
     /// 端末が共有をやめるよう求めた。
@@ -708,9 +745,10 @@ impl Hub {
     }
 
     /// 映す対象が決まった。繋いでいる相手には映像の始まりとして伝え、切らない。
-    /// 共有が既に無ければ `false`。
-    pub(crate) fn selected(
+    /// 共有が既に無い・`owner` が今の共有の取得でなければ `false`。
+    pub(super) fn selected(
         self: &Arc<Self>,
+        owner: &Arc<capture::Inner>,
         width: u32,
         height: u32,
         shared: mic::Shared,
@@ -718,7 +756,7 @@ impl Hub {
     ) -> bool {
         {
             let mut guard = lock(&self.share);
-            let Some(share) = guard.as_mut() else {
+            let Some(share) = guard.as_mut().filter(|s| s.capture.owns(owner)) else {
                 return false;
             };
             share.size = Some((width, height));
@@ -759,11 +797,27 @@ impl Hub {
         self.announce(wire::HELLO, hello.into_bytes());
     }
 
-    pub(crate) fn capture_ended(self: &Arc<Self>, reason: Option<String>) {
-        if lock(&self.share).is_none() {
-            return;
-        }
-        self.stop_sharing();
+    /// `owner` が今の共有の取得か。
+    pub(super) fn is_current(&self, owner: &Arc<capture::Inner>) -> bool {
+        lock(&self.share)
+            .as_ref()
+            .is_some_and(|s| s.capture.owns(owner))
+    }
+
+    /// 取得が終わった。置き換えられた古い取得からの知らせは無視する。
+    pub(super) fn capture_ended(
+        self: &Arc<Self>,
+        owner: &Arc<capture::Inner>,
+        reason: Option<String>,
+    ) {
+        let share = {
+            let mut guard = lock(&self.share);
+            if !guard.as_ref().is_some_and(|s| s.capture.owns(owner)) {
+                return;
+            }
+            guard.take()
+        };
+        self.finish_stop(share);
         if let Some(r) = reason {
             self.log(&format!("Screen sharing ended: {r}"));
             self.notice(text::current().screen_failed.into());
@@ -772,6 +826,10 @@ impl Hub {
 
     fn stop_sharing(self: &Arc<Self>) {
         let share = lock(&self.share).take();
+        self.finish_stop(share);
+    }
+
+    fn finish_stop(self: &Arc<Self>, share: Option<Share>) {
         if let Some(share) = share {
             share.capture.stop();
         }

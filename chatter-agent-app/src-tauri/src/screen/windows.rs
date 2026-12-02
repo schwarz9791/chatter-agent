@@ -82,8 +82,13 @@ pub struct AppGroup {
     pub windows: Vec<(u32, String)>,
 }
 
-/// 最後に送った一覧のアプリ ID と、開くときの URL。
-pub type Listed = HashMap<String, Option<String>>;
+/// 最後に送った一覧。
+#[derive(Default)]
+pub struct Listed {
+    /// アプリ ID と、開くときの URL。
+    pub apps: HashMap<String, Option<String>>,
+    pub windows: HashSet<u32>,
+}
 
 const FINDER: &str = "com.apple.finder";
 // ponytail: ウインドウを出さないランチャーの固定リスト。増えたら Info.plist の LSUIElement 相当で見分ける。
@@ -384,11 +389,17 @@ pub fn snapshot_json() -> Option<(String, Listed)> {
             });
         }
         let json = list_json(&groups, |key| cache.get(key).cloned().unwrap_or_default());
-        let listed = groups
-            .into_iter()
-            .filter(|g| !g.id.is_empty())
-            .map(|g| (g.id, g.url))
-            .collect();
+        let listed = Listed {
+            windows: groups
+                .iter()
+                .flat_map(|g| g.windows.iter().map(|(id, _)| *id))
+                .collect(),
+            apps: groups
+                .into_iter()
+                .filter(|g| !g.id.is_empty())
+                .map(|g| (g.id, g.url))
+                .collect(),
+        };
         Some((json, listed))
     })
 }

@@ -81,6 +81,9 @@ namespace ChatterMascot.Xr
 
         public event Action Closed;
 
+        /// <summary>開くのを待っている間に「戻る」を押した。ホストの待ちを取り消すために、一覧を求め直す。</summary>
+        public event Action OpenCancelled;
+
         public bool IsOpen { get; private set; }
 
         private RectTransform _panelRect;
@@ -406,11 +409,20 @@ namespace ChatterMascot.Xr
             else if (windowsOf != null) y = BuildWindows(windowsOf, y);
             else y = BuildShelf(apps, y);
 
-            if (windowsOf != null || opening) y = BuildRow(_text.XrShareBack, y, RowColor, () => { _selectedApp = -1; _openName = null; Rebuild(); });
+            if (windowsOf != null || opening) y = BuildRow(_text.XrShareBack, y, RowColor, Back);
             y = BuildRow(_text.XrClose, y, CloseRowColor, Close);
 
             _panelRect.sizeDelta = new Vector2(WidthPixels, y - RowSpacingPixels + PaddingPixels);
             _placement.Fit();
+        }
+
+        private void Back()
+        {
+            var cancelOpen = _openName != null && !_openFailed;
+            _selectedApp = -1;
+            _openName = null;
+            Rebuild();
+            if (cancelOpen && OpenCancelled != null) OpenCancelled();
         }
 
         private string MessageFor(ShareApp[] apps)

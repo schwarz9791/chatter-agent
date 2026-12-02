@@ -1090,16 +1090,22 @@ public final class ScreenReceiver {
         }
 
         void createCodec(Surface s, int w, int h) throws Exception {
-            MediaFormat format = MediaFormat.createVideoFormat("video/avc", w, h);
+            final MediaCodec c = MediaCodec.createDecoderByType("video/avc");
+            // デコーダーが受け付けない大きさ（極端に小さいウインドウなど）で作ると失敗して繋ぎ直しを繰り返すので、
+            // 受け付ける範囲に寄せて作る。実際の大きさはストリームの SPS で決まる
+            MediaCodecInfo.VideoCapabilities caps =
+                    c.getCodecInfo().getCapabilitiesForType("video/avc").getVideoCapabilities();
+            int cw = caps.getSupportedWidths().clamp(w);
+            int ch = caps.getSupportedHeights().clamp(h);
+            MediaFormat format = MediaFormat.createVideoFormat("video/avc", cw, ch);
             format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
             format.setInteger(MediaFormat.KEY_PRIORITY, 0);
             // Mac のストリームは並べ替えなしを宣言しないので、デコーダーは規格上フレームを溜めてよい。Qualcomm には
             // 復号した順に出させる。Mac は並べ替えずに符号化するので、表示の順は崩れない。知らないデコーダーはこのキーを無視する
             format.setInteger("vendor.qti-ext-dec-picture-order.enable", 1);
             // 文字の多い画面のキーフレームは大きい。入らないと繋ぎ直しを繰り返す
-            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, w * h);
-            final MediaCodec c = MediaCodec.createDecoderByType("video/avc");
-            Log.i(TAG, LOG + "decoder " + c.getName());
+            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, Math.max(w * h, cw * ch));
+            Log.i(TAG, LOG + "decoder " + c.getName() + (cw != w || ch != h ? " configured " + cw + "x" + ch + " for " + w + "x" + h : ""));
             codec = c;
             c.configure(format, s, null, 0);
             c.start();

@@ -113,6 +113,7 @@ namespace ChatterMascot.Xr
             _sharePanel.WindowChosen += _board.ShareWindow;
             _sharePanel.AppOpenRequested += _board.OpenApp;
             _sharePanel.Closed += OnSharePanelClosed;
+            _sharePanel.OpenCancelled += () => _board.RequestWindowList(true);
 
             _gear = BuildIconButton("XR Settings Gear", "SettingsIcon", "⚙", XrMenuRules.InvokerHitRadiusMeters, out _gearCollider);
             _palmButton = BuildIconButton("XR Palm Menu Button", "SettingsIcon", "⚙", XrMenuRules.PalmHitRadius, out _palmButtonCollider);

@@ -82,6 +82,16 @@ namespace ChatterMascot.Ui
         public abstract string XrResetAllConfirmNote { get; }
         public abstract string XrClose { get; }
 
+        // ── XR: 共有するウインドウを選ぶ ──────────────────────────────────
+        public abstract string XrShareHeading { get; }
+        public abstract string XrShareBack { get; }
+        public abstract string XrShareLoading { get; }
+        public abstract string XrShareEmpty { get; }
+        public abstract string XrShareNotConnected { get; }
+        public abstract string XrShareDenied { get; }
+        public abstract string XrShareOpening(string app);
+        public abstract string XrShareOpenFailed(string app);
+
         // ── XR: 接続（ペアリング） ──────────────────────────────────
         public abstract string SectionPairing { get; }
         public abstract string XrPairOpen { get; }

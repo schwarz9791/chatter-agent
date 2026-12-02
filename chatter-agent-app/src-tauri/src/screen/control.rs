@@ -3,19 +3,21 @@
 //! 受け付けるかどうかは Mac 側だけで決め、端末には知らせない。純粋な部分（解析・座標・ボタンの差分）と、
 //! CGEvent を作って入れる薄い部分を分けてある。
 
-use std::ffi::c_void;
+use std::ffi::{c_void, CStr};
 use std::sync::atomic::Ordering;
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use objc2::rc::autoreleasepool;
 use objc2::{class, msg_send, sel};
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
-use objc2_core_foundation::{CFBoolean, CFDictionary, CFString, CGPoint, CGRect};
+use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFString, CGPoint, CGRect};
 use objc2_core_graphics::{
-    kCGWindowBounds, CGDisplayBounds, CGEvent, CGEventField, CGEventFlags, CGEventTapLocation,
-    CGEventType, CGMouseButton, CGRectMakeWithDictionaryRepresentation, CGScrollEventUnit,
-    CGSessionCopyCurrentDictionary, CGWindowListCopyWindowInfo, CGWindowListOption,
+    kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowNumber, CGDisplayBounds, CGEvent, CGEventField,
+    CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton,
+    CGRectMakeWithDictionaryRepresentation, CGScrollEventUnit, CGSessionCopyCurrentDictionary,
+    CGWindowListCopyWindowInfo, CGWindowListOption,
 };
 use objc2_foundation::NSObjectProtocol as _;
 use objc2_screen_capture_kit::{SCContentFilter, SCShareableContentStyle};
@@ -562,12 +564,43 @@ fn take(carry: &mut f64, amount: f64) -> i32 {
 
 // ── CGEvent ──
 
-/// 生成時に付くフラグ（SecondaryFn・NumericPad・左右のビットなど）を消さないよう、置き換えず足す。
-fn add_flags(event: &CGEvent, flags: CGEventFlags) {
+/// fn（🌐）を本来持つキー。矢印・Help・Home・End・PgUp・PgDn・Fwd Delete・F1〜F20。
+fn has_native_fn(vk: u16) -> bool {
+    matches!(
+        vk,
+        0x72..=0x7E
+            | 0x60..=0x65
+            | 0x67
+            | 0x69
+            | 0x6A
+            | 0x6B
+            | 0x6D
+            | 0x6F
+            | 0x71
+            | 0x40
+            | 0x4F
+            | 0x50
+            | 0x5A
+    )
+}
+
+/// 生成時のフラグ（NumericPad・左右のビットなど）は消さずに、こちらの修飾を足す。
+/// ★ fn（SecondaryFn）は、本来持つキーにだけ残す。生成時のフラグはホストの今の状態を引き継ぐことがあり、
+///   fn が残ると文字キーが 🌐 のショートカット（🌐E で絵文字と記号、🌐D で音声入力）になる。
+fn merged_flags(created: u64, ours: u64, native_fn: bool) -> u64 {
+    let fn_bit = CGEventFlags::MaskSecondaryFn.0;
+    let keep = if native_fn { created & fn_bit } else { 0 };
+    (created & !fn_bit) | keep | ours
+}
+
+/// フラグを付ける。本来持たない fn を外したら `true`。
+fn add_flags(event: &CGEvent, flags: CGEventFlags, native_fn: bool) -> bool {
+    let created = CGEvent::flags(Some(event)).0;
     CGEvent::set_flags(
         Some(event),
-        CGEventFlags(CGEvent::flags(Some(event)).0 | flags.0),
+        CGEventFlags(merged_flags(created, flags.0, native_fn)),
     );
+    !native_fn && created & CGEventFlags::MaskSecondaryFn.0 != 0
 }
 
 fn post_action(action: Action, at: Point, flags: CGEventFlags) {
@@ -589,26 +622,28 @@ fn post_action(action: Action, at: Point, flags: CGEventFlags) {
     if let Some(n) = click {
         CGEvent::set_integer_value_field(Some(&event), CGEventField::MouseEventClickState, n);
     }
-    add_flags(&event, flags);
+    add_flags(&event, flags, false);
     CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
 }
 
-fn post_key(key: KeyEvent) {
+/// 本来持たない fn を外したら `true`（ホストに fn が残っている印）。
+fn post_key(key: KeyEvent) -> bool {
     let Some(event) = CGEvent::new_keyboard_event(None, key.vk, key.down) else {
-        return;
+        return false;
     };
-    add_flags(&event, key.flags);
+    let dropped = add_flags(&event, key.flags, has_native_fn(key.vk));
     if key.repeat {
         CGEvent::set_integer_value_field(Some(&event), CGEventField::KeyboardEventAutorepeat, 1);
     }
     CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+    dropped
 }
 
 fn post_scroll(vertical: i32, horizontal: i32, flags: CGEventFlags) {
     if let Some(event) =
         CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 2, vertical, horizontal, 0)
     {
-        add_flags(&event, flags);
+        add_flags(&event, flags, false);
         CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
     }
 }
@@ -634,16 +669,98 @@ pub(super) fn bounds(target: Target) -> Option<Rect> {
             if list.count() == 0 {
                 return None;
             }
-            let info = (list.value_at_index(0) as *const CFDictionary).as_ref()?;
-            let dict = (info.value(kCGWindowBounds as *const CFString as *const c_void)
-                as *const CFDictionary)
-                .as_ref()?;
-            let mut rect = CGRect::default();
-            CGRectMakeWithDictionaryRepresentation(Some(dict), &mut rect)
-                .then(|| Rect::from_cg(rect))?
+            rect_of((list.value_at_index(0) as *const CFDictionary).as_ref()?)
         },
         Target::Unknown => None,
     }
+}
+
+fn rect_of(info: &CFDictionary) -> Option<Rect> {
+    let dict = unsafe {
+        (info.value(kCGWindowBounds as *const CFString as *const c_void) as *const CFDictionary)
+            .as_ref()?
+    };
+    let mut rect = CGRect::default();
+    unsafe { CGRectMakeWithDictionaryRepresentation(Some(dict), &mut rect) }
+        .then(|| Rect::from_cg(rect))?
+}
+
+/// ウインドウの矩形と、画面に出ているか。閉じられていれば `None`。
+/// ★ 最小化・隠したウインドウは `OptionIncludingWindow` では引けないので、全ウインドウの一覧から探す。
+pub(super) fn window_state(id: u32) -> Option<(Option<Rect>, bool)> {
+    let list = CGWindowListCopyWindowInfo(CGWindowListOption::OptionAll, 0)?;
+    (0..list.count()).find_map(|i| unsafe {
+        let info = (list.value_at_index(i) as *const CFDictionary).as_ref()?;
+        let number = (info.value(kCGWindowNumber as *const CFString as *const c_void)
+            as *const CFNumber)
+            .as_ref()?
+            .as_i64()?;
+        (number == id as i64).then(|| {
+            let on_screen = (info.value(kCGWindowIsOnscreen as *const CFString as *const c_void)
+                as *const CFBoolean)
+                .as_ref()
+                .is_some_and(|b| b.as_bool());
+            (rect_of(info), on_screen)
+        })
+    })
+}
+
+/// 画面から消えた共有中のウインドウを戻す。消えている間は映像が来ない。
+/// 戻せる・戻る途中・別の Space にある・最小化と閉じたのを見分けられないときは `true`。
+/// `false` は、閉じたのに捨てずに残っているウインドウや、裏に回ったタブ。
+pub(super) fn restore(target: Target) -> bool {
+    let Target::Window { id, pid } = target else {
+        return false;
+    };
+    let hidden = autoreleasepool(|_| {
+        NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+            .filter(|app| app.isHidden())
+            .map(|app| app.unhide())
+            .is_some()
+    });
+    keeps_window(hidden, || super::ax::unminimize(pid, id), || ordered_in(id))
+}
+
+/// 画面から消えて見える窓を、共有に残すか。
+/// AX が使えない（最小化と閉じたのを見分けられない）・別の Space にある窓は残す。
+/// AX の窓の一覧にも無く、どの Space でも前に出ていない窓だけが閉じられたものとして `false`。
+fn keeps_window(
+    hidden: bool,
+    ax: impl FnOnce() -> Option<bool>,
+    ordered_in: impl FnOnce() -> bool,
+) -> bool {
+    hidden
+        || match ax() {
+            None | Some(true) => true,
+            Some(false) => ordered_in(),
+        }
+}
+
+type MainConnection = unsafe extern "C" fn() -> i32;
+type WindowIsOrderedIn = unsafe extern "C" fn(i32, u32, *mut u8) -> i32;
+
+/// 窓がいずれかの Space で前に出ているか（非公開 API）。引けない・失敗したときは `true`。
+fn ordered_in(id: u32) -> bool {
+    static F: OnceLock<Option<(MainConnection, WindowIsOrderedIn)>> = OnceLock::new();
+    let f = F.get_or_init(|| {
+        let sym = |a: &CStr, b: &CStr| super::audio::symbol(a).or_else(|| super::audio::symbol(b));
+        let conn = sym(c"CGSMainConnectionID", c"SLSMainConnectionID")?;
+        let ordered = sym(c"CGSWindowIsOrderedIn", c"SLSWindowIsOrderedIn")?;
+        // SAFETY: 実在するシンボルの型を、呼び側の宣言と揃えて読み替える。
+        Some(unsafe {
+            (
+                std::mem::transmute::<*mut c_void, MainConnection>(conn.as_ptr()),
+                std::mem::transmute::<*mut c_void, WindowIsOrderedIn>(ordered.as_ptr()),
+            )
+        })
+    });
+    let Some((conn, ordered)) = f else {
+        return true;
+    };
+    let mut flag = 0u8;
+    // SAFETY: 出力は有効な u8 へ。
+    let status = unsafe { ordered(conn(), id, &mut flag) };
+    status != 0 || flag != 0
 }
 
 fn screen_locked() -> bool {
@@ -658,35 +775,46 @@ fn screen_locked() -> bool {
     }
 }
 
-/// 共有しているウインドウのアプリを前面に出す。`force` でなければ、前面に居るときは何もしない。
+/// 共有しているウインドウが前面か。AX で窓を判定できないときはアプリ単位。
+fn is_front(app: &NSRunningApplication, id: u32) -> bool {
+    app.isActive() && super::ax::is_focused(app.processIdentifier(), id).unwrap_or(true)
+}
+
+/// 共有しているウインドウを前面に出す。`force` でなければ、前面に居るときは何もしない。
 /// 前面化を依頼したら true。
-// ponytail: アプリ単位で前面に出すだけで、複数の窓を持つアプリでは対象の窓が奥に残りうる。
+// ponytail: AX で窓を引けないとき（許可が無い・別の Space など）はアプリ単位で、対象の窓が奥に残りうる。
 fn bring_to_front(target: Target, force: bool) -> bool {
-    let Target::Window { pid, .. } = target else {
+    let Target::Window { id, pid } = target else {
         return false;
     };
     autoreleasepool(|_| {
         let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else {
             return false;
         };
-        if force || !app.isActive() {
-            app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
-            return true;
+        if !force && is_front(&app, id) {
+            return false;
         }
-        false
+        // 窓を先に出せたなら、アプリの他の窓までは引き上げない
+        let options = if super::ax::raise(pid, id) {
+            NSApplicationActivationOptions::empty()
+        } else {
+            NSApplicationActivationOptions::ActivateAllWindows
+        };
+        app.activateWithOptions(options);
+        true
     })
 }
 
-/// 前面化の依頼は戻るだけなので、キーは前面のアプリに届くまで待ってから入れる。上限つき。
+/// 前面化の依頼は戻るだけなので、キーは対象の窓が前面に来るまで待ってから入れる。上限つき。
 fn wait_until_active(target: Target) {
-    let Target::Window { pid, .. } = target else {
+    let Target::Window { id, pid } = target else {
         return;
     };
     let start = Instant::now();
     while start.elapsed() < FRONT_WAIT_MAX {
         let active = autoreleasepool(|_| {
             NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
-                .is_none_or(|app| app.isActive())
+                .is_none_or(|app| is_front(&app, id))
         });
         if active {
             return;
@@ -754,7 +882,9 @@ impl Hub {
         // キーは差分なので、解放を捨てると Mac で押されたまま残る。ゲートに依らず通す。
         if let Input::Key { code, down: false } = input {
             if let Some(key) = session.key(code, false) {
-                post_key(key);
+                if post_key(key) {
+                    self.key_fn_dropped(key.vk);
+                }
             }
             return;
         }
@@ -804,7 +934,9 @@ impl Hub {
                 }
                 *front_checked = Some(Instant::now());
             }
-            post_key(key);
+            if post_key(key) {
+                self.key_fn_dropped(key.vk);
+            }
             return;
         }
         let Some(rect) = bounds(target) else {
@@ -880,7 +1012,16 @@ impl Hub {
         }
         // キーの解放はゲートに依らず投げる（未許可の間は OS が捨てるだけ）
         for key in keys {
-            post_key(key);
+            let _ = post_key(key);
+        }
+    }
+
+    /// 本来持たない fn を付けたキーを作ってしまったとき。ホストに fn が残っている印なので、接続ごとに 1 回残す。
+    fn key_fn_dropped(&self, vk: u16) {
+        if !self.key_fn_logged.swap(true, Ordering::SeqCst) {
+            self.log(&format!(
+                "Dropped the fn flag that the host added to a key event: vk=0x{vk:02X}"
+            ));
         }
     }
 
@@ -1220,6 +1361,24 @@ mod tests {
     }
 
     #[test]
+    fn fn_flag_kept_only_on_native_keys() {
+        let fn_bit = CGEventFlags::MaskSecondaryFn.0;
+        let shift = CGEventFlags::MaskShift.0;
+        let pad = CGEventFlags::MaskNumericPad.0;
+        // E（0x0E）に引き継いだ fn は外し、修飾と生成時のほかのビットは残す
+        assert!(!has_native_fn(0x0E));
+        assert_eq!(merged_flags(fn_bit | 0x100, shift, false), 0x100 | shift);
+        // ← は fn と NumericPad を持ったまま
+        assert!(has_native_fn(0x7B));
+        assert_eq!(merged_flags(fn_bit | pad, 0, true), fn_bit | pad);
+        // F1・Home・Fwd Delete・F20 は持つ。英数・かなは持たない
+        assert!([0x7A, 0x73, 0x75, 0x5A, 0x71]
+            .iter()
+            .all(|vk| has_native_fn(*vk)));
+        assert!(!has_native_fn(0x66) && !has_native_fn(0x68));
+    }
+
+    #[test]
     fn key_down_up_and_repeat() {
         let mut s = Session::default();
         let e = s.key(30, true).unwrap();
@@ -1309,5 +1468,15 @@ mod tests {
         assert!(s.flags().is_empty());
         assert_eq!(s.release_keys(), vec![]);
         assert_eq!(s.key(30, false), None);
+    }
+
+    #[test]
+    fn closed_window_is_dropped_only_when_nothing_explains_its_absence() {
+        let never = || -> Option<bool> { panic!("not asked") };
+        assert!(keeps_window(true, never, || panic!("not asked")));
+        assert!(keeps_window(false, || None, || panic!("not asked")));
+        assert!(keeps_window(false, || Some(true), || panic!("not asked")));
+        assert!(keeps_window(false, || Some(false), || true));
+        assert!(!keeps_window(false, || Some(false), || false));
     }
 }

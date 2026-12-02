@@ -1,0 +1,170 @@
+using System;
+using UnityEngine;
+
+namespace ChatterMascot.Xr
+{
+    [Serializable]
+    public sealed class ShareWindow
+    {
+        public long id;
+        public string title;
+    }
+
+    [Serializable]
+    public sealed class ShareApp
+    {
+        public string name;
+        public string icon;
+        /// <summary>開くためのバンドル ID。空なら開けない。</summary>
+        public string app;
+        public ShareWindow[] windows;
+    }
+
+    /// <summary>ホストが送るアプリとウインドウの一覧（種別 11 の本文。→ docs/protocol.md「共有するウインドウを選ぶ」）。</summary>
+    [Serializable]
+    public sealed class ShareWindowList
+    {
+        public bool denied;
+        public ShareApp[] apps;
+    }
+
+    /// <summary>ホストとの繋がりの、共有パネルから見た区別。</summary>
+    public enum ShareLink
+    {
+        Disconnected,
+        Connected,
+        Sharing,
+    }
+
+    /// <summary>
+    /// 共有するウインドウを選ぶパネルの、描画に依存しない部分。<b>純粋関数。</b>
+    /// 座標は、棚の左上を原点に右・下を正とするピクセル。
+    /// </summary>
+    public static class XrShareRules
+    {
+        // ScreenReceiver の状態定数
+        private const int ReadyState = 3;
+        private const int StreamingState = 4;
+        private const int ConnectedState = 6;
+
+        public static ShareLink LinkOf(int receiverState)
+        {
+            if (receiverState == ReadyState || receiverState == StreamingState) return ShareLink.Sharing;
+            return receiverState == ConnectedState ? ShareLink.Connected : ShareLink.Disconnected;
+        }
+
+        /// <summary>
+        /// 一覧を読む。壊れた本文は null。欠けたキーは空として扱う（ウインドウの無いアプリも残す）。
+        /// </summary>
+        public static ShareWindowList Parse(string json)
+        {
+            if (string.IsNullOrEmpty(json)) return null;
+
+            ShareWindowList list;
+            try
+            {
+                list = JsonUtility.FromJson<ShareWindowList>(json);
+            }
+            catch (ArgumentException)
+            {
+                return null;
+            }
+            if (list == null) return null;
+
+            var apps = new System.Collections.Generic.List<ShareApp>();
+            foreach (var app in list.apps ?? new ShareApp[0])
+            {
+                if (app == null) continue;
+                app.windows = app.windows ?? new ShareWindow[0];
+                app.app = app.app ?? "";
+                app.name = app.name ?? "";
+                app.icon = app.icon ?? "";
+                foreach (var window in app.windows)
+                {
+                    if (window != null) window.title = window.title ?? "";
+                }
+                apps.Add(app);
+            }
+            list.apps = apps.ToArray();
+            return list;
+        }
+
+        /// <summary>アプリを開く依頼の、その後の成り行き。</summary>
+        public enum OpenOutcome
+        {
+            Waiting,
+            Started,
+            TimedOut,
+        }
+
+        /// <summary>依頼の時点から hello が増えていれば始まり、増えないまま <paramref name="timeout"/> 秒経てば時間切れ。</summary>
+        // ponytail: 依頼と結果を結びつける種別が無いので、待つ間に別の理由の hello（共有中のウインドウの大きさの変化・繋ぎ直し・ピッカーでの選び直し）が来ても「始まった」とみなす。きっちり分けるなら、プロトコルで依頼に応える
+        public static OpenOutcome OpenProgress(int helloAtRequest, int helloNow, float elapsed, float timeout)
+        {
+            if (helloNow != helloAtRequest) return OpenOutcome.Started;
+            return elapsed >= timeout ? OpenOutcome.TimedOut : OpenOutcome.Waiting;
+        }
+
+        /// <summary>
+        /// ウインドウの行の表示名。タイトルが空ならアプリ名と通し番号（1 始まり）。
+        /// </summary>
+        public static string WindowLabel(string appName, string title, int index)
+        {
+            return string.IsNullOrWhiteSpace(title) ? appName + " " + (index + 1) : title;
+        }
+
+        /// <summary>
+        /// <paramref name="measure"/>（文字列の描画幅）が <paramref name="maxWidth"/> に収まるよう、末尾を「…」に置き換える。
+        /// 収まるならそのまま返す。
+        /// </summary>
+        public static string Ellipsize(string text, float maxWidth, Func<string, float> measure)
+        {
+            if (string.IsNullOrEmpty(text) || measure(text) <= maxWidth) return text;
+
+            var low = 0;
+            var high = text.Length;
+            while (low < high)
+            {
+                var mid = (low + high + 1) / 2;
+                if (measure(text.Substring(0, mid) + "…") <= maxWidth) low = mid;
+                else high = mid - 1;
+            }
+            // サロゲートペアを割らない
+            if (low > 0 && char.IsHighSurrogate(text[low - 1])) low--;
+            return text.Substring(0, low) + "…";
+        }
+
+        /// <summary>棚の 1 行に並ぶ数。幅に 1 つも入らなくても 1。</summary>
+        public static int Columns(float width, float cellWidth)
+        {
+            return Mathf.Max(1, Mathf.FloorToInt(width / cellWidth));
+        }
+
+        public static int Rows(int count, int columns)
+        {
+            return count <= 0 ? 0 : (count + columns - 1) / columns;
+        }
+
+        /// <summary>セル <paramref name="index"/> の左上。各行は棚の幅の中で左右中央に寄せる。</summary>
+        public static Vector2 CellOrigin(int index, int columns, float width, float cellWidth, float cellHeight)
+        {
+            var margin = (width - columns * cellWidth) * 0.5f;
+            return new Vector2(margin + index % columns * cellWidth, index / columns * cellHeight);
+        }
+
+        /// <summary>点が指すセルの番号。セルの外・個数を超えた空きは -1。</summary>
+        public static int HitIndex(Vector2 point, int count, int columns, float width, float cellWidth, float cellHeight)
+        {
+            var margin = (width - columns * cellWidth) * 0.5f;
+            var x = point.x - margin;
+            if (x < 0f || point.y < 0f) return -1;
+
+            var column = Mathf.FloorToInt(x / cellWidth);
+            var row = Mathf.FloorToInt(point.y / cellHeight);
+            if (column >= columns) return -1;
+
+            var index = row * columns + column;
+            return index < count ? index : -1;
+        }
+    }
+}

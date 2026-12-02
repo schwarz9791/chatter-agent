@@ -32,17 +32,6 @@ namespace ChatterMascot.Xr
         private const float WidthPixels = 480f;
         private const float PixelsToMeters = WidthMeters / WidthPixels;
 
-        private const float DistanceMeters = 0.5f;
-
-        /// <summary>
-        /// パネルの高さの上限（メートル）。項目が増えて超えるときは、パネル全体を縮めて収める。
-        /// ★ グラスの表示視野は狭く、下へ伸ばすと視野から外れるうえ、机などの面にめり込む。
-        /// </summary>
-        private const float MaxHeightMeters = 0.3f;
-
-        /// <summary>正面へ戻すときの寄せの速さ（1/秒）。既定値。</summary>
-        private const float FollowRate = 6f;
-
         private const float PaddingPixels = 20f;
         private const float RowHeightPixels = 44f;
         private const float RowSpacingPixels = 10f;
@@ -170,13 +159,7 @@ namespace ChatterMascot.Xr
 
         private bool _built;
 
-        /// <summary>パネルの中心を置く位置。</summary>
-        private Vector3 _center;
-
-        private Transform _userCamera;
-
-        /// <summary>視線の正面へ戻している最中か（→ <see cref="XrMenuRules.ShouldFollowPanel"/>）。</summary>
-        private bool _following;
+        private XrPanelPlacement _placement;
 
         public void Open(Transform userCamera, string closeLabel, IReadOnlyList<SettingSpec> items)
         {
@@ -186,7 +169,7 @@ namespace ChatterMascot.Xr
             IsOpen = true;
             gameObject.SetActive(true);
             Rebuild(items);
-            Place(userCamera);
+            _placement.Place(userCamera);
         }
 
         /// <summary>開いている間に項目を更新する。閉じていれば何もしない。</summary>
@@ -262,79 +245,15 @@ namespace ChatterMascot.Xr
 
         // ── 置き場所 ───────────────────────────────────────────
 
-        /// <summary>視線の正面に、中心を合わせてカメラの方へ向けて置く。</summary>
-        private void Place(Transform userCamera)
-        {
-            _userCamera = userCamera;
-            _following = false;
-            if (userCamera == null) return;
-
-            _center = GazeTarget(userCamera);
-            Face(userCamera);
-            Fit();
-        }
-
-        /// <summary>
-        /// 視線から大きく外れたら、正面へ寄せて戻す（→ <see cref="XrMenuRules.ShouldFollowPanel"/>）。
-        /// ★ グラスの表示視野は狭く、固定したままだと少し視線を動かしただけで見失う。
-        /// </summary>
         private void LateUpdate()
         {
-            if (!IsOpen || _userCamera == null) return;
-
-            var degrees = Vector3.Angle(_userCamera.forward, _center - _userCamera.position);
-            _following = XrMenuRules.ShouldFollowPanel(_following, degrees);
-            if (!_following) return;
-
-            var t = 1f - Mathf.Exp(-FollowRate * Time.unscaledDeltaTime);
-            _center = Vector3.Lerp(_center, GazeTarget(_userCamera), t);
-            Face(_userCamera);
-            Fit();
-        }
-
-        private static Vector3 GazeTarget(Transform userCamera) =>
-            userCamera.position + userCamera.forward * DistanceMeters;
-
-        /// <summary>カメラから見て正対させる。傾き（ロール）は持ち込まず、上は常にワールドの上。</summary>
-        private void Face(Transform userCamera)
-        {
-            var toPanel = _center - userCamera.position;
-            if (toPanel.sqrMagnitude > 0f) transform.rotation = Quaternion.LookRotation(toPanel, Vector3.up);
-        }
-
-        /// <summary>
-        /// 高さが <see cref="MaxHeightMeters"/> に収まる縮尺にして、中心を <see cref="_center"/> に合わせる。
-        /// ★ pivot が左上（下記 EnsureBuilt）なので、中心から半幅・半高ぶんずらした所に置く。
-        /// </summary>
-        private void Fit()
-        {
-            var size = _panelRect.sizeDelta;
-            var scale = Mathf.Min(PixelsToMeters, MaxHeightMeters / size.y);
-            transform.localScale = Vector3.one * scale;
-            transform.position = _center - transform.right * (size.x * scale / 2f) + transform.up * (size.y * scale / 2f);
+            if (IsOpen) _placement.Follow();
         }
 
         // ── 当たり判定 ─────────────────────────────────────────
-        // ★ レイとの交点はワールド座標の往復（TransformPoint / InverseTransformPoint）で求める。
-        //   pivot・anchor の解釈を自分で追わなくても、実際の Transform 階層がそのまま答えになる。
 
-        /// <summary>
-        /// レイとパネル平面の交点を、パネル自身のローカル座標とワールド座標で返す。矩形の外なら false。
-        /// </summary>
-        private bool TryLocalPoint(Ray ray, out Vector2 local, out Vector3 worldPoint)
-        {
-            local = default;
-            worldPoint = default;
-
-            var plane = new Plane(transform.forward, transform.position);
-            if (!plane.Raycast(ray, out var enter)) return false;
-
-            worldPoint = ray.GetPoint(enter);
-            var localPoint = transform.InverseTransformPoint(worldPoint);
-            local = new Vector2(localPoint.x, localPoint.y);
-
-            return _panelRect.rect.Contains(local);
-        }
+        private bool TryLocalPoint(Ray ray, out Vector2 local, out Vector3 worldPoint) =>
+            _placement.TryLocalPoint(ray, out local, out worldPoint);
 
         /// <summary>パネルのローカル座標を、ある行のローカル座標へ変換する。行の矩形の外なら false。</summary>
         private bool TryRowLocalPoint(RectTransform rect, Vector2 panelLocal, out Vector2 rowLocal)
@@ -545,6 +464,7 @@ namespace ChatterMascot.Xr
             //   「上から積む」レイアウトの計算が素直になる（Place で見た目だけ中央へ補正する）
             _panelRect.pivot = new Vector2(0f, 1f);
             _panelRect.sizeDelta = new Vector2(WidthPixels, RowHeightPixels + PaddingPixels * 2f);
+            _placement = new XrPanelPlacement(_panelRect, PixelsToMeters);
 
             _canvas = GetComponent<Canvas>();
             _canvas.renderMode = RenderMode.WorldSpace;
@@ -589,7 +509,7 @@ namespace ChatterMascot.Xr
             foreach (var spec in items) y = BuildRow(spec, y);
 
             _panelRect.sizeDelta = new Vector2(WidthPixels, PaddingPixels - y);
-            Fit();
+            _placement.Fit();
         }
 
         private static string Signature(IReadOnlyList<SettingSpec> items)
@@ -871,7 +791,7 @@ namespace ChatterMascot.Xr
             return rect;
         }
 
-        private static Text BuildText(
+        internal static Text BuildText(
             RectTransform parent, Vector2 anchorMin, Vector2 anchorMax, TextAnchor alignment, float fontSize, Color color)
         {
             var go = new GameObject("Text", typeof(RectTransform));

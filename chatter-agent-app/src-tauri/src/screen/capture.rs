@@ -53,7 +53,7 @@ fn describe(error: &NSError) -> String {
 }
 
 /// 取得とエンコードのスレッドを跨いで持つ Objective-C / CF のオブジェクト。
-struct Unsync<T>(T);
+pub(super) struct Unsync<T>(pub(super) T);
 unsafe impl<T> Send for Unsync<T> {}
 unsafe impl<T> Sync for Unsync<T> {}
 
@@ -83,7 +83,9 @@ define_class!(
             filter: &SCContentFilter,
             _stream: Option<&SCStream>,
         ) {
-            let _ = catch_unwind(AssertUnwindSafe(|| self.ivars().inner.selected(filter)));
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                self.ivars().inner.selected(filter, None)
+            }));
         }
 
         #[unsafe(method(contentSharingPickerStartDidFailWithError:))]
@@ -92,8 +94,7 @@ define_class!(
             let _ = catch_unwind(AssertUnwindSafe(|| {
                 self.ivars()
                     .inner
-                    .hub
-                    .capture_ended(Some(format!("picker failed: {msg}")))
+                    .ended(Some(format!("picker failed: {msg}")))
             }));
         }
     }
@@ -121,9 +122,14 @@ define_class!(
             if iv.generation != iv.inner.generation.load(Ordering::SeqCst) {
                 return;
             }
-            let reason = (error.code() != SCStreamErrorCode::UserStopped.0)
-                .then(|| format!("stream stopped: {}", describe(error)));
-            let _ = catch_unwind(AssertUnwindSafe(|| iv.inner.hub.capture_ended(reason)));
+            // 利用者の操作（メニューから止めた・共有中のウインドウを閉じた）は警告しない
+            let user = [
+                SCStreamErrorCode::UserStopped.0,
+                SCStreamErrorCode::NoCaptureSource.0,
+            ]
+            .contains(&error.code());
+            let reason = (!user).then(|| format!("stream stopped: {}", describe(error)));
+            let _ = catch_unwind(AssertUnwindSafe(|| iv.inner.ended(reason)));
         }
     }
 );
@@ -362,7 +368,7 @@ struct Objects {
     handler: Option<Unsync<Retained<Handler>>>,
 }
 
-struct Inner {
+pub(crate) struct Inner {
     hub: Arc<Hub>,
     objects: Mutex<Objects>,
     generation: AtomicU64,
@@ -394,6 +400,11 @@ impl Capture {
         }
     }
 
+    /// この取得が、`inner` を持つものか。
+    pub(super) fn owns(&self, inner: &Arc<Inner>) -> bool {
+        Arc::ptr_eq(&self.inner, inner)
+    }
+
     /// ピッカーを出す。
     pub fn present(&self) {
         let inner = self.inner.clone();
@@ -411,6 +422,11 @@ impl Capture {
             lock(&inner.objects).observer = Some(Unsync(observer));
             picker.present();
         });
+    }
+
+    /// ピッカーを介さず、与えられたフィルターで取得を始める。対象は呼び側が知っているものを渡す。
+    pub fn start_with(&self, filter: &SCContentFilter, target: Target) {
+        self.inner.selected(filter, Some(target));
     }
 
     pub fn stop(&self) {
@@ -449,10 +465,15 @@ impl Inner {
         }
     }
 
-    fn picker_cancelled(&self) {
+    /// 共有を終える。この取得が今の共有でなければ何もしない。
+    fn ended(self: &Arc<Self>, reason: Option<String>) {
+        self.hub.capture_ended(self, reason);
+    }
+
+    fn picker_cancelled(self: &Arc<Self>) {
         // 選び直しをやめただけなら、映している内容はそのまま。
         if !self.streaming.load(Ordering::SeqCst) {
-            self.hub.capture_ended(None);
+            self.ended(None);
         }
     }
 
@@ -505,22 +526,27 @@ impl Inner {
         *lock(&self.latest) = None;
     }
 
-    fn selected(self: &Arc<Self>, filter: &SCContentFilter) {
+    fn selected(self: &Arc<Self>, filter: &SCContentFilter, known: Option<Target>) {
         self.stop_stream();
         let (rect, scale) = unsafe { (filter.contentRect(), filter.pointPixelScale() as f64) };
         let (w, h) = wire::fit_size(
             (rect.size.width * scale).max(0.0) as u32,
             (rect.size.height * scale).max(0.0) as u32,
         );
-        let target = Target::of(filter);
+        let target = known.unwrap_or_else(|| Target::of(filter));
         if !self
             .hub
-            .selected(w, h, super::mic::Shared::of(filter), target)
+            .selected(self, w, h, super::mic::Shared::of(filter), target)
         {
             return;
         }
         match self.start(filter, w, h) {
             Ok(generation) => {
+                // 開始の間に別の共有へ置き換わっていたら、始めたぶんを止める
+                if !self.hub.is_current(self) {
+                    self.stop_stream();
+                    return;
+                }
                 self.streaming.store(true, Ordering::SeqCst);
                 // ponytail: 点から画素への倍率は選んだ時のまま固定で、密度の違う画面へ窓を動かしても追わない。
                 // ponytail: 画面の共有はディスプレイのモード変更に追従しない。
@@ -528,11 +554,12 @@ impl Inner {
                     self.watch_resize(generation, target, scale, (w, h));
                 }
             }
-            Err(e) => self.hub.capture_ended(Some(e)),
+            Err(e) => self.ended(Some(e)),
         }
     }
 
     /// 窓の大きさが 2 回続けて変わったままなら、接続を切らずに映像の大きさを替える。
+    /// 窓が 2 回続けて見つからなければ、閉じられたものとして共有を終える。
     fn watch_resize(
         self: &Arc<Self>,
         generation: u64,
@@ -540,19 +567,35 @@ impl Inner {
         scale: f64,
         mut current: (u32, u32),
     ) {
+        let Target::Window { id, pid } = target else {
+            return;
+        };
         let inner = self.clone();
         thread::spawn(move || {
             let mut previous = None;
+            let mut gone = 0;
             while inner.generation.load(Ordering::SeqCst) == generation {
                 thread::sleep(RESIZE_POLL);
-                let Some(rect) = super::control::bounds(target) else {
+                // 閉じられた・戻せない形で画面から消えたら、共有を終える。消えている間の大きさは追わない
+                let state = super::control::window_state(id);
+                let visible = matches!(state, Some((_, true)));
+                if !visible {
                     previous = None;
+                    let recoverable = state.is_some() && super::control::restore(target);
+                    gone = if recoverable { 0 } else { gone + 1 };
+                    if gone >= 2 && inner.generation.load(Ordering::SeqCst) == generation {
+                        inner.ended(None);
+                        return;
+                    }
+                    continue;
+                }
+                gone = 0;
+                let Some((Some(rect), _)) = state else {
                     continue;
                 };
-                let seen = wire::fit_size(
-                    (rect.w * scale).max(0.0) as u32,
-                    (rect.h * scale).max(0.0) as u32,
-                );
+                // Mission Control の間は `kCGWindowBounds` が縮小表示の大きさになるので、引ければ AX の大きさを使う
+                let (w, h) = super::ax::size(pid, id).unwrap_or((rect.w, rect.h));
+                let seen = wire::fit_size((w * scale).max(0.0) as u32, (h * scale).max(0.0) as u32);
                 if wire::resize_due(current, previous, seen) {
                     if !inner.resize(generation, seen.0, seen.1) {
                         return;
@@ -577,7 +620,7 @@ impl Inner {
             Ok(enc) => *encoder = Some(enc),
             Err(e) => {
                 drop(encoder);
-                self.hub.capture_ended(Some(e));
+                self.ended(Some(e));
                 return false;
             }
         }
@@ -594,10 +637,7 @@ impl Inner {
                 if let Some(e) = unsafe { err.as_ref() } {
                     // 映像が止まったままになるので共有を終える。選び直しで別の stream になっていれば関係ない
                     if inner.generation.load(Ordering::SeqCst) == generation {
-                        inner.hub.capture_ended(Some(format!(
-                            "updateConfiguration failed: {}",
-                            describe(e)
-                        )));
+                        inner.ended(Some(format!("updateConfiguration failed: {}", describe(e))));
                     }
                 }
             });
@@ -628,10 +668,12 @@ impl Inner {
                     Some(&queue),
                 )
                 .map_err(|e| format!("addStreamOutput failed: {}", describe(&e)))?;
-            let hub = self.hub.clone();
+            let inner = self.clone();
             let started = RcBlock::new(move |err: *mut NSError| {
                 if let Some(e) = err.as_ref() {
-                    hub.capture_ended(Some(format!("startCapture failed: {}", describe(e))));
+                    if inner.generation.load(Ordering::SeqCst) == generation {
+                        inner.ended(Some(format!("startCapture failed: {}", describe(e))));
+                    }
                 }
             });
             stream.startCaptureWithCompletionHandler(Some(&started));

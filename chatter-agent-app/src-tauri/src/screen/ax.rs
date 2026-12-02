@@ -1,0 +1,205 @@
+//! アクセシビリティ API でウインドウ単位に前面へ出す・最小化を戻す。
+//!
+//! CGWindowID との対応づけに非公開の `_AXUIElementGetWindow` を使うので、`dlsym` で引く。
+//! 無い・許可が無い・窓が引けないときは `None` / `false` を返し、呼び側がアプリ単位へ戻る。
+
+use std::ffi::{c_void, CStr};
+use std::ptr::NonNull;
+use std::sync::OnceLock;
+
+use objc2_core_foundation::{CFArray, CFBoolean, CFRetained, CFString, CFType, CGSize};
+
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    fn AXUIElementCreateApplication(pid: i32) -> *const CFType;
+    fn AXUIElementCopyAttributeValue(
+        element: *const CFType,
+        attribute: *const CFString,
+        value: *mut *const CFType,
+    ) -> i32;
+    fn AXUIElementSetAttributeValue(
+        element: *const CFType,
+        attribute: *const CFString,
+        value: *const CFType,
+    ) -> i32;
+    fn AXUIElementPerformAction(element: *const CFType, action: *const CFString) -> i32;
+    fn AXUIElementSetMessagingTimeout(element: *const CFType, seconds: f32) -> i32;
+    fn AXUIElementCreateSystemWide() -> *const CFType;
+    fn AXValueGetValue(value: *const CFType, kind: u32, out: *mut c_void) -> u8;
+}
+
+/// `kAXValueCGSizeType`
+const AX_VALUE_CG_SIZE: u32 = 2;
+
+type GetWindow = unsafe extern "C" fn(*const CFType, *mut u32) -> i32;
+
+/// 応答しないアプリで読み取りスレッドを長く止めない。
+const MESSAGING_TIMEOUT_SECS: f32 = 0.25;
+
+fn get_window() -> Option<GetWindow> {
+    static F: OnceLock<Option<GetWindow>> = OnceLock::new();
+    *F.get_or_init(|| {
+        let ptr = super::audio::symbol(c"_AXUIElementGetWindow")?;
+        // SAFETY: 実在するシンボルの型を、呼び側の宣言と揃えて読み替える。
+        Some(unsafe { std::mem::transmute::<*mut c_void, GetWindow>(ptr.as_ptr()) })
+    })
+}
+
+fn cf(s: &CStr) -> CFRetained<CFString> {
+    CFString::from_str(&s.to_string_lossy())
+}
+
+fn copy(element: &CFType, attribute: &CStr) -> Option<CFRetained<CFType>> {
+    let name = cf(attribute);
+    let mut out: *const CFType = std::ptr::null();
+    // SAFETY: 出力は Copy 規則で +1 の値。失敗時は書かれない。
+    let status = unsafe { AXUIElementCopyAttributeValue(element, &*name, &mut out) };
+    if status != 0 {
+        return None;
+    }
+    NonNull::new(out as *mut CFType).map(|p| unsafe { CFRetained::from_raw(p) })
+}
+
+fn id_of(window: &CFType) -> Option<u32> {
+    let f = get_window()?;
+    let mut id = 0u32;
+    // SAFETY: AXUIElement を渡し、出力は有効な u32 へ。
+    (unsafe { f(window, &mut id) } == 0).then_some(id)
+}
+
+fn is_minimized(window: &CFType) -> bool {
+    copy(window, c"AXMinimized").is_some_and(|v| {
+        v.downcast_ref::<CFBoolean>()
+            .is_some_and(|b: &CFBoolean| b.as_bool())
+    })
+}
+
+/// システム全体の要素に掛けた値が、プロセス内のすべての AX 呼び出しに効く。
+fn set_global_timeout() {
+    static ONCE: OnceLock<()> = OnceLock::new();
+    ONCE.get_or_init(|| {
+        // SAFETY: Create 規則で +1。値はプロセス全体に残る。
+        if let Some(p) = NonNull::new(unsafe { AXUIElementCreateSystemWide() } as *mut CFType) {
+            let system = unsafe { CFRetained::from_raw(p) };
+            unsafe { AXUIElementSetMessagingTimeout(&*system, MESSAGING_TIMEOUT_SECS) };
+        }
+    });
+}
+
+fn application(pid: i32) -> Option<CFRetained<CFType>> {
+    if !crate::accessibility_trusted() {
+        return None;
+    }
+    // SAFETY: Create 規則で +1。
+    let app = NonNull::new(unsafe { AXUIElementCreateApplication(pid) } as *mut CFType)
+        .map(|p| unsafe { CFRetained::from_raw(p) })?;
+    set_global_timeout();
+    Some(app)
+}
+
+/// アプリの AX の窓のうち、CGWindowID が `id` のもの。
+fn find(app: &CFType, id: u32) -> Option<CFRetained<CFType>> {
+    let list = copy(app, c"AXWindows")?;
+    let list = list.downcast_ref::<CFArray>()?;
+    (0..list.count()).find_map(|i| {
+        // SAFETY: 範囲内の要素。配列が生きている間だけ借りるので、保持して返す。
+        let p = NonNull::new(unsafe { list.value_at_index(i) } as *mut CFType)?;
+        let w = unsafe { CFRetained::retain(p) };
+        (id_of(&w) == Some(id)).then_some(w)
+    })
+}
+
+/// ウインドウの大きさ（ポイント）。AX で引けなければ `None`。
+/// ★ Mission Control の間も本来の大きさを返す（`kCGWindowBounds` は縮小表示の大きさになる）。
+pub(super) fn size(pid: i32, id: u32) -> Option<(f64, f64)> {
+    let app = application(pid)?;
+    let window = find(&app, id)?;
+    let value = copy(&window, c"AXSize")?;
+    let mut size = CGSize::default();
+    // SAFETY: AXSize は CGSize を包んだ AXValue。出力は有効な CGSize へ。
+    let ok = unsafe {
+        AXValueGetValue(
+            &*value,
+            AX_VALUE_CG_SIZE,
+            &mut size as *mut CGSize as *mut c_void,
+        )
+    };
+    (ok != 0).then_some((size.width, size.height))
+}
+
+/// 最小化されているウインドウの CGWindowID。AX で引けなければ空。
+pub(super) fn minimized(pid: i32) -> Vec<u32> {
+    let Some(app) = application(pid) else {
+        return Vec::new();
+    };
+    let Some(list) = copy(&app, c"AXWindows") else {
+        return Vec::new();
+    };
+    let Some(list) = list.downcast_ref::<CFArray>() else {
+        return Vec::new();
+    };
+    (0..list.count())
+        .filter_map(|i| {
+            // SAFETY: 範囲内の要素。配列が生きている間だけ借りる。
+            let p = NonNull::new(unsafe { list.value_at_index(i) } as *mut CFType)?;
+            let w = unsafe { p.as_ref() };
+            is_minimized(w).then(|| id_of(w)).flatten()
+        })
+        .collect()
+}
+
+/// 最小化を戻す。AX が使えなければ `None`、AX のウインドウの一覧に載っていなければ `Some(false)`、
+/// 載っていれば `Some(true)`（最小化していなくても）。
+pub(super) fn unminimize(pid: i32, id: u32) -> Option<bool> {
+    let app = application(pid)?;
+    get_window()?;
+    let Some(w) = find(&app, id) else {
+        return Some(false);
+    };
+    if is_minimized(&w) {
+        set_minimized(&w, false);
+    }
+    Some(true)
+}
+
+fn set_minimized(window: &CFType, minimized: bool) {
+    let name = cf(c"AXMinimized");
+    // SAFETY: CFBoolean は CFType として渡せる。
+    unsafe {
+        AXUIElementSetAttributeValue(
+            window,
+            &*name,
+            CFBoolean::new(minimized) as *const CFBoolean as *const CFType,
+        )
+    };
+}
+
+/// 窓を最小化から戻して、アプリの中で最前面にする。窓を引けたら `true`。
+pub(super) fn raise(pid: i32, id: u32) -> bool {
+    let Some(app) = application(pid) else {
+        return false;
+    };
+    let Some(w) = find(&app, id) else {
+        return false;
+    };
+    if is_minimized(&w) {
+        set_minimized(&w, false);
+    }
+    let action = cf(c"AXRaise");
+    unsafe { AXUIElementPerformAction(&*w, &*action) == 0 }
+}
+
+/// アプリのフォーカスが `id` の窓にあるか。AX で窓を引けないなど判定できないときは `None`。
+pub(super) fn is_focused(pid: i32, id: u32) -> Option<bool> {
+    let app = application(pid)?;
+    find(&app, id)?;
+    let focused = copy(&app, c"AXFocusedWindow")?;
+    Some(id_of(&focused)? == id)
+}
+
+/// アプリのフォーカスがある窓の CGWindowID。引けなければ `None`。
+pub(super) fn focused_window(pid: i32) -> Option<u32> {
+    let app = application(pid)?;
+    let w = copy(&app, c"AXFocusedWindow")?;
+    id_of(&w)
+}

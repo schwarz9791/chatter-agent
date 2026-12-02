@@ -30,7 +30,7 @@ namespace ChatterMascot.Xr
         private enum InvokerMode { None, Gear, Palm }
 
         /// <summary>aim レイが指している設定まわりの対象。</summary>
-        internal enum Target { None, Panel, PalmButton, Gear }
+        internal enum Target { None, Panel, SharePanel, PalmButton, PalmShareButton, Gear }
 
         // ── 見た目の既定値（実測値ではない） ─────────────────────
         private const float InvokerCanvasPixels = 96f;
@@ -50,6 +50,14 @@ namespace ChatterMascot.Xr
         private SphereCollider _gearCollider;
         private GameObject _palmButton;
         private SphereCollider _palmButtonCollider;
+
+        private XrSharePanel _sharePanel;
+        private GameObject _palmShareButton;
+        private SphereCollider _palmShareCollider;
+        private Image _palmShareImage;
+        private Sprite _shareIcon;
+        private Sprite _stopShareIcon;
+        private ShareLink _palmShareLink;
 
         /// <summary>関節姿勢を読む唯一の場所（<see cref="XrHandTracking"/> の doc 参照）。</summary>
         private readonly XrHandTracking _hands = new XrHandTracking();
@@ -99,8 +107,20 @@ namespace ChatterMascot.Xr
             _panel.SettingChanged += HandleSetting;
             _panel.Closed += OnPanelClosed;
 
-            _gear = BuildIconButton("XR Settings Gear", out _gearCollider);
-            _palmButton = BuildIconButton("XR Palm Menu Button", out _palmButtonCollider);
+            var shareGo = new GameObject("XR Share Panel");
+            shareGo.SetActive(false);
+            _sharePanel = shareGo.AddComponent<XrSharePanel>();
+            _sharePanel.WindowChosen += _board.ShareWindow;
+            _sharePanel.AppOpenRequested += _board.OpenApp;
+            _sharePanel.Closed += OnSharePanelClosed;
+            _sharePanel.OpenCancelled += () => _board.RequestWindowList(true);
+
+            _gear = BuildIconButton("XR Settings Gear", "SettingsIcon", "⚙", XrMenuRules.InvokerHitRadiusMeters, out _gearCollider);
+            _palmButton = BuildIconButton("XR Palm Menu Button", "SettingsIcon", "⚙", XrMenuRules.PalmHitRadius, out _palmButtonCollider);
+            _palmShareButton = BuildIconButton("XR Palm Share Button", "ScreenShareIcon", "⇪", XrMenuRules.PalmHitRadius, out _palmShareCollider);
+            _palmShareImage = _palmShareButton.GetComponentInChildren<Image>(true);
+            _shareIcon = Resources.Load<Sprite>("ScreenShareIcon");
+            _stopShareIcon = Resources.Load<Sprite>("ScreenShareStopIcon");
 
             var host = MascotSettingsHost.Instance;
             if (host != null) host.ChangedExternally += OnSettingsChangedExternally;
@@ -129,13 +149,18 @@ namespace ChatterMascot.Xr
             WatchAssetSync();
             WatchKeyboard();
             if (_board != null) _board.SetTyping(_keyboard != null);
+            if (_sharePanel.IsOpen) _sharePanel.Refresh(_board.Link, _board.WindowListVersion, _board.HelloCount, Time.unscaledTime, () => _board.WindowList);
         }
+
+        private bool AnyPanelOpen => _panel.IsOpen || _sharePanel.IsOpen;
 
         // ★ このフレームに誰もパネルへ当てなかったら、ハイライトを消す。UpdateHover を呼ばなくなった入力
         //   （追跡を失った手、代表でなくなったマウス）が、最後に点けた行を残したままにしないため。
         private void LateUpdate()
         {
-            if (_panel.IsOpen && _hoverHitFrame != Time.frameCount) _panel.ClearHover();
+            if (_hoverHitFrame == Time.frameCount) return;
+            if (_panel.IsOpen) _panel.ClearHover();
+            if (_sharePanel.IsOpen) _sharePanel.ClearHover();
         }
 
         private TouchScreenKeyboard _keyboard;
@@ -242,6 +267,13 @@ namespace ChatterMascot.Xr
         /// </summary>
         public void UpdateHover(Ray ray)
         {
+            if (_sharePanel.IsOpen)
+            {
+                if (_hoverHitFrame == Time.frameCount) return;
+                if (_sharePanel.TryHover(ray)) _hoverHitFrame = Time.frameCount;
+                return;
+            }
+
             if (_panel.IsOpen)
             {
                 // ★ 手ごとに呼ばれるので、先の手が当てたハイライトを後の手の空振りで消さない
@@ -279,9 +311,20 @@ namespace ChatterMascot.Xr
         /// </summary>
         internal Target Pick(Ray ray, float gearMaxDistance, out Vector3 point)
         {
+            if (_sharePanel.IsOpen) return _sharePanel.TryHit(ray, out point) ? Target.SharePanel : Target.None;
             if (_panel.IsOpen) return _panel.TryHit(ray, out point) ? Target.Panel : Target.None;
 
-            if (HitsButton(_palmButton, _palmButtonCollider, ray, float.PositiveInfinity, out point)) return Target.PalmButton;
+            // ★ 2 つのボタンの球は重ならない（XrMenuRules.PalmHitRadius）が、始点が球の中にある扱いは両方に
+            //   当たりうるので、近い方を取る
+            var settingsHit = HitsButton(_palmButton, _palmButtonCollider, ray, float.PositiveInfinity, out var settingsPoint);
+            var shareHit = HitsButton(_palmShareButton, _palmShareCollider, ray, float.PositiveInfinity, out var sharePoint);
+            if (settingsHit || shareHit)
+            {
+                var pickShare = shareHit &&
+                                (!settingsHit || (sharePoint - ray.origin).sqrMagnitude < (settingsPoint - ray.origin).sqrMagnitude);
+                point = pickShare ? sharePoint : settingsPoint;
+                return pickShare ? Target.PalmShareButton : Target.PalmButton;
+            }
             if (HitsButton(_gear, _gearCollider, ray, gearMaxDistance, out point)) return Target.Gear;
             return Target.None;
         }
@@ -296,9 +339,16 @@ namespace ChatterMascot.Xr
                 case Target.Panel:
                     _panel.TryPress(ray);
                     break;
+                case Target.SharePanel:
+                    _sharePanel.TryPress(ray);
+                    break;
                 case Target.PalmButton:
                 case Target.Gear:
                     OpenPanel();
+                    break;
+                case Target.PalmShareButton:
+                    if (_board.Link == ShareLink.Sharing) _board.StopShare();
+                    else OpenSharePanel();
                     break;
             }
         }
@@ -336,8 +386,21 @@ namespace ChatterMascot.Xr
 
         // ── パネルの開閉 ───────────────────────────────────────
 
+        private void OpenSharePanel()
+        {
+            _panel.Close();
+            _board.RequestWindowList(true);
+            _sharePanel.Open(_origin.Camera.transform, _context.Text);
+        }
+
+        private void OnSharePanelClosed()
+        {
+            _board.RequestWindowList(false);
+        }
+
         private void OpenPanel()
         {
+            _sharePanel.Close();
             _notices.Clear();
             _resetAllArmedUntil = double.NegativeInfinity;
             RebuildContext();
@@ -736,12 +799,20 @@ namespace ChatterMascot.Xr
             if (_palmButton == null || _gear == null) return;
 
             var palmVisible = _stage.Model != null &&
-                               XrMenuRules.ShowPalmButton(_panel.IsOpen, _hands.TrackingAvailable, _hands.PalmFacingSelf);
+                               XrMenuRules.ShowPalmButton(AnyPanelOpen, _hands.TrackingAvailable, _hands.PalmFacingSelf);
             _palmButton.SetActive(palmVisible);
-            if (palmVisible) _palmButton.transform.SetPositionAndRotation(_hands.ButtonPosition, _hands.ButtonRotation);
+            _palmShareButton.SetActive(palmVisible);
+            if (palmVisible)
+            {
+                // ★ 2 つを頭の右方向へ並べる。設定が左、共有が右
+                var half = _hands.ButtonRotation * Vector3.right * (XrMenuRules.PalmButtonSpacingMeters * 0.5f);
+                _palmButton.transform.SetPositionAndRotation(_hands.ButtonPosition - half, _hands.ButtonRotation);
+                _palmShareButton.transform.SetPositionAndRotation(_hands.ButtonPosition + half, _hands.ButtonRotation);
+                UpdateShareIcon();
+            }
 
             var gearVisible = _stage.Model != null &&
-                               XrMenuRules.ShowInvoker(_panel.IsOpen, now, _gearShownAt);
+                               XrMenuRules.ShowInvoker(AnyPanelOpen, now, _gearShownAt);
             _gear.SetActive(gearVisible);
             if (gearVisible) PositionGear();
 
@@ -749,6 +820,17 @@ namespace ChatterMascot.Xr
             if (mode == _invokerMode) return;
             _invokerMode = mode;
             Debug.Log($"[Mascot] XR: invoker → {InvokerModeLabel(mode)}");
+        }
+
+        /// <summary>共有している間は、押すと止まることが分かる絵にする。</summary>
+        private void UpdateShareIcon()
+        {
+            var link = _board.Link;
+            if (link == _palmShareLink) return;
+            _palmShareLink = link;
+
+            var icon = link == ShareLink.Sharing ? _stopShareIcon : _shareIcon;
+            if (_palmShareImage != null && icon != null) _palmShareImage.sprite = icon;
         }
 
         private static string InvokerModeLabel(InvokerMode mode)
@@ -791,7 +873,8 @@ namespace ChatterMascot.Xr
         /// ★ 歯車だけ <see cref="PositionGear"/> が <see cref="XrMenuRules.GearScale"/> でここからの
         ///   大きさに倍率をかける。手のひらボタンはここで決めた大きさのまま。
         /// </summary>
-        private static GameObject BuildIconButton(string name, out SphereCollider collider)
+        private static GameObject BuildIconButton(
+            string name, string iconName, string fallbackGlyph, float hitRadiusMeters, out SphereCollider collider)
         {
             var go = new GameObject(name, typeof(RectTransform));
             var rect = (RectTransform)go.transform;
@@ -811,7 +894,7 @@ namespace ChatterMascot.Xr
             iconRect.offsetMin = Vector2.zero;
             iconRect.offsetMax = Vector2.zero;
 
-            var sprite = Resources.Load<Sprite>("SettingsIcon");
+            var sprite = Resources.Load<Sprite>(iconName);
             if (sprite != null)
             {
                 var image = iconGo.AddComponent<Image>();
@@ -822,11 +905,11 @@ namespace ChatterMascot.Xr
             else
             {
                 // ★ XrWalkAreaView が WalkArea マテリアルを読めないときと同じ扱い（画像が無くても壊さない）
-                Debug.LogWarning("[Mascot] XR settings: could not load SettingsIcon, using ⚙ instead");
+                Debug.LogWarning("[Mascot] XR settings: could not load " + iconName + ", using a glyph instead");
                 var text = iconGo.AddComponent<Text>();
                 // ★ TMP は使わない（日本語フォントアセットが要る）
                 text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-                text.text = "⚙";
+                text.text = fallbackGlyph;
                 text.alignment = TextAnchor.MiddleCenter;
                 text.fontSize = 72;
                 text.color = Color.white;
@@ -834,7 +917,7 @@ namespace ChatterMascot.Xr
 
             // ★ 当たり判定は見た目より大きく取る（XrWalkAreaView のハンドルと同じ理由）
             var sphereCollider = go.AddComponent<SphereCollider>();
-            sphereCollider.radius = XrMenuRules.InvokerHitRadiusMeters / scale;
+            sphereCollider.radius = hitRadiusMeters / scale;
             collider = sphereCollider;
 
             go.SetActive(false);

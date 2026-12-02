@@ -15,6 +15,16 @@ pub const LEAVE: u8 = 8;
 pub const KEY: u8 = 9;
 /// ChatterAgent → クライアント。共有が終わっても接続は残るときに送る（本文なし）。
 pub const VIDEO_END: u8 = 10;
+/// ChatterAgent → クライアント。共有できるウインドウの一覧（または許可が無いこと）。
+pub const WINDOWS: u8 = 11;
+/// クライアント → ChatterAgent。一覧を求める・求めるのをやめる。
+pub const LIST_REQUEST: u8 = 12;
+/// クライアント → ChatterAgent。指したウインドウの共有を始める。
+pub const SHARE_WINDOW: u8 = 13;
+/// クライアント → ChatterAgent。今の共有をやめる。
+pub const STOP_SHARE: u8 = 14;
+/// クライアント → ChatterAgent。指したアプリを開き、出たウインドウの共有を始める。
+pub const OPEN_APP: u8 = 15;
 /// クライアントから受ける 1 フレームの本文の上限。
 pub const MAX_INCOMING_BODY: usize = 64 * 1024;
 

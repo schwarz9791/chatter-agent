@@ -63,6 +63,17 @@ namespace ChatterMascot.Ui
         public override string XrResetAllConfirmNote => "もう一度押すとすべての設定をリセットします";
         public override string XrClose => "閉じる";
 
+        public override string XrShareHeading => "共有するアプリを選ぶ";
+        public override string XrShareBack => "戻る";
+        public override string XrShareLoading => "読み込み中…";
+        public override string XrShareEmpty => "共有できるウインドウがありません";
+        public override string XrShareOpening(string app) => app + " を開いています…";
+        public override string XrShareOpenFailed(string app) => app + " を開けませんでした";
+        public override string XrShareNotConnected =>
+            "ホストと繋がっていません。ChatterAgent の「共有していない間も端末と繋ぐ」をオンにしてください";
+        public override string XrShareDenied =>
+            "ホストで画面収録が許可されていません。ホストで許可してから、ChatterAgent を開き直してください";
+
         public override string SectionPairing => "接続";
         public override string XrPairOpen => "ペアリング…";
         public override string XrPairingPin => "PIN";

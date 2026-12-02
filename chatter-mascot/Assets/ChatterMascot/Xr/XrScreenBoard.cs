@@ -221,6 +221,90 @@ namespace ChatterMascot.Xr
 #endif
         }
 
+        // ── 共有するウインドウを選ぶ（→ docs/protocol.md「共有するウインドウを選ぶ」）。エディタでは何もしない ──
+
+        /// <summary>ホストとの繋がり。毎フレーム呼んでよい。</summary>
+        public ShareLink Link
+        {
+            get
+            {
+#if UNITY_ANDROID && !UNITY_EDITOR
+                return XrShareRules.LinkOf(QueryJava<int>("state"));
+#else
+                return ShareLink.Disconnected;
+#endif
+            }
+        }
+
+        /// <summary>ホストが送ったアプリとウインドウの一覧（JSON）。届いていなければ null。</summary>
+        public string WindowList
+        {
+            get
+            {
+#if UNITY_ANDROID && !UNITY_EDITOR
+                return QueryJava<string>("windowList");
+#else
+                return null;
+#endif
+            }
+        }
+
+        /// <summary>一覧が届くたびに変わる。一覧が無ければ 0。</summary>
+        public int WindowListVersion
+        {
+            get
+            {
+#if UNITY_ANDROID && !UNITY_EDITOR
+                return QueryJava<int>("windowListVersion");
+#else
+                return 0;
+#endif
+            }
+        }
+
+        /// <summary>一覧を求める・求めるのをやめる。繋ぎ直しても、求めている間は求め直される。</summary>
+        public void RequestWindowList(bool open)
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            SendJava("requestList", open);
+#endif
+        }
+
+        public void ShareWindow(long id)
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            SendJava("shareWindow", id);
+#endif
+        }
+
+        /// <summary>ホストにアプリを開かせ、現れたウインドウの共有を始めさせる。結果は <see cref="HelloCount"/> の変化で知る。</summary>
+        public void OpenApp(string app)
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            SendJava("openApp", app);
+#endif
+        }
+
+        /// <summary>映像の始まり（hello）を受けるたびに増える。同じ大きさの共有を始め直しても変わる。</summary>
+        public int HelloCount
+        {
+            get
+            {
+#if UNITY_ANDROID && !UNITY_EDITOR
+                return QueryJava<int>("helloCount");
+#else
+                return 0;
+#endif
+            }
+        }
+
+        public void StopShare()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            SendJava("stopShare");
+#endif
+        }
+
         public void BeginDrag(BoardPart part)
         {
             _dragPart = part;
@@ -881,6 +965,12 @@ namespace ChatterMascot.Xr
         {
             if (_inputReceiver == null) _inputReceiver = new AndroidJavaClass(JavaClass);
             _inputReceiver.CallStatic(method, args);
+        }
+
+        private static T QueryJava<T>(string method)
+        {
+            if (_inputReceiver == null) _inputReceiver = new AndroidJavaClass(JavaClass);
+            return _inputReceiver.CallStatic<T>(method);
         }
 
         private static T Receiver<T>(string method)

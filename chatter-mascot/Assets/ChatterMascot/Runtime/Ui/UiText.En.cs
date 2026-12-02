@@ -63,6 +63,17 @@ namespace ChatterMascot.Ui
         public override string XrResetAllConfirmNote => "Press again to reset everything.";
         public override string XrClose => "Close";
 
+        public override string XrShareHeading => "Choose an app to share";
+        public override string XrShareBack => "Back";
+        public override string XrShareLoading => "Loading…";
+        public override string XrShareEmpty => "No windows to share";
+        public override string XrShareOpening(string app) => "Opening " + app + "…";
+        public override string XrShareOpenFailed(string app) => "Couldn't open " + app;
+        public override string XrShareNotConnected =>
+            "Not connected to the host. Turn on \"Stay connected to the device when not sharing\" in ChatterAgent.";
+        public override string XrShareDenied =>
+            "Screen recording is not allowed on the host. Allow it there, then reopen ChatterAgent.";
+
         public override string SectionPairing => "Connection";
         public override string XrPairOpen => "Pair…";
         public override string XrPairingPin => "PIN";

@@ -37,6 +37,7 @@ import java.security.spec.ECGenParameterSpec;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -111,6 +112,11 @@ public final class ScreenReceiver {
     private static final int KIND_LEAVE = 8;
     private static final int KIND_KEY = 9;
     private static final int KIND_VIDEO_END = 10;
+    private static final int KIND_WINDOW_LIST = 11;
+    private static final int KIND_LIST_REQUEST = 12;
+    private static final int KIND_SHARE = 13;
+    private static final int KIND_STOP_SHARE = 14;
+    private static final int KIND_OPEN_APP = 15;
 
     private static final String[] STATE_NAMES = {"IDLE", "CONNECTING", "WAITING_APPROVAL", "READY", "STREAMING", "CERT_MISMATCH", "CONNECTED"};
 
@@ -119,6 +125,11 @@ public final class ScreenReceiver {
     private static volatile boolean micAllowed;
     // 入力欄が開いている間は、キーを Mac へ送らず入力欄に渡す
     private static volatile boolean typing;
+    // 一覧を求めている間は、繋ぎ直した接続でも承認の直後に求め直す
+    private static volatile boolean listWanted;
+    // 一覧の版。接続をまたいでも重ならないよう、全体で数える
+    private static final AtomicInteger listVersions = new AtomicInteger();
+    private static final AtomicInteger helloCounter = new AtomicInteger();
 
     private ScreenReceiver() {}
 
@@ -196,6 +207,44 @@ public final class ScreenReceiver {
         if (s != null) s.enqueueLeave();
     }
 
+    // Mac のアプリとウインドウの一覧（JSON）。まだ届いていなければ null。接続が変われば無くなる
+    public static String windowList() {
+        Session s = current;
+        return s != null ? s.windowList : null;
+    }
+
+    // 一覧が届くたびに変わる。一覧が無ければ 0
+    public static int windowListVersion() {
+        Session s = current;
+        return s != null ? s.listVersion : 0;
+    }
+
+    public static void requestList(boolean open) {
+        listWanted = open;
+        Session s = current;
+        if (s != null) s.enqueueCommand(KIND_LIST_REQUEST, "{\"open\":" + open + "}");
+    }
+
+    public static void shareWindow(long id) {
+        Session s = current;
+        if (s != null) s.enqueueCommand(KIND_SHARE, "{\"window\":" + id + "}");
+    }
+
+    public static void openApp(String app) {
+        Session s = current;
+        if (s != null) s.enqueueCommand(KIND_OPEN_APP, "{\"app\":" + JSONObject.quote(app) + "}");
+    }
+
+    /** 種別 0 を受けるたびに増える。セッションを跨いでも戻らない。 */
+    public static int helloCount() {
+        return helloCounter.get();
+    }
+
+    public static void stopShare() {
+        Session s = current;
+        if (s != null) s.enqueueCommand(KIND_STOP_SHARE, "");
+    }
+
     public static void setTyping(boolean value) {
         typing = value;
     }
@@ -271,6 +320,7 @@ public final class ScreenReceiver {
         float dy;
         int code;
         boolean down;
+        String json = "";
 
         InputOp(int kind, float x, float y, int buttons, boolean transition, float dx, float dy) {
             this.kind = kind;
@@ -280,6 +330,12 @@ public final class ScreenReceiver {
             this.transition = transition;
             this.dx = dx;
             this.dy = dy;
+        }
+
+        static InputOp command(int kind, String json) {
+            InputOp op = new InputOp(kind, 0f, 0f, 0, false, 0f, 0f);
+            op.json = json;
+            return op;
         }
 
         static InputOp key(int code, boolean down) {
@@ -317,6 +373,8 @@ public final class ScreenReceiver {
         volatile boolean micIndicator;
         volatile boolean micRunning;
         volatile boolean micDisabled;
+        volatile String windowList;
+        volatile int listVersion;
         final Object micLock = new Object();
         final Object writeLock = new Object();
         final Object inputLock = new Object();
@@ -429,6 +487,15 @@ public final class ScreenReceiver {
             }
         }
 
+        // 共有の操作は映像の有無に関わらず、承認の後なら送る。畳まず、落とさない
+        void enqueueCommand(int kind, String json) {
+            if (!approved || stopped) return;
+            synchronized (inputLock) {
+                inputQueue.add(InputOp.command(kind, json));
+                inputLock.notifyAll();
+            }
+        }
+
         void enqueueLeave() {
             if (!ready()) return;
             synchronized (inputLock) {
@@ -535,6 +602,8 @@ public final class ScreenReceiver {
                 json = String.format(Locale.ROOT, "{\"x\":%.5f,\"y\":%.5f,\"dx\":%.6f,\"dy\":%.6f}", op.x, op.y, op.dx, op.dy);
             } else if (op.kind == KIND_KEY) {
                 json = String.format(Locale.ROOT, "{\"code\":%d,\"down\":%b}", op.code, op.down);
+            } else {
+                json = op.json;
             }
             byte[] body = json.getBytes(StandardCharsets.UTF_8);
             byte[] frame = new byte[5 + body.length];
@@ -628,6 +697,7 @@ public final class ScreenReceiver {
                 in.readFully(body);
                 if (!approved) onApproved(t);
                 if (kind == 0) {
+                    helloCounter.incrementAndGet();
                     onHello(body);
                 } else if (kind == 1) {
                     // 映像の終わりの後に残った分は捨てる
@@ -638,6 +708,9 @@ public final class ScreenReceiver {
                     onMicControl(body);
                 } else if (kind == KIND_VIDEO_END) {
                     onVideoEnd();
+                } else if (kind == KIND_WINDOW_LIST) {
+                    windowList = new String(body, StandardCharsets.UTF_8);
+                    listVersion = listVersions.incrementAndGet();
                 }
             }
         }
@@ -958,6 +1031,7 @@ public final class ScreenReceiver {
             approved = true;
             t.setSoTimeout(STREAM_TIMEOUT_MS);
             startInput();
+            if (listWanted) enqueueCommand(KIND_LIST_REQUEST, "{\"open\":true}");
             setState(CONNECTED);
         }
 

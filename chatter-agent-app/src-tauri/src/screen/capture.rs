@@ -53,7 +53,7 @@ fn describe(error: &NSError) -> String {
 }
 
 /// 取得とエンコードのスレッドを跨いで持つ Objective-C / CF のオブジェクト。
-struct Unsync<T>(T);
+pub(super) struct Unsync<T>(pub(super) T);
 unsafe impl<T> Send for Unsync<T> {}
 unsafe impl<T> Sync for Unsync<T> {}
 
@@ -121,8 +121,13 @@ define_class!(
             if iv.generation != iv.inner.generation.load(Ordering::SeqCst) {
                 return;
             }
-            let reason = (error.code() != SCStreamErrorCode::UserStopped.0)
-                .then(|| format!("stream stopped: {}", describe(error)));
+            // 利用者の操作（メニューから止めた・共有中のウインドウを閉じた）は警告しない
+            let user = [
+                SCStreamErrorCode::UserStopped.0,
+                SCStreamErrorCode::NoCaptureSource.0,
+            ]
+            .contains(&error.code());
+            let reason = (!user).then(|| format!("stream stopped: {}", describe(error)));
             let _ = catch_unwind(AssertUnwindSafe(|| iv.inner.hub.capture_ended(reason)));
         }
     }
@@ -413,6 +418,11 @@ impl Capture {
         });
     }
 
+    /// ピッカーを介さず、与えられたフィルターで取得を始める。
+    pub fn start_with(&self, filter: &SCContentFilter) {
+        self.inner.selected(filter);
+    }
+
     pub fn stop(&self) {
         self.inner.stop_stream();
         let observer = lock(&self.inner.objects).observer.take();
@@ -533,6 +543,7 @@ impl Inner {
     }
 
     /// 窓の大きさが 2 回続けて変わったままなら、接続を切らずに映像の大きさを替える。
+    /// 窓が 2 回続けて見つからなければ、閉じられたものとして共有を終える。
     fn watch_resize(
         self: &Arc<Self>,
         generation: u64,
@@ -540,13 +551,30 @@ impl Inner {
         scale: f64,
         mut current: (u32, u32),
     ) {
+        let Target::Window { id, .. } = target else {
+            return;
+        };
         let inner = self.clone();
         thread::spawn(move || {
             let mut previous = None;
+            let mut gone = 0;
             while inner.generation.load(Ordering::SeqCst) == generation {
                 thread::sleep(RESIZE_POLL);
-                let Some(rect) = super::control::bounds(target) else {
+                // 閉じられた・戻せない形で画面から消えたら、共有を終える。消えている間の大きさは追わない
+                let state = super::control::window_state(id);
+                let visible = matches!(state, Some((_, true)));
+                if !visible {
                     previous = None;
+                    let recoverable = state.is_some() && super::control::restore(target);
+                    gone = if recoverable { 0 } else { gone + 1 };
+                    if gone >= 2 && inner.generation.load(Ordering::SeqCst) == generation {
+                        inner.hub.capture_ended(None);
+                        return;
+                    }
+                    continue;
+                }
+                gone = 0;
+                let Some((Some(rect), _)) = state else {
                     continue;
                 };
                 let seen = wire::fit_size(

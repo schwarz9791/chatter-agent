@@ -231,7 +231,7 @@ export const JA: Text = {
   sectionControl: "操作",
   screenControlLabel: "端末からホストを操作",
   screenControlNote:
-    "端末で板の中身を指す・つまむとホストのマウスとして、物理キーボードを打つとホストのキーボードとして入ります。共有している間だけ働き、許可した端末のどれからでも操作できます。",
+    "端末で映っている画面を指す・つまむとホストのマウスとして、物理キーボードを打つとホストのキーボードとして入ります。共有している間だけ働き、許可した端末のどれからでも操作できます。",
   screenControlNeedsPermission:
     "操作を入れるには「デバイスの制御とデータへのアクセス」の許可が必要です。許可するまで、端末からの操作は捨てられます。",
   blackholeLabel: "BlackHole",
@@ -381,7 +381,7 @@ export const EN: Text = {
   sectionControl: "Control",
   screenControlLabel: "Control the host from the device",
   screenControlNote:
-    "Pointing at or pinching the panel's content on the device acts as the host's mouse, and typing on a physical keyboard acts as its keyboard. It works only while the screen is shared, from any device you have allowed.",
+    "Pointing at or pinching the shared screen on the device acts as the host's mouse, and typing on a physical keyboard acts as its keyboard. It works only while the screen is shared, from any device you have allowed.",
   screenControlNeedsPermission:
     "Sending input requires the “Device Control and Data Access” permission. Until it is allowed, input from the device is discarded.",
   blackholeLabel: "BlackHole",

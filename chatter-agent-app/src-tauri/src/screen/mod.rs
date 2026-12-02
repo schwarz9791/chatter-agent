@@ -2,11 +2,13 @@
 //! 待ち受けと接続の寿命は、取得とエンコード（共有）の寿命から切り離してある。
 
 mod audio;
+mod ax;
 mod capture;
 mod control;
 mod hal;
 mod mic;
 mod tls;
+mod windows;
 mod wire;
 
 use std::collections::HashSet;
@@ -19,9 +21,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use objc2::AllocAnyThread as _;
+use objc2_screen_capture_kit::SCContentFilter;
 use rustls::{ServerConfig, ServerConnection};
 use tauri::{AppHandle, Manager as _};
 use tauri_plugin_dialog::{DialogExt as _, MessageDialogKind};
+use tauri_plugin_opener::OpenerExt as _;
 
 use crate::control::Failure;
 use crate::server::{lock, Manager};
@@ -111,6 +116,17 @@ pub struct Hub {
     control_denied_logged: AtomicBool,
     /// 起動ごとに 1 回だけ案内する。
     control_access_asked: AtomicBool,
+    /// ホストが付けた fn を外したこと。接続ごとに 1 回だけ残す。
+    key_fn_logged: AtomicBool,
+    /// 一覧を求められたのに画面収録の許可が無いこと。ログは接続ごとに 1 回、案内は起動ごとに 1 回。
+    windows_denied_logged: AtomicBool,
+    windows_access_asked: AtomicBool,
+    /// 一覧を求める・やめるたびに進める。古い見張りはこれが変わると終わる。
+    windows_seq: AtomicU64,
+    /// 種別 13〜15 を受ける・視聴者が替わるたびに進める。アプリを開くのを待つ側はこれが変わると諦める。
+    share_seq: AtomicU64,
+    /// 現在の視聴者（世代）に最後に送った一覧のアプリ。
+    listed: Mutex<(u64, windows::Listed)>,
     /// 設定の値。イベントのたびにファイルを読まない。
     screen_control: AtomicBool,
     /// 共有していない間も待ち受けるか。
@@ -158,6 +174,12 @@ impl Screen {
             control_unknown_logged: AtomicBool::new(false),
             control_denied_logged: AtomicBool::new(false),
             control_access_asked: AtomicBool::new(false),
+            key_fn_logged: AtomicBool::new(false),
+            windows_denied_logged: AtomicBool::new(false),
+            windows_access_asked: AtomicBool::new(false),
+            windows_seq: AtomicU64::new(0),
+            share_seq: AtomicU64::new(0),
+            listed: Mutex::new((0, Default::default())),
             screen_control: AtomicBool::new(settings.screen_control),
             standby: AtomicBool::new(settings.screen_standby),
             standby_generation: AtomicU64::new(0),
@@ -204,21 +226,9 @@ impl Screen {
             l.denied_ips.clear();
         }
         let capture = Arc::new(Capture::new(hub.app.clone(), hub.clone()));
-        {
-            // 応答を待つ間に別の操作が先に始めていたら、そちらに任せる
-            let mut share = lock(&hub.share);
-            if share.is_some() {
-                return;
-            }
-            hub.encode_failure_logged.store(false, Ordering::SeqCst);
-            hub.control_unknown_logged.store(false, Ordering::SeqCst);
-            hub.control_denied_logged.store(false, Ordering::SeqCst);
-            *share = Some(Share {
-                capture: capture.clone(),
-                size: None,
-                shared: mic::Shared::Display,
-                target: Target::Unknown,
-            });
+        // 応答を待つ間に別の操作が先に始めていたら、そちらに任せる
+        if hub.install_share(&capture, false).is_err() {
+            return;
         }
         hub.changed();
         capture.present();
@@ -306,6 +316,195 @@ impl Hub {
             viewer: lock(&self.viewer).as_ref().map(|v| v.ip),
         };
         (self.on_change)(&view);
+    }
+
+    /// 共有の記録を置く。`replace` でなければ、既にあれば `Err`。置き換えたときは古い共有を返す。
+    fn install_share(&self, capture: &Arc<Capture>, replace: bool) -> Result<Option<Share>, ()> {
+        let mut share = lock(&self.share);
+        if share.is_some() && !replace {
+            return Err(());
+        }
+        self.encode_failure_logged.store(false, Ordering::SeqCst);
+        self.control_unknown_logged.store(false, Ordering::SeqCst);
+        self.control_denied_logged.store(false, Ordering::SeqCst);
+        Ok(share.replace(Share {
+            capture: capture.clone(),
+            size: None,
+            shared: mic::Shared::Display,
+            target: Target::Unknown,
+        }))
+    }
+
+    /// 端末が一覧を求めた・やめた。求めている間は、変わったときだけ送る。
+    fn windows_request(self: &Arc<Self>, generation: u64, body: &[u8]) {
+        let Some(open) = serde_json::from_slice::<serde_json::Value>(body)
+            .ok()
+            .and_then(|v| v.get("open")?.as_bool())
+        else {
+            return;
+        };
+        let seq = self.windows_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        if !open || !self.is_viewer(generation) {
+            return;
+        }
+        let hub = self.clone();
+        thread::spawn(move || {
+            let current =
+                || hub.is_viewer(generation) && hub.windows_seq.load(Ordering::SeqCst) == seq;
+            let mut last: Option<String> = None;
+            while current() {
+                if let Some((body, listed)) = hub.windows_body() {
+                    if last.as_deref() != Some(&body) && current() {
+                        if let Some(v) = lock(&hub.viewer).as_ref() {
+                            *lock(&hub.listed) = (generation, listed);
+                            lock(&v.queue.0).push_control(wire::WINDOWS, body.clone().into_bytes());
+                            v.queue.1.notify_one();
+                        }
+                        last = Some(body);
+                    }
+                }
+                for _ in 0..(windows::POLL.as_millis() / ACCEPT_POLL.as_millis()) {
+                    if !current() {
+                        return;
+                    }
+                    thread::sleep(ACCEPT_POLL);
+                }
+            }
+        });
+    }
+
+    /// 送る一覧。許可が無ければ `denied`。取れなかったときは `None`。
+    fn windows_body(&self) -> Option<(String, windows::Listed)> {
+        if windows::permitted() {
+            return windows::snapshot_json();
+        }
+        if !self.windows_denied_logged.swap(true, Ordering::SeqCst) {
+            self.log("Window list was not sent: Screen Recording access is not allowed");
+        }
+        if !self.windows_access_asked.swap(true, Ordering::SeqCst) {
+            let app = self.app.clone();
+            thread::spawn(move || {
+                let t = text::current();
+                if crate::mascot::confirm_blocking(
+                    &app,
+                    t.screen_title.into(),
+                    t.screen_list_needs_permission.into(),
+                    t.screen_open_settings.into(),
+                    t.screen_close.into(),
+                ) {
+                    let url = crate::privacy_pane_url(&crate::PrivacyPane::ScreenCapture);
+                    let _ = app.opener().open_url(url, None::<&str>);
+                }
+            });
+        }
+        Some((windows::DENIED_JSON.into(), Default::default()))
+    }
+
+    /// 端末が選んだウインドウの共有を始める。共有の最中なら置き換え、映像の終わりは挟まない。
+    fn share_window(self: &Arc<Self>, generation: u64, body: &[u8]) {
+        let Some(id) = serde_json::from_slice::<serde_json::Value>(body)
+            .ok()
+            .and_then(|v| u32::try_from(v.get("window")?.as_u64()?).ok())
+        else {
+            return;
+        };
+        if !self.is_viewer(generation) {
+            return;
+        }
+        self.share_seq.fetch_add(1, Ordering::SeqCst);
+        self.start_window_share(id);
+    }
+
+    /// 端末が選んだアプリを開き、共有できるウインドウが出たらその共有を始める。
+    fn open_app(self: &Arc<Self>, generation: u64, body: &[u8]) {
+        let Some(id) = serde_json::from_slice::<serde_json::Value>(body)
+            .ok()
+            .and_then(|v| v.get("app")?.as_str().map(str::to_owned))
+        else {
+            return;
+        };
+        if !self.is_viewer(generation) {
+            return;
+        }
+        let seq = self.share_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let url = {
+            let listed = lock(&self.listed);
+            (listed.0 == generation && !id.is_empty())
+                .then(|| listed.1.get(&id).cloned())
+                .flatten()
+        };
+        let Some(url) = url else {
+            self.log("App open requested by the device was ignored: the app is not in the last list sent");
+            return;
+        };
+        if !windows::permitted() {
+            self.log("App open requested by the device was ignored: Screen Recording access is not allowed");
+            return;
+        }
+        if !windows::open_app(&id, url.as_deref()) {
+            self.log("App open requested by the device was ignored: cannot find the app");
+            return;
+        }
+        let hub = self.clone();
+        thread::spawn(move || {
+            let deadline = Instant::now() + windows::OPEN_TIMEOUT;
+            while Instant::now() < deadline {
+                if hub.share_seq.load(Ordering::SeqCst) != seq || !hub.is_viewer(generation) {
+                    return;
+                }
+                if let Some(window) = windows::find_app_window(&id) {
+                    if hub.share_seq.load(Ordering::SeqCst) == seq {
+                        hub.start_window_share(window);
+                    }
+                    return;
+                }
+                thread::sleep(windows::OPEN_POLL);
+            }
+            hub.log("App open requested by the device timed out: no shareable window appeared");
+        });
+    }
+
+    fn start_window_share(self: &Arc<Self>, id: u32) {
+        if !windows::permitted() {
+            self.log("Window share requested by the device was ignored: Screen Recording access is not allowed");
+            return;
+        }
+        let Some(content) = windows::shareable() else {
+            self.log(
+                "Window share requested by the device was ignored: cannot list shareable content",
+            );
+            return;
+        };
+        let Some(window) = windows::find_window(&content, id) else {
+            self.log(
+                "Window share requested by the device was ignored: the window no longer exists",
+            );
+            return;
+        };
+        // 最小化されている間はフレームが来ない
+        if let Some(app) = unsafe { window.owningApplication() } {
+            ax::unminimize(unsafe { app.processID() }, id);
+        }
+        let filter = unsafe {
+            SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &window)
+        };
+        let capture = Arc::new(Capture::new(self.app.clone(), self.clone()));
+        if let Ok(Some(old)) = self.install_share(&capture, true) {
+            old.capture.stop();
+        }
+        self.changed();
+        capture.start_with(&filter);
+    }
+
+    /// 端末が共有をやめるよう求めた。
+    fn stop_share_request(self: &Arc<Self>, generation: u64) {
+        if !self.is_viewer(generation) {
+            return;
+        }
+        self.share_seq.fetch_add(1, Ordering::SeqCst);
+        if lock(&self.share).is_some() {
+            self.stop_sharing();
+        }
     }
 
     pub(crate) fn has_viewer(&self) -> bool {
@@ -859,6 +1058,9 @@ impl Hub {
         self.has_viewer.store(true, Ordering::SeqCst);
         self.audio_failure_logged.store(false, Ordering::SeqCst);
         self.mic_failure_logged.store(false, Ordering::SeqCst);
+        self.key_fn_logged.store(false, Ordering::SeqCst);
+        self.windows_denied_logged.store(false, Ordering::SeqCst);
+        self.share_seq.fetch_add(1, Ordering::SeqCst);
         self.control_end();
         self.mic_stop();
         // 共有の最中に繋いだ相手には、今の映像の始まりを伝える
@@ -880,6 +1082,10 @@ impl Hub {
                         wire::POINTER | wire::SCROLL | wire::LEAVE | wire::KEY => {
                             hub.control_input(generation, kind, body)
                         }
+                        wire::LIST_REQUEST => hub.windows_request(generation, body),
+                        wire::SHARE_WINDOW => hub.share_window(generation, body),
+                        wire::STOP_SHARE => hub.stop_share_request(generation),
+                        wire::OPEN_APP => hub.open_app(generation, body),
                         _ => {}
                     })
                     .map_err(|_| "frame body too large".to_string())

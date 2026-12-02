@@ -88,6 +88,16 @@ namespace ChatterMascot.Xr
             return handTrackingAvailable && palmFacingSelf;
         }
 
+        /// <summary>手のひらの 2 つのボタン（設定・共有）の中心の間隔（m）。既定値。</summary>
+        public const float PalmButtonSpacingMeters = 0.06f;
+
+        /// <summary>
+        /// 手のひらのボタンの当たり判定の半径（m）。
+        ///
+        /// ★ 間隔の半分で頭打ちにする。超えると隣のボタンの球と重なり、どちらを押したか曖昧になる。
+        /// </summary>
+        public static float PalmHitRadius => Mathf.Min(InvokerHitRadiusMeters, PalmButtonSpacingMeters * 0.5f);
+
         /// <summary>歯車の大きさが1倍になる、キャラクターの表示身長（m）。既定値。</summary>
         public const float GearReferenceHeightMeters = 0.25f;
 

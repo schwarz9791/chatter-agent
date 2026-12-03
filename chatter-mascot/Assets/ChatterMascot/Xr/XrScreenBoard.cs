@@ -56,6 +56,9 @@ namespace ChatterMascot.Xr
 
         private const float MicDotRadiusMeters = 0.01f;
 
+        /// <summary>大きさの返事の後、新しい映像を待って灰色を続ける上限の秒数。映像が来なくても灰色のまま残さない。</summary>
+        private const float FrameWaitSeconds = 2f;
+
         /// <summary>マイクの印を、右上の角から斜め外へ離す距離。角の L 字に掛からない位置。</summary>
         private const float MicDotOffsetMeters = 0.04f;
 
@@ -475,8 +478,12 @@ namespace ChatterMascot.Xr
         // 離して大きさを送ってから、次の hello が届くまで
         private bool _awaitingSize;
 
+        // 返事の hello で解像度が変わり、新しい映像が描かれるまで。板の作り直しの間に、古い映像や空の板を見せない
+        private bool _awaitingFrame;
+        private float _awaitingFrameUntil;
+
         // 角をつまんでから、ホストの大きさが届くまで。映像の代わりにウインドウ名を出す
-        private bool Grey => _resizingWindow || _awaitingSize;
+        private bool Grey => _resizingWindow || _awaitingSize || _awaitingFrame;
 
         private GameObject _greyBoard;
         private Text _greyApp;
@@ -524,6 +531,7 @@ namespace ChatterMascot.Xr
         {
             Receiver("stop");
             DestroyBoard();
+            DestroyGrey();
         }
 
         private IEnumerator Run()
@@ -607,6 +615,12 @@ namespace ChatterMascot.Xr
                     continue;
                 }
 
+                if (_awaitingFrame && (Time.unscaledTime >= _awaitingFrameUntil || Receiver<bool>("frameShown")))
+                {
+                    _awaitingFrame = false;
+                    Apply();
+                }
+
                 var hello = Receiver<int>("helloCount");
                 if (hello != _seenHello)
                 {
@@ -615,18 +629,18 @@ namespace ChatterMascot.Xr
                 }
                 if (_layer != null && _helloPending) ApplyHello();
 
-                if (!Receiver<bool>("wantsSurface"))
-                {
-                    if (_layer != null) UpdateVideoSize();
-                    continue;
-                }
+                // 解像度が変わったときも、受信側が Surface を手放して求め直す（→ 下で板を作り直す）
+                if (!Receiver<bool>("wantsSurface")) continue;
                 if (Time.unscaledTime < nextSurfaceAt) continue;
 
                 // 受信側が手放した Surface に属する板は、作り直す（姿勢と減光は保たれる）
+                // ★ 作るのは次の回にする。壊した板の重なり順はフレームの終わりまで空かず、同じフレームで作ると
+                //   新しい板が手前の順に置かれて、灰色の板やキャラを覆う
                 if (attached)
                 {
                     DestroyBoard();
                     attached = false;
+                    continue;
                 }
 
                 if (_layer == null)
@@ -661,8 +675,10 @@ namespace ChatterMascot.Xr
             var info = XrBoardRules.ParseWindow(Receiver<string>("windowInfo"));
             // つまんでいる間は、離した後の返事に任せる。ただし大きさを変えられない共有に替わったら、送っても返事が来ないのでやめる
             if (_resizingWindow && info != null && info.resizable) return;
+            var answered = _awaitingSize;
             _resizingWindow = false;
             _awaitingSize = false;
+            _awaitingFrame = false;
             _window = info;
             if (info == null || !info.resizable)
             {
@@ -674,6 +690,8 @@ namespace ChatterMascot.Xr
             if (info.held)
             {
                 _windowBoard = XrBoardRules.MetersFromPoints(info.width, info.height);
+                _awaitingFrame = answered && !Receiver<bool>("frameShown");
+                _awaitingFrameUntil = Time.unscaledTime + FrameWaitSeconds;
             }
             else
             {
@@ -684,19 +702,6 @@ namespace ChatterMascot.Xr
             }
             _longSide = Mathf.Max(_windowBoard.Value.x, _windowBoard.Value.y);
             Apply();
-        }
-
-        // 解像度の変化は、板の縦横比だけ合わせる。Surface の解像度は作ったときのまま
-        private void UpdateVideoSize()
-        {
-            var width = Receiver<int>("width");
-            var height = Receiver<int>("height");
-            if (width <= 0 || height <= 0 || (width == _videoWidth && height == _videoHeight)) return;
-            _videoWidth = width;
-            _videoHeight = height;
-            _aspect = (float)height / width;
-            Apply();
-            Debug.Log($"[Mascot] XR screen: board resized {width}x{height}");
         }
 
         private bool BuildBoard(int width, int height)
@@ -740,7 +745,7 @@ namespace ChatterMascot.Xr
             Apply();
             ApplyDimming(_sharingDimming);
 
-            Debug.Log($"[Mascot] XR screen: board shown {width}x{height}");
+            Debug.Log($"[Mascot] XR screen: board shown {width}x{height} order={_layer.Order}");
             LogPose("board placed");
             return true;
         }
@@ -958,9 +963,19 @@ namespace ChatterMascot.Xr
             _windowBoard = null;
             _window = null;
             _awaitingSize = false;
+            _awaitingFrame = false;
             _resizingWindow = false;
             if (_layer != null) ApplyDimming(_normalDimming);
             DestroyBoard();
+            DestroyGrey();
+        }
+
+        private void DestroyGrey()
+        {
+            if (_greyBoard != null) Destroy(_greyBoard);
+            _greyBoard = null;
+            _greyApp = null;
+            _greyTitle = null;
         }
 
         // つまんだまま中断されたとき、送らずにつまむ前の大きさへ戻す
@@ -984,10 +999,6 @@ namespace ChatterMascot.Xr
             if (_frame != null) Destroy(_frame);
             if (_frameMaterial != null) Destroy(_frameMaterial);
             if (_frameMesh != null) Destroy(_frameMesh);
-            if (_greyBoard != null) Destroy(_greyBoard);
-            _greyBoard = null;
-            _greyApp = null;
-            _greyTitle = null;
             if (_micDot != null) Destroy(_micDot);
             if (_micMaterial != null) Destroy(_micMaterial);
             if (_micMesh != null) Destroy(_micMesh);

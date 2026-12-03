@@ -95,7 +95,7 @@ const FINDER: &str = "com.apple.finder";
 const LAUNCHERS: &[&str] = &["com.apple.apps.launcher", "com.apple.launchpad.launcher"];
 
 /// Dock の並び（Finder、固定のアプリ、それ以外の起動中のアプリ）。ウインドウは渡された順のまま。
-/// 画面に出ていないウインドウは、最小化したものだけ残す（タブの裏・隠したウインドウ・別の Space のものは映らない）。
+/// 画面に出ていないウインドウは、最小化したものだけ残す（ウインドウタブの裏・隠したウインドウ・別の Space のものは映らない）。
 /// アプリはバンドル ID で同じものと見なす（パスは当てにならない）。
 pub fn group(
     dock: &[DockEntry],

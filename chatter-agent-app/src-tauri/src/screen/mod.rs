@@ -712,11 +712,12 @@ impl Hub {
             capture
         };
         if refit {
-            if let Some((w, h)) = lock(&self.share)
+            // ★ `if let` の条件で鍵を取ると本体まで握り続け、`refit` が同じ鍵を取りにいって止まる
+            let size = lock(&self.share)
                 .as_ref()
                 .filter(|s| Arc::ptr_eq(&s.capture, &capture))
-                .and_then(|s| s.window.as_ref().map(|i| (i.width, i.height)))
-            {
+                .and_then(|s| s.window.as_ref().map(|i| (i.width, i.height)));
+            if let Some((w, h)) = size {
                 capture.refit(f64::from(w), f64::from(h));
             }
         }

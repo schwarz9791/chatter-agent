@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -16,6 +17,21 @@ namespace ChatterMascot.Xr
 
         /// <summary>帯のうち角の近く。つまんで拡縮する。</summary>
         Corner,
+
+        /// <summary>帯のうち辺の中ほど。つまんで、その辺の向きの幅だけを変える（大きさを変えられる板だけ）。</summary>
+        Side,
+    }
+
+    /// <summary>hello の <c>window</c>（→ docs/protocol.md「ウインドウの大きさ」）。大きさはポイント。</summary>
+    [Serializable]
+    public sealed class ShareWindowInfo
+    {
+        public int width;
+        public int height;
+        public bool resizable;
+        public bool held;
+        public string app;
+        public string title;
     }
 
     /// <summary>画面を映す板の初期配置・当たり判定・ドラッグ、部屋の減光が届いたかの判定。<b>純粋関数。</b> Physics は使わない。</summary>
@@ -39,11 +55,18 @@ namespace ChatterMascot.Xr
         /// <summary>帯の幅（m）。板の大きさによらず固定。</summary>
         public const float BandWidth = 0.08f;
 
-        /// <summary>角とみなす範囲を、角から各辺に沿って何 m までにするか。L 字のハンドルの端（丸みを含む）もここにそろえる。</summary>
-        public const float CornerReach = 0.05f;
+        /// <summary>角とみなす範囲を、角から各辺に沿って何 m までにするか。辺の中ほどの当たりと、L 字・棒のハンドルの端（丸みを含む）もここにそろえる。</summary>
+        public const float CornerReach = 0.04f;
 
         /// <summary>カーソルの周りを光らせる半径（m）。L を出す角を選ぶのにも使う。</summary>
         public const float GlowRadius = 0.3f;
+
+        /// <summary>ウインドウの共有で、板 1m に対応する Mac のポイント数（1.2m が 1280pt）。</summary>
+        public const float PointsPerMeter = 1280f / 1.2f;
+
+        /// <summary>ホストが受け付けるウインドウの上限（ポイント）。</summary>
+        public const int MaxWindowWidthPoints = 3200;
+        public const int MaxWindowHeightPoints = 2130;
 
         /// <summary>減光の読み返しと丸め先の差がこれ以内なら一致とみなす。</summary>
         private const float DimmingTolerance = 0.01f;
@@ -65,9 +88,11 @@ namespace ChatterMascot.Xr
         /// レイが板のどこに当たるか。平面とは両面から交わる。板の内側は常に本体で、角の当たりは
         /// 内側へ食い込ませない（画面の隅の要素を押せるように）。帯は板の外周で、外側の角は丸い。
         /// 帯のうち角から各辺に沿って <see cref="CornerReach"/> までは、位置だけで <see cref="BoardPart.Corner"/> になる。
+        /// <paramref name="sides"/> が true なら、辺の中点から辺に沿って <see cref="CornerReach"/> 以内は
+        /// <see cref="BoardPart.Side"/> になる（角が優先）。
         /// </summary>
         public static BoardPart Pick(
-            Ray ray, Vector3 center, Quaternion rotation, Vector2 size, out float distance)
+            Ray ray, Vector3 center, Quaternion rotation, Vector2 size, out float distance, bool sides = false)
         {
             distance = 0f;
             if (!TryPlanePoint(ray, center, rotation, out var point)) return BoardPart.None;
@@ -82,24 +107,51 @@ namespace ChatterMascot.Xr
             var oy = Mathf.Max(ay, 0f);
             if (ox * ox + oy * oy > BandWidth * BandWidth) return BoardPart.None;
 
-            return ax >= -CornerReach && ay >= -CornerReach ? BoardPart.Corner : BoardPart.Edge;
+            if (ax >= -CornerReach && ay >= -CornerReach) return BoardPart.Corner;
+            if (sides && ((ax > 0f && Mathf.Abs(local.y) <= CornerReach) || (ay > 0f && Mathf.Abs(local.x) <= CornerReach)))
+                return BoardPart.Side;
+            return BoardPart.Edge;
         }
-
-        /// <summary>角の番号。<c>(i &amp; 1) == 0</c> が左、<c>(i &amp; 2) == 0</c> が下。</summary>
-        private static int CornerIndex(Vector2 local) => (local.x >= 0f ? 1 : 0) | (local.y >= 0f ? 2 : 0);
 
         /// <summary>番号の角の向き。各成分は左・下が -1、右・上が +1。</summary>
         public static Vector2 CornerSign(int index) =>
             new Vector2((index & 1) == 0 ? -1f : 1f, (index & 2) == 0 ? -1f : 1f);
 
         /// <summary>
-        /// 板のローカル座標の点に最も近い角の番号。<see cref="GlowRadius"/> より遠ければ -1。
+        /// 板のローカル座標の点がどの辺の側か。(±1, 0)（左右）か (0, ±1)（上下）。
+        /// 外側へのはみ出しが大きい軸の辺とし、角の近くでは決まった向きにならなくてよい。
         /// </summary>
-        public static int NearCorner(Vector2 local, Vector2 size)
+        public static Vector2 SideOf(Vector2 local, Vector2 size)
         {
-            var index = CornerIndex(local);
-            var corner = Vector2.Scale(CornerSign(index), size * 0.5f);
-            return (local - corner).sqrMagnitude <= GlowRadius * GlowRadius ? index : -1;
+            var ax = Mathf.Abs(local.x) - size.x * 0.5f;
+            var ay = Mathf.Abs(local.y) - size.y * 0.5f;
+            return ax > ay
+                ? new Vector2(local.x >= 0f ? 1f : -1f, 0f)
+                : new Vector2(0f, local.y >= 0f ? 1f : -1f);
+        }
+
+        /// <summary>
+        /// 板のローカル座標の点に最も近いハンドルの向き。角は両成分が ±1、辺（<paramref name="sides"/> のとき）は
+        /// 片方の成分だけ ±1。<see cref="GlowRadius"/> より遠ければ false。
+        /// </summary>
+        public static bool TryNearHandle(Vector2 local, Vector2 size, bool sides, out Vector2 sign)
+        {
+            sign = default;
+            var best = GlowRadius * GlowRadius;
+            var found = false;
+            var half = size * 0.5f;
+            for (var i = 0; i < (sides ? 8 : 4); i++)
+            {
+                var candidate = i < 4
+                    ? CornerSign(i)
+                    : (i & 2) == 0 ? new Vector2((i & 1) == 0 ? -1f : 1f, 0f) : new Vector2(0f, (i & 1) == 0 ? -1f : 1f);
+                var d = (local - Vector2.Scale(candidate, half)).sqrMagnitude;
+                if (d > best) continue;
+                best = d;
+                sign = candidate;
+                found = true;
+            }
+            return found;
         }
 
         /// <summary>レイと板の平面の交点。平行か、平面が背後なら false。</summary>
@@ -129,6 +181,85 @@ namespace ChatterMascot.Xr
             if (from.sqrMagnitude < Epsilon * Epsilon) return longSideAtGrab;
             var scale = Vector3.Dot(point - center, from) / from.sqrMagnitude;
             return Mathf.Clamp(longSideAtGrab * scale, MinLongSide, MaxLongSide);
+        }
+
+        /// <summary>
+        /// 大きさを変えられる板の角の拡縮。<see cref="ResizedLongSide"/> と同じ倍率で、縦横比を保ったまま中心から広げる。
+        /// 倍率は、長辺の下限と、ホストの上限に対応する幅・高さで止まる。
+        /// </summary>
+        public static Vector2 ResizedWindowSize(Vector2 sizeAtGrab, Vector3 center, Vector3 grabPoint, Vector3 point)
+        {
+            var from = grabPoint - center;
+            if (from.sqrMagnitude < Epsilon * Epsilon) return sizeAtGrab;
+            var scale = Vector3.Dot(point - center, from) / from.sqrMagnitude;
+            var min = MinLongSide / Mathf.Max(sizeAtGrab.x, sizeAtGrab.y);
+            var max = Mathf.Min(
+                MaxWindowWidthPoints / PointsPerMeter / sizeAtGrab.x,
+                MaxWindowHeightPoints / PointsPerMeter / sizeAtGrab.y);
+            return sizeAtGrab * Mathf.Clamp(scale, min, Mathf.Max(min, max));
+        }
+
+        /// <summary>
+        /// 辺の拡縮。<paramref name="side"/> の向きの軸だけを、つまんだ点と今の点の中心からの距離の比で変える（中心は固定）。
+        /// 下限は <see cref="MinLongSide"/>（つまんだときにそれより短ければ、その大きさ。つまんだだけで跳ねないように）、
+        /// 上限はホストの上限に対応する大きさで、もう一方の軸は変わらない。
+        /// </summary>
+        public static Vector2 ResizedSideSize(
+            Vector2 sizeAtGrab, Vector2 side, Vector3 center, Quaternion rotation, Vector3 grabPoint, Vector3 point)
+        {
+            var inverse = Quaternion.Inverse(rotation);
+            var grab = inverse * (grabPoint - center);
+            var now = inverse * (point - center);
+            var size = sizeAtGrab;
+            if (side.x != 0f) size.x = ResizedAxis(size.x, grab.x, now.x, MaxWindowWidthPoints);
+            else size.y = ResizedAxis(size.y, grab.y, now.y, MaxWindowHeightPoints);
+            return size;
+        }
+
+        private static float ResizedAxis(float size, float grab, float now, int maxPoints)
+        {
+            var ratio = Mathf.Abs(grab) < Epsilon ? 1f : now / grab;
+            return Mathf.Clamp(size * ratio, Mathf.Min(size, MinLongSide), maxPoints / PointsPerMeter);
+        }
+
+        /// <summary>板の大きさ（m）に対応するウインドウの大きさ（ポイント）。丸めて、1〜上限に収める。</summary>
+        public static Vector2Int PointsFromMeters(Vector2 meters) => new Vector2Int(
+            Mathf.Clamp(Mathf.RoundToInt(meters.x * PointsPerMeter), 1, MaxWindowWidthPoints),
+            Mathf.Clamp(Mathf.RoundToInt(meters.y * PointsPerMeter), 1, MaxWindowHeightPoints));
+
+        public static Vector2 MetersFromPoints(float width, float height) =>
+            new Vector2(width / PointsPerMeter, height / PointsPerMeter);
+
+        /// <summary>
+        /// ウインドウの縦横比を保ち、長辺を <paramref name="longSide"/>（m）に対応するポイント数にした大きさ。
+        /// 上限を超えるときは縦横比を保ったまま収める。
+        /// </summary>
+        public static Vector2Int InitialWindowPoints(float longSide, int windowWidth, int windowHeight)
+        {
+            var scale = longSide * PointsPerMeter / Mathf.Max(1, Mathf.Max(windowWidth, windowHeight));
+            var width = windowWidth * scale;
+            var height = windowHeight * scale;
+            var fit = Mathf.Min(1f, Mathf.Min(MaxWindowWidthPoints / width, MaxWindowHeightPoints / height));
+            return PointsFromMeters(MetersFromPoints(width * fit, height * fit));
+        }
+
+        /// <summary>hello の <c>window</c> を読む。無い・壊れている・大きさが正でないときは null。</summary>
+        public static ShareWindowInfo ParseWindow(string json)
+        {
+            if (string.IsNullOrEmpty(json)) return null;
+            ShareWindowInfo info;
+            try
+            {
+                info = JsonUtility.FromJson<ShareWindowInfo>(json);
+            }
+            catch (ArgumentException)
+            {
+                return null;
+            }
+            if (info == null || info.width <= 0 || info.height <= 0) return null;
+            info.app = info.app ?? "";
+            info.title = info.title ?? "";
+            return info;
         }
 
         /// <summary>長辺と縦横比（高さ / 幅）から板の大きさを求める。縦長の映像でも長辺の長さがそろう。</summary>

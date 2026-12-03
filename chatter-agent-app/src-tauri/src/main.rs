@@ -692,6 +692,11 @@ fn main() {
                     open_settings(app, text::current().settings_title);
                 }
                 RunEvent::Exit => {
+                    // 共有を止め、大きさを変えたウインドウを、アプリごと消える前に戻す
+                    #[cfg(target_os = "macos")]
+                    if let Some(s) = app.try_state::<screen::Screen>() {
+                        s.stop_for_exit();
+                    }
                     if let Some(c) = app.try_state::<Clients>() {
                         c.stop_sync();
                     }

@@ -1,4 +1,4 @@
-// 板の外周の帯。カーソルの周りを光らせ、近い角にだけ L 字のハンドルを出す。
+// 板の外周の帯。カーソルの周りを光らせ、近い角には L 字、辺の中ほどには棒のハンドルを出す。
 // 頂点の object space の xy を板のローカル座標（m）として読む。色は白だけ（グラスの加算表示で暗い色は消える）
 Shader "ChatterMascot/ScreenBoardFrame"
 {
@@ -9,7 +9,7 @@ Shader "ChatterMascot/ScreenBoardFrame"
         _Cursor ("Cursor", Vector) = (0, 0, 0, 0)
         _GlowRadius ("Glow Radius", Float) = 0.3
         _Glow ("Glow", Range(0, 1)) = 0
-        _Corner ("Corner", Vector) = (1, 1, 0, 0)
+        _Corner ("Corner Or Side", Vector) = (1, 1, 0, 0)
         _Handle ("Handle", Range(0, 1)) = 0
         _HandleReach ("Handle Reach", Float) = 0.05
     }
@@ -86,6 +86,15 @@ Shader "ChatterMascot/ScreenBoardFrame"
                 if (a.x < -arm) d = length(a - end1);
                 else if (a.y < -arm) d = length(a - end2);
                 float inQuadrant = step(0.0, p.x * _Corner.x) * step(0.0, p.y * _Corner.y);
+
+                // _Corner の成分の片方が 0 のときは辺。辺に沿って中点から _HandleReach までの棒（端は丸い）
+                float2 along = abs(_Corner.x) > 0.5 ? float2(a.x, abs(p.y)) : float2(a.y, abs(p.x));
+                float2 sideEnd = float2(along.x - HandleOffset, max(along.y - arm, 0.0));
+                float isSide = step(abs(_Corner.x * _Corner.y), 0.5);
+                float inHalf = step(0.0, p.x * _Corner.x + p.y * _Corner.y);
+                d = lerp(d, length(sideEnd), isSide);
+                inQuadrant = lerp(inQuadrant, inHalf, isSide);
+
                 float daa = max(fwidth(d), 1e-5);
                 float handle = _Handle * inQuadrant * saturate((HandleHalfThickness - d) / daa + 0.5);
 

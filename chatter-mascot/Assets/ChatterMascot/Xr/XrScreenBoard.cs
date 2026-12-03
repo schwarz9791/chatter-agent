@@ -15,6 +15,7 @@ using UnityEngine.Android;
 using UnityEngine.XR.OpenXR;
 using UnityEngine.XR.OpenXR.CompositionLayers;
 using UnityEngine.XR.OpenXR.Features.Android;
+using UnityEngine.UI;
 #endif
 
 namespace ChatterMascot.Xr
@@ -55,10 +56,22 @@ namespace ChatterMascot.Xr
 
         private const float MicDotRadiusMeters = 0.01f;
 
+        /// <summary>大きさの返事の後、新しい映像を待って灰色を続ける上限の秒数。映像が来なくても灰色のまま残さない。</summary>
+        private const float FrameWaitSeconds = 2f;
+
         /// <summary>マイクの印を、右上の角から斜め外へ離す距離。角の L 字に掛からない位置。</summary>
         private const float MicDotOffsetMeters = 0.04f;
 
         private const string MicPermission = "android.permission.RECORD_AUDIO";
+
+        /// <summary>灰色の板の canvas の 1 px が何 m か。文字は 1.5m の距離で読める大きさ。</summary>
+        private const float GreyPixelMeters = 0.001f;
+
+        private const float GreyAppFontSize = 56f;
+        private const float GreyTitleFontSize = 36f;
+
+        private static readonly Color GreyColor = new Color(0.2f, 0.2f, 0.2f, 1f);
+        private static readonly Color GreyTitleColor = new Color(0.8f, 0.8f, 0.8f, 1f);
 
         private static readonly Color MicDotColor = new Color(0.9f, 0.1f, 0.1f, 1f);
 
@@ -73,7 +86,13 @@ namespace ChatterMascot.Xr
         // 映像の縦横比（高さ / 幅）。繋ぎ直しで変わりうる
         private float _aspect = 1f;
 
-        private Vector2 Size => XrBoardRules.Size(_longSide, _aspect);
+        // ウインドウの共有で大きさを変えられるときの板の大きさ。ポイントから決まり、映像の縦横比には依らない
+        private Vector2? _windowBoard;
+        private bool _resizingWindow;
+
+        private Vector2 _sizeAtGrab;
+
+        private Vector2 Size => _windowBoard ?? XrBoardRules.Size(_longSide, _aspect);
 
         // カーソルが最後に指した板上の点（ローカル xy）と、そのフレーム
         private Vector2 _hoverLocal;
@@ -83,6 +102,7 @@ namespace ChatterMascot.Xr
         private bool _hasDragBase;
         private BoardDrag _drag;
         private Vector3 _grabPoint;
+        private Vector2 _sideAtGrab;
         private float _longSideAtGrab;
 
         private readonly WaitForSeconds _poll = new WaitForSeconds(PollSeconds);
@@ -147,7 +167,7 @@ namespace ChatterMascot.Xr
         {
             distance = 0f;
             if (!Shown) return BoardPart.None;
-            return XrBoardRules.Pick(ray, _position, _rotation, Size, out distance);
+            return XrBoardRules.Pick(ray, _position, _rotation, Size, out distance, _windowBoard.HasValue);
         }
 
         /// <summary>
@@ -338,10 +358,26 @@ namespace ChatterMascot.Xr
                 {
                     _grabPoint = point;
                     _longSideAtGrab = _longSide;
+                    _sizeAtGrab = Size;
+                    _resizingWindow = _windowBoard.HasValue;
+                    _sideAtGrab = XrBoardRules.SideOf(
+                        Quaternion.Inverse(_rotation) * (point - _position), _sizeAtGrab);
                     _hasDragBase = true;
+                    Apply();
                     return;
                 }
-                _longSide = XrBoardRules.ResizedLongSide(_longSideAtGrab, _position, _grabPoint, point);
+                if (_resizingWindow)
+                {
+                    var size = _dragPart == BoardPart.Side
+                        ? XrBoardRules.ResizedSideSize(_sizeAtGrab, _sideAtGrab, _position, _rotation, _grabPoint, point)
+                        : XrBoardRules.ResizedWindowSize(_sizeAtGrab, _position, _grabPoint, point);
+                    _windowBoard = size;
+                    _longSide = Mathf.Max(size.x, size.y);
+                }
+                else
+                {
+                    _longSide = XrBoardRules.ResizedLongSide(_longSideAtGrab, _position, _grabPoint, point);
+                }
             }
             Apply();
         }
@@ -351,6 +387,14 @@ namespace ChatterMascot.Xr
             if (_dragPart == BoardPart.None) return;
             _dragPart = BoardPart.None;
             LogPose("drag ended");
+            if (!_resizingWindow) return;
+            _resizingWindow = false;
+            var points = XrBoardRules.PointsFromMeters(_windowBoard.Value);
+            Debug.Log($"[Mascot] XR screen: requesting window size {points.x}x{points.y}");
+#if UNITY_ANDROID && !UNITY_EDITOR
+            _awaitingSize = true;
+            SendJava("windowSize", points.x, points.y);
+#endif
         }
 
         /// <summary>
@@ -360,9 +404,11 @@ namespace ChatterMascot.Xr
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
             _dragPart = BoardPart.None;
+            CancelResize();
             if (!Shown || _origin.Camera == null)
             {
                 _hasPose = false;
+                if (Shown) Apply();
                 return;
             }
             var camera = _origin.Camera.transform;
@@ -427,12 +473,29 @@ namespace ChatterMascot.Xr
         private int _layerId;
         private bool _hasLayerId;
         private GameObject _punch;
+        private ShareWindowInfo _window;
+
+        // 離して大きさを送ってから、次の hello が届くまで
+        private bool _awaitingSize;
+
+        // 返事の hello で解像度が変わり、新しい映像が描かれるまで。板の作り直しの間に、古い映像や空の板を見せない
+        private bool _awaitingFrame;
+        private float _awaitingFrameUntil;
+
+        // 角をつまんでから、ホストの大きさが届くまで。映像の代わりにウインドウ名を出す
+        private bool Grey => _resizingWindow || _awaitingSize || _awaitingFrame;
+
+        private GameObject _greyBoard;
+        private Text _greyApp;
+        private Text _greyTitle;
+        private int _seenHello;
+        private bool _helloPending;
         private GameObject _frame;
         private Material _frameMaterial;
         private Mesh _frameMesh;
         private float _glow;
         private float _handleStrength;
-        private int _handleCorner;
+        private Vector2 _handleSign = Vector2.one;
 
         // マイクの許可は、起動のたびに 1 回しか求めない。ダイアログがフォーカスを奪うと接続が畳まれ、
         // 繋ぎ直しのたびに Mac が再び求めるので、拒否を覚えておかないとダイアログが繰り返される。
@@ -468,6 +531,7 @@ namespace ChatterMascot.Xr
         {
             Receiver("stop");
             DestroyBoard();
+            DestroyGrey();
         }
 
         private IEnumerator Run()
@@ -551,18 +615,32 @@ namespace ChatterMascot.Xr
                     continue;
                 }
 
-                if (!Receiver<bool>("wantsSurface"))
+                if (_awaitingFrame && (Time.unscaledTime >= _awaitingFrameUntil || Receiver<bool>("frameShown")))
                 {
-                    if (_layer != null) UpdateVideoSize();
-                    continue;
+                    _awaitingFrame = false;
+                    Apply();
                 }
+
+                var hello = Receiver<int>("helloCount");
+                if (hello != _seenHello)
+                {
+                    _seenHello = hello;
+                    _helloPending = true;
+                }
+                if (_layer != null && _helloPending) ApplyHello();
+
+                // 解像度が変わったときも、受信側が Surface を手放して求め直す（→ 下で板を作り直す）
+                if (!Receiver<bool>("wantsSurface")) continue;
                 if (Time.unscaledTime < nextSurfaceAt) continue;
 
                 // 受信側が手放した Surface に属する板は、作り直す（姿勢と減光は保たれる）
+                // ★ 作るのは次の回にする。壊した板の重なり順はフレームの終わりまで空かず、同じフレームで作ると
+                //   新しい板が手前の順に置かれて、灰色の板やキャラを覆う
                 if (attached)
                 {
                     DestroyBoard();
                     attached = false;
+                    continue;
                 }
 
                 if (_layer == null)
@@ -587,17 +665,43 @@ namespace ChatterMascot.Xr
             }
         }
 
-        // 解像度の変化は、板の縦横比だけ合わせる。Surface の解像度は作ったときのまま
-        private void UpdateVideoSize()
+        /// <summary>
+        /// hello の <c>window</c> に板を合わせる。決まっていない（<c>held</c> でない）ときは、板の長辺のまま
+        /// ウインドウの大きさを決めてホストへ頼む。つまんでいる最中は、離した後の hello に任せる。
+        /// </summary>
+        private void ApplyHello()
         {
-            var width = Receiver<int>("width");
-            var height = Receiver<int>("height");
-            if (width <= 0 || height <= 0 || (width == _videoWidth && height == _videoHeight)) return;
-            _videoWidth = width;
-            _videoHeight = height;
-            _aspect = (float)height / width;
+            _helloPending = false;
+            var info = XrBoardRules.ParseWindow(Receiver<string>("windowInfo"));
+            // つまんでいる間は、離した後の返事に任せる。ただし大きさを変えられない共有に替わったら、送っても返事が来ないのでやめる
+            if (_resizingWindow && info != null && info.resizable) return;
+            var answered = _awaitingSize;
+            _resizingWindow = false;
+            _awaitingSize = false;
+            _awaitingFrame = false;
+            _window = info;
+            if (info == null || !info.resizable)
+            {
+                _windowBoard = null;
+                Apply();
+                return;
+            }
+
+            if (info.held)
+            {
+                _windowBoard = XrBoardRules.MetersFromPoints(info.width, info.height);
+                _awaitingFrame = answered && !Receiver<bool>("frameShown");
+                _awaitingFrameUntil = Time.unscaledTime + FrameWaitSeconds;
+            }
+            else
+            {
+                var points = XrBoardRules.InitialWindowPoints(_longSide, info.width, info.height);
+                _windowBoard = XrBoardRules.MetersFromPoints(points.x, points.y);
+                Debug.Log($"[Mascot] XR screen: requesting window size {points.x}x{points.y}");
+                SendJava("windowSize", points.x, points.y);
+            }
+            _longSide = Mathf.Max(_windowBoard.Value.x, _windowBoard.Value.y);
             Apply();
-            Debug.Log($"[Mascot] XR screen: board resized {width}x{height}");
         }
 
         private bool BuildBoard(int width, int height)
@@ -606,6 +710,7 @@ namespace ChatterMascot.Xr
             _videoWidth = width;
             _videoHeight = height;
             _aspect = (float)height / width;
+            if (_helloPending) ApplyHello();
             if (!_hasPose)
             {
                 var camera = _origin.Camera;
@@ -640,7 +745,7 @@ namespace ChatterMascot.Xr
             Apply();
             ApplyDimming(_sharingDimming);
 
-            Debug.Log($"[Mascot] XR screen: board shown {width}x{height}");
+            Debug.Log($"[Mascot] XR screen: board shown {width}x{height} order={_layer.Order}");
             LogPose("board placed");
             return true;
         }
@@ -736,7 +841,10 @@ namespace ChatterMascot.Xr
             {
                 _punch.transform.SetPositionAndRotation(_position, _rotation);
                 _punch.transform.localScale = new Vector3(size.x, size.y, 1f);
+                // 穴を塞げば、その奥の映像（レイヤー）は見えない。レイヤーは壊さず、Surface を保つ
+                _punch.SetActive(!Grey);
             }
+            ApplyGrey(size);
 
             if (_micDot != null)
             {
@@ -765,6 +873,53 @@ namespace ChatterMascot.Xr
             }
         }
 
+        // 板の姿勢に追従する。つまんでいる間の、映像の代わりの灰色の板とウインドウ名
+        private void ApplyGrey(Vector2 size)
+        {
+            if (!Grey || _window == null)
+            {
+                if (_greyBoard != null) _greyBoard.SetActive(false);
+                return;
+            }
+            if (_greyBoard == null) BuildGreyBoard();
+
+            var hasTitle = _window.title.Length > 0;
+            SetAnchors(_greyApp, hasTitle ? 0.5f : 0.3f, hasTitle ? 0.75f : 0.7f);
+            SetAnchors(_greyTitle, 0.25f, 0.5f);
+            _greyApp.alignment = hasTitle ? TextAnchor.LowerCenter : TextAnchor.MiddleCenter;
+            _greyApp.text = _window.app;
+            _greyTitle.text = _window.title;
+            _greyTitle.gameObject.SetActive(hasTitle);
+
+            var rect = (RectTransform)_greyBoard.transform;
+            rect.sizeDelta = size / GreyPixelMeters;
+            rect.SetPositionAndRotation(_position, _rotation);
+            _greyBoard.SetActive(true);
+        }
+
+        private static void SetAnchors(Text text, float yMin, float yMax)
+        {
+            var rect = text.rectTransform;
+            rect.anchorMin = new Vector2(0.05f, yMin);
+            rect.anchorMax = new Vector2(0.95f, yMax);
+            rect.offsetMin = Vector2.zero;
+            rect.offsetMax = Vector2.zero;
+        }
+
+        // 文字の大きさは板の大きさによらず固定で、長いときだけ縮める
+        private void BuildGreyBoard()
+        {
+            _greyBoard = new GameObject("ScreenBoardGrey", typeof(RectTransform), typeof(Canvas), typeof(Image));
+            _greyBoard.GetComponent<Canvas>().renderMode = RenderMode.WorldSpace;
+            _greyBoard.GetComponent<Image>().color = GreyColor;
+            var rect = (RectTransform)_greyBoard.transform;
+            rect.localScale = Vector3.one * GreyPixelMeters;
+            _greyApp = XrSettingsPanel.BuildText(
+                rect, Vector2.zero, Vector2.one, TextAnchor.MiddleCenter, GreyAppFontSize, Color.white);
+            _greyTitle = XrSettingsPanel.BuildText(
+                rect, Vector2.zero, Vector2.one, TextAnchor.UpperCenter, GreyTitleFontSize, GreyTitleColor);
+        }
+
         // 光とハンドルは、カーソルがこのフレームで板を指していたかで、ここで一度だけ決める
         private void LateUpdate()
         {
@@ -776,12 +931,16 @@ namespace ChatterMascot.Xr
             }
 
             var pointed = _layer != null && _hoveredFrame == Time.frameCount;
-            var corner = pointed ? XrBoardRules.NearCorner(_hoverLocal, Size) : -1;
-            if (corner >= 0) _handleCorner = corner;
+            var near = false;
+            if (pointed && XrBoardRules.TryNearHandle(_hoverLocal, Size, _windowBoard.HasValue, out var handleSign))
+            {
+                near = true;
+                _handleSign = handleSign;
+            }
 
             var step = Time.unscaledDeltaTime / GlowFadeSeconds;
             _glow = Mathf.MoveTowards(_glow, pointed ? 1f : 0f, step);
-            _handleStrength = Mathf.MoveTowards(_handleStrength, corner >= 0 ? 1f : 0f, step);
+            _handleStrength = Mathf.MoveTowards(_handleStrength, near ? 1f : 0f, step);
 
             if (_frame == null) return;
             var visible = _glow > 0f || _handleStrength > 0f;
@@ -795,15 +954,36 @@ namespace ChatterMascot.Xr
             _frameMaterial.SetFloat("_GlowRadius", XrBoardRules.GlowRadius);
             _frameMaterial.SetFloat("_Glow", _glow);
             _frameMaterial.SetFloat("_HandleReach", XrBoardRules.CornerReach);
-            var cornerSign = XrBoardRules.CornerSign(_handleCorner);
-            _frameMaterial.SetVector("_Corner", new Vector4(cornerSign.x, cornerSign.y, 0f, 0f));
+            _frameMaterial.SetVector("_Corner", new Vector4(_handleSign.x, _handleSign.y, 0f, 0f));
             _frameMaterial.SetFloat("_Handle", _handleStrength);
         }
 
         private void HideBoard()
         {
+            _windowBoard = null;
+            _window = null;
+            _awaitingSize = false;
+            _awaitingFrame = false;
+            _resizingWindow = false;
             if (_layer != null) ApplyDimming(_normalDimming);
             DestroyBoard();
+            DestroyGrey();
+        }
+
+        private void DestroyGrey()
+        {
+            if (_greyBoard != null) Destroy(_greyBoard);
+            _greyBoard = null;
+            _greyApp = null;
+            _greyTitle = null;
+        }
+
+        // つまんだまま中断されたとき、送らずにつまむ前の大きさへ戻す
+        private void CancelResize()
+        {
+            if (!_resizingWindow) return;
+            _resizingWindow = false;
+            _windowBoard = _sizeAtGrab;
         }
 
         private void DestroyBoard()
@@ -812,6 +992,7 @@ namespace ChatterMascot.Xr
             _layer = null;
             _hasLayerId = false;
             _dragPart = BoardPart.None;
+            CancelResize();
             _hoveredFrame = -1;
             _glow = 0f;
             _handleStrength = 0f;

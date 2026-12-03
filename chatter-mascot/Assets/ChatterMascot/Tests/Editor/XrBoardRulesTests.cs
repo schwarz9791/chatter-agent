@@ -58,6 +58,12 @@ namespace ChatterMascot.Tests
             return XrBoardRules.Pick(RayTo(target), Center, Facing, Size, out _);
         }
 
+        private static BoardPart PickSidesAt(Vector2 local)
+        {
+            var target = Center + new Vector3(local.x, local.y, 0f);
+            return XrBoardRules.Pick(RayTo(target), Center, Facing, Size, out _, true);
+        }
+
         private static Vector2 TopRightCorner => Size * 0.5f;
 
         [Test]
@@ -122,29 +128,88 @@ namespace ChatterMascot.Tests
             Assert.That(XrBoardRules.Pick(away, Center, Facing, Size, out _), Is.EqualTo(BoardPart.None));
         }
 
-        // ── NearCorner ───────────────────────────────────
-
         [Test]
-        public void NearCornerPicksTheClosestCorner()
+        public void PickHitsTheSideMiddleOnlyWhenSidesAreEnabled()
         {
-            Assert.That(XrBoardRules.NearCorner(TopRightCorner - new Vector2(0.05f, 0.05f), Size), Is.EqualTo(TopRight));
-            Assert.That(XrBoardRules.NearCorner(-TopRightCorner + new Vector2(0.05f, 0.05f), Size), Is.EqualTo(BottomLeft));
-            Assert.That(XrBoardRules.NearCorner(new Vector2(TopRightCorner.x, -TopRightCorner.y), Size), Is.EqualTo(1));
-            Assert.That(XrBoardRules.NearCorner(new Vector2(-TopRightCorner.x, TopRightCorner.y), Size), Is.EqualTo(2));
+            var top = new Vector2(0f, Size.y / 2f + 0.02f);
+            var left = new Vector2(-Size.x / 2f - 0.02f, 0f);
+            Assert.That(PickSidesAt(top), Is.EqualTo(BoardPart.Side));
+            Assert.That(PickSidesAt(left), Is.EqualTo(BoardPart.Side));
+            Assert.That(PickAt(top), Is.EqualTo(BoardPart.Edge));
+            Assert.That(PickAt(left), Is.EqualTo(BoardPart.Edge));
         }
 
         [Test]
-        public void NearCornerIsNoneBeyondTheGlowRadius()
+        public void PickSideIsEdgeBeyondTheReachAlongTheSide()
         {
-            Assert.That(XrBoardRules.NearCorner(Vector2.zero, Size), Is.EqualTo(-1));
+            var inside = new Vector2(XrBoardRules.CornerReach * 0.9f, Size.y / 2f + 0.02f);
+            var outside = new Vector2(XrBoardRules.CornerReach * 1.2f, Size.y / 2f + 0.02f);
+            Assert.That(PickSidesAt(inside), Is.EqualTo(BoardPart.Side));
+            Assert.That(PickSidesAt(outside), Is.EqualTo(BoardPart.Edge));
+        }
+
+        [Test]
+        public void PickPrefersTheCornerAndTheBodyOverTheSide()
+        {
+            Assert.That(PickSidesAt(TopRightCorner + new Vector2(0.02f, 0.02f)), Is.EqualTo(BoardPart.Corner));
+            Assert.That(PickSidesAt(new Vector2(0f, Size.y / 2f - 0.01f)), Is.EqualTo(BoardPart.Body));
+        }
+
+        // ── SideOf / TryNearHandle ───────────────────────
+
+        [Test]
+        public void SideOfTellsTheSideByTheLargerOverhang()
+        {
+            Assert.That(XrBoardRules.SideOf(new Vector2(Size.x / 2f + 0.03f, 0.01f), Size), Is.EqualTo(new Vector2(1f, 0f)));
+            Assert.That(XrBoardRules.SideOf(new Vector2(-Size.x / 2f - 0.03f, 0.01f), Size), Is.EqualTo(new Vector2(-1f, 0f)));
+            Assert.That(XrBoardRules.SideOf(new Vector2(0.01f, Size.y / 2f + 0.03f), Size), Is.EqualTo(new Vector2(0f, 1f)));
+            Assert.That(XrBoardRules.SideOf(new Vector2(0.01f, -Size.y / 2f - 0.03f), Size), Is.EqualTo(new Vector2(0f, -1f)));
+        }
+
+        [Test]
+        public void NearHandlePicksTheClosestCorner()
+        {
+            Assert.That(XrBoardRules.TryNearHandle(TopRightCorner - new Vector2(0.05f, 0.05f), Size, false, out var sign), Is.True);
+            Assert.That(sign, Is.EqualTo(new Vector2(1f, 1f)));
+            Assert.That(XrBoardRules.TryNearHandle(-TopRightCorner + new Vector2(0.05f, 0.05f), Size, true, out sign), Is.True);
+            Assert.That(sign, Is.EqualTo(new Vector2(-1f, -1f)));
+            Assert.That(XrBoardRules.TryNearHandle(new Vector2(TopRightCorner.x, -TopRightCorner.y), Size, true, out sign), Is.True);
+            Assert.That(sign, Is.EqualTo(new Vector2(1f, -1f)));
+        }
+
+        [Test]
+        public void NearHandlePicksASideMiddleOnlyWhenSidesAreEnabled()
+        {
+            var nearTop = new Vector2(0.02f, Size.y / 2f - 0.05f);
+            Assert.That(XrBoardRules.TryNearHandle(nearTop, Size, true, out var sign), Is.True);
+            Assert.That(sign, Is.EqualTo(new Vector2(0f, 1f)));
+            Assert.That(XrBoardRules.TryNearHandle(new Vector2(-Size.x / 2f, 0f), Size, true, out sign), Is.True);
+            Assert.That(sign, Is.EqualTo(new Vector2(-1f, 0f)));
+            Assert.That(XrBoardRules.TryNearHandle(nearTop, Size, false, out _), Is.False);
+        }
+
+        [Test]
+        public void NearHandleChoosesTheNearerOfCornerAndSide()
+        {
+            // 小さい板では角と辺の中点が近い。角のすぐ内側は角のほうが近い
+            var small = new Vector2(0.4f, 0.3f);
+            Assert.That(XrBoardRules.TryNearHandle(new Vector2(0.12f, 0.12f), small, true, out var sign), Is.True);
+            Assert.That(sign, Is.EqualTo(new Vector2(1f, 1f)));
+            Assert.That(XrBoardRules.TryNearHandle(new Vector2(0.02f, 0.12f), small, true, out sign), Is.True);
+            Assert.That(sign, Is.EqualTo(new Vector2(0f, 1f)));
+        }
+
+        [Test]
+        public void NearHandleIsNoneBeyondTheGlowRadius()
+        {
+            Assert.That(XrBoardRules.TryNearHandle(Vector2.zero, Size, true, out _), Is.False);
             var far = TopRightCorner - new Vector2(XrBoardRules.GlowRadius + 0.05f, 0f);
-            Assert.That(XrBoardRules.NearCorner(far, Size), Is.EqualTo(-1));
+            Assert.That(XrBoardRules.TryNearHandle(far, new Vector2(3f, 3f), false, out _), Is.False);
         }
 
         [Test]
         public void CornerSignMatchesTheCornerNumbering()
         {
-            var half = Size * 0.5f;
             for (var i = 0; i < 4; i++)
             {
                 var sign = XrBoardRules.CornerSign(i);
@@ -152,7 +217,6 @@ namespace ChatterMascot.Tests
                 Assert.That(Mathf.Abs(sign.y), Is.EqualTo(1f));
                 Assert.That(sign.x < 0f, Is.EqualTo((i & 1) == 0));
                 Assert.That(sign.y < 0f, Is.EqualTo((i & 2) == 0));
-                Assert.That(XrBoardRules.NearCorner(Vector2.Scale(sign, half), Size), Is.EqualTo(i));
             }
         }
 
@@ -400,6 +464,162 @@ namespace ChatterMascot.Tests
         {
             var uv = XrBoardRules.Uv(new Vector2(5f, 5f), Size);
             Assert.That(uv, Is.EqualTo(new Vector2(1f, 0f)));
+        }
+
+        // ── ウインドウの共有 ─────────────────────────────
+
+        [Test]
+        public void PointsMapOneAndTwoTenthsMetersTo1280()
+        {
+            Assert.That(XrBoardRules.PointsFromMeters(new Vector2(1.2f, 0.75f)), Is.EqualTo(new Vector2Int(1280, 800)));
+            Assert.That(XrBoardRules.MetersFromPoints(1280f, 800f).x, Is.EqualTo(1.2f).Within(Tolerance));
+        }
+
+        [Test]
+        public void PointsFromMetersAreClamped()
+        {
+            Assert.That(XrBoardRules.PointsFromMeters(new Vector2(10f, 10f)), Is.EqualTo(new Vector2Int(3200, 2130)));
+            Assert.That(XrBoardRules.PointsFromMeters(Vector2.zero), Is.EqualTo(new Vector2Int(1, 1)));
+        }
+
+        [Test]
+        public void InitialWindowPointsKeepTheAspectAtTheLongSide()
+        {
+            Assert.That(XrBoardRules.InitialWindowPoints(1.2f, 800, 600), Is.EqualTo(new Vector2Int(1280, 960)));
+            Assert.That(XrBoardRules.InitialWindowPoints(1.2f, 600, 800), Is.EqualTo(new Vector2Int(960, 1280)));
+        }
+
+        [Test]
+        public void InitialWindowPointsFitTheLimitsKeepingTheAspect()
+        {
+            // 3m は 3200pt。高さの上限 2130 に収まるよう、縦横比のまま縮む
+            var size = XrBoardRules.InitialWindowPoints(3f, 800, 600);
+            Assert.That(size.x, Is.EqualTo(2840).Within(1));
+            Assert.That(size.y, Is.EqualTo(2130));
+        }
+
+        private static float MaxWidth => XrBoardRules.MaxWindowWidthPoints / XrBoardRules.PointsPerMeter;
+        private static float MaxHeight => XrBoardRules.MaxWindowHeightPoints / XrBoardRules.PointsPerMeter;
+
+        [Test]
+        public void ResizedWindowSizeKeepsTheAspect()
+        {
+            var grab = Center + new Vector3(0.6f, 0.375f, 0f);
+            var size = XrBoardRules.ResizedWindowSize(Size, Center, grab, Center + new Vector3(0.9f, 0.5625f, 0f));
+            Assert.That(size.x, Is.EqualTo(1.8f).Within(Tolerance));
+            Assert.That(size.y, Is.EqualTo(1.125f).Within(Tolerance));
+        }
+
+        [Test]
+        public void ResizedWindowSizeStopsAtTheWidthLimitForAWideBoard()
+        {
+            var wide = new Vector2(2f, 0.5f);
+            var grab = Center + new Vector3(1f, 0.25f, 0f);
+            var size = XrBoardRules.ResizedWindowSize(wide, Center, grab, Center + (grab - Center) * 100f);
+            Assert.That(size.x, Is.EqualTo(MaxWidth).Within(Tolerance));
+            Assert.That(size.y, Is.EqualTo(MaxWidth * 0.25f).Within(Tolerance));
+        }
+
+        [Test]
+        public void ResizedWindowSizeStopsAtTheHeightLimitEvenWhenTheBoardIsWide()
+        {
+            // 縦横比が上限の比（高さ / 幅）より縦長なら、幅が収まっていても高さが先に届く
+            var size0 = new Vector2(1.2f, 0.9f);
+            var grab = Center + new Vector3(0.6f, 0.45f, 0f);
+            var size = XrBoardRules.ResizedWindowSize(size0, Center, grab, Center + (grab - Center) * 100f);
+            Assert.That(size.y, Is.EqualTo(MaxHeight).Within(Tolerance));
+            Assert.That(size.x, Is.EqualTo(MaxHeight * 1.2f / 0.9f).Within(Tolerance));
+            Assert.That(size.x, Is.LessThan(MaxWidth));
+        }
+
+        [Test]
+        public void ResizedWindowSizeStopsAtTheHeightLimitForATallBoard()
+        {
+            var tall = new Vector2(0.5f, 1.2f);
+            var grab = Center + new Vector3(0.25f, 0.6f, 0f);
+            var size = XrBoardRules.ResizedWindowSize(tall, Center, grab, Center + (grab - Center) * 100f);
+            Assert.That(size.y, Is.EqualTo(MaxHeight).Within(Tolerance));
+            Assert.That(size.x, Is.EqualTo(tall.x * MaxHeight / tall.y).Within(Tolerance));
+        }
+
+        [Test]
+        public void ResizedWindowSizeStopsAtTheMinimumLongSide()
+        {
+            var grab = Center + new Vector3(0.6f, 0.375f, 0f);
+            var size = XrBoardRules.ResizedWindowSize(Size, Center, grab, Center - (grab - Center));
+            Assert.That(Mathf.Max(size.x, size.y), Is.EqualTo(XrBoardRules.MinLongSide).Within(Tolerance));
+            Assert.That(size.y / size.x, Is.EqualTo(Size.y / Size.x).Within(Tolerance));
+        }
+
+        [Test]
+        public void ResizedSideSizeChangesOnlyTheSideAxis()
+        {
+            var grab = Center + new Vector3(0.6f, 0f, 0f);
+            var size = XrBoardRules.ResizedSideSize(Size, new Vector2(1f, 0f), Center, Facing, grab, Center + new Vector3(1.2f, 0.3f, 0f));
+            Assert.That(size.x, Is.EqualTo(2.4f).Within(Tolerance));
+            Assert.That(size.y, Is.EqualTo(Size.y).Within(Tolerance));
+
+            var top = Center + new Vector3(0f, 0.375f, 0f);
+            size = XrBoardRules.ResizedSideSize(Size, new Vector2(0f, 1f), Center, Facing, top, Center + new Vector3(0.4f, 0.5625f, 0f));
+            Assert.That(size.x, Is.EqualTo(Size.x).Within(Tolerance));
+            Assert.That(size.y, Is.EqualTo(1.125f).Within(Tolerance));
+        }
+
+        [Test]
+        public void ResizedSideSizeIsClampedToTheMinimumAndTheHostLimit()
+        {
+            var grab = Center + new Vector3(0.6f, 0f, 0f);
+            var right = new Vector2(1f, 0f);
+            Assert.That(XrBoardRules.ResizedSideSize(Size, right, Center, Facing, grab, Center + new Vector3(60f, 0f, 0f)).x,
+                Is.EqualTo(MaxWidth).Within(Tolerance));
+            Assert.That(XrBoardRules.ResizedSideSize(Size, right, Center, Facing, grab, Center + new Vector3(-0.6f, 0f, 0f)).x,
+                Is.EqualTo(XrBoardRules.MinLongSide).Within(Tolerance));
+
+            var top = Center + new Vector3(0f, 0.375f, 0f);
+            var up = new Vector2(0f, 1f);
+            Assert.That(XrBoardRules.ResizedSideSize(Size, up, Center, Facing, top, Center + new Vector3(0f, 60f, 0f)).y,
+                Is.EqualTo(MaxHeight).Within(Tolerance));
+            Assert.That(XrBoardRules.ResizedSideSize(Size, up, Center, Facing, top, Center).y,
+                Is.EqualTo(XrBoardRules.MinLongSide).Within(Tolerance));
+        }
+
+        [Test]
+        public void ResizedSideSizeNeverJumpsOnAnAxisBelowTheMinimum()
+        {
+            var thin = new Vector2(1.2f, 0.2f);
+            var top = Center + new Vector3(0f, 0.1f, 0f);
+            var up = new Vector2(0f, 1f);
+            var same = XrBoardRules.ResizedSideSize(thin, up, Center, Facing, top, top);
+            Assert.That(same.y, Is.EqualTo(thin.y).Within(Tolerance));
+            Assert.That(same.x, Is.EqualTo(thin.x).Within(Tolerance));
+
+            var smaller = XrBoardRules.ResizedSideSize(thin, up, Center, Facing, top, Center + new Vector3(0f, 0.05f, 0f));
+            Assert.That(smaller.y, Is.EqualTo(thin.y).Within(Tolerance));
+
+            var larger = XrBoardRules.ResizedSideSize(thin, up, Center, Facing, top, Center + new Vector3(0f, 0.2f, 0f));
+            Assert.That(larger.y, Is.EqualTo(0.4f).Within(Tolerance));
+            Assert.That(larger.x, Is.EqualTo(thin.x).Within(Tolerance));
+        }
+
+        [Test]
+        public void ParseWindowReadsTheFields()
+        {
+            var info = XrBoardRules.ParseWindow(
+                "{\"width\":1280,\"height\":800,\"resizable\":true,\"held\":false,\"app\":\"Safari\",\"title\":\"Apple\"}");
+            Assert.That(info.width, Is.EqualTo(1280));
+            Assert.That(info.resizable, Is.True);
+            Assert.That(info.held, Is.False);
+            Assert.That(info.app, Is.EqualTo("Safari"));
+            Assert.That(info.title, Is.EqualTo("Apple"));
+        }
+
+        [Test]
+        public void ParseWindowRejectsMissingBrokenAndEmptySizes()
+        {
+            Assert.That(XrBoardRules.ParseWindow(null), Is.Null);
+            Assert.That(XrBoardRules.ParseWindow("{"), Is.Null);
+            Assert.That(XrBoardRules.ParseWindow("{\"width\":0,\"height\":800}"), Is.Null);
+            Assert.That(XrBoardRules.ParseWindow("{\"width\":10,\"height\":8}").title, Is.EqualTo(""));
         }
     }
 }

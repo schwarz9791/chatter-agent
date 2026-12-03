@@ -7,7 +7,9 @@ use std::ffi::{c_void, CStr};
 use std::ptr::NonNull;
 use std::sync::OnceLock;
 
-use objc2_core_foundation::{CFArray, CFBoolean, CFRetained, CFString, CFType, CGSize};
+use objc2_core_foundation::{CFArray, CFBoolean, CFRetained, CFString, CFType, CGPoint, CGSize};
+
+use super::control::Rect;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
@@ -26,10 +28,28 @@ extern "C" {
     fn AXUIElementSetMessagingTimeout(element: *const CFType, seconds: f32) -> i32;
     fn AXUIElementCreateSystemWide() -> *const CFType;
     fn AXValueGetValue(value: *const CFType, kind: u32, out: *mut c_void) -> u8;
+    fn AXValueCreate(kind: u32, value: *const c_void) -> *const CFType;
+    fn AXUIElementIsAttributeSettable(
+        element: *const CFType,
+        attribute: *const CFString,
+        settable: *mut u8,
+    ) -> i32;
 }
 
-/// `kAXValueCGSizeType`
-const AX_VALUE_CG_SIZE: u32 = 2;
+/// AXValue に包める型。`KIND` は、その型に対応する `AXValueType`。
+trait AxValue {
+    const KIND: u32;
+}
+
+impl AxValue for CGPoint {
+    /// `kAXValueCGPointType`
+    const KIND: u32 = 1;
+}
+
+impl AxValue for CGSize {
+    /// `kAXValueCGSizeType`
+    const KIND: u32 = 2;
+}
 
 type GetWindow = unsafe extern "C" fn(*const CFType, *mut u32) -> i32;
 
@@ -109,22 +129,99 @@ fn find(app: &CFType, id: u32) -> Option<CFRetained<CFType>> {
     })
 }
 
+/// AXValue に包まれた CGPoint / CGSize を読む。
+fn read_value<T: AxValue + Default>(window: &CFType, attribute: &CStr) -> Option<T> {
+    let value = copy(window, attribute)?;
+    let mut out = T::default();
+    // SAFETY: `T::KIND` は `T` に対応する種別なので、出力先は書かれる型と一致する。
+    let ok = unsafe { AXValueGetValue(&*value, T::KIND, &mut out as *mut T as *mut c_void) };
+    (ok != 0).then_some(out)
+}
+
 /// ウインドウの大きさ（ポイント）。AX で引けなければ `None`。
 /// ★ Mission Control の間も本来の大きさを返す（`kCGWindowBounds` は縮小表示の大きさになる）。
 pub(super) fn size(pid: i32, id: u32) -> Option<(f64, f64)> {
     let app = application(pid)?;
     let window = find(&app, id)?;
-    let value = copy(&window, c"AXSize")?;
-    let mut size = CGSize::default();
-    // SAFETY: AXSize は CGSize を包んだ AXValue。出力は有効な CGSize へ。
-    let ok = unsafe {
-        AXValueGetValue(
-            &*value,
-            AX_VALUE_CG_SIZE,
-            &mut size as *mut CGSize as *mut c_void,
-        )
+    let size: CGSize = read_value(&window, c"AXSize")?;
+    Some((size.width, size.height))
+}
+
+/// ウインドウの位置と大きさ（グローバル座標、ポイント）。AX で引けなければ `None`。
+pub(super) fn frame(pid: i32, id: u32) -> Option<Rect> {
+    let app = application(pid)?;
+    let window = find(&app, id)?;
+    let size: CGSize = read_value(&window, c"AXSize")?;
+    let at: CGPoint = read_value(&window, c"AXPosition")?;
+    Some(Rect {
+        x: at.x,
+        y: at.y,
+        w: size.width,
+        h: size.height,
+    })
+}
+
+/// ウインドウのタイトル。引けなければ `None`。
+pub(super) fn title(pid: i32, id: u32) -> Option<String> {
+    let app = application(pid)?;
+    let window = find(&app, id)?;
+    let title = copy(&window, c"AXTitle")?;
+    Some(title.downcast_ref::<CFString>()?.to_string())
+}
+
+/// 大きさの変更を受け付けるか。許可が無い・ウインドウを CGWindowID から引く手段が無いときは、変えられないので `Some(false)`。
+/// ウインドウを今は引けない（別の Space・応答待ち）・問い合わせが失敗したときは、判定できないので `None`。
+pub(super) fn resizable(pid: i32, id: u32) -> Option<bool> {
+    if !crate::accessibility_trusted() || get_window().is_none() {
+        return Some(false);
+    }
+    let app = application(pid)?;
+    let window = find(&app, id)?;
+    let name = cf(c"AXSize");
+    let mut settable = 0u8;
+    // SAFETY: 出力は有効な u8 へ。
+    let status = unsafe { AXUIElementIsAttributeSettable(&*window, &*name, &mut settable) };
+    (status == 0).then_some(settable != 0)
+}
+
+fn set_value<T: AxValue>(window: &CFType, attribute: &CStr, value: &T) -> bool {
+    // SAFETY: Create 規則で +1。`T::KIND` は `T` に対応する種別で、`value` はその型の有効な値。
+    let Some(p) = NonNull::new(
+        unsafe { AXValueCreate(T::KIND, value as *const T as *const c_void) } as *mut CFType,
+    ) else {
+        return false;
     };
-    (ok != 0).then_some((size.width, size.height))
+    let value = unsafe { CFRetained::from_raw(p) };
+    let name = cf(attribute);
+    unsafe { AXUIElementSetAttributeValue(window, &*name, &*value) == 0 }
+}
+
+/// ウインドウの大きさ（ポイント）を求める。アプリが丸めることがあるので、結果は読み直すこと。
+pub(super) fn set_size(pid: i32, id: u32, (w, h): (f64, f64)) -> bool {
+    let Some(window) = application(pid).and_then(|app| find(&app, id)) else {
+        return false;
+    };
+    let size = CGSize {
+        width: w,
+        height: h,
+    };
+    set_value(&window, c"AXSize", &size)
+}
+
+/// ウインドウの左上の位置（グローバル座標、ポイント）を求める。
+pub(super) fn set_position(pid: i32, id: u32, (x, y): (f64, f64)) -> bool {
+    let Some(window) = application(pid).and_then(|app| find(&app, id)) else {
+        return false;
+    };
+    let at = CGPoint { x, y };
+    set_value(&window, c"AXPosition", &at)
+}
+
+/// 位置・大きさ・位置の順で戻す。大きさの変更で位置がずれるアプリがあるので、位置は 2 回置く。
+pub(super) fn place(pid: i32, id: u32, r: Rect) {
+    set_position(pid, id, (r.x, r.y));
+    set_size(pid, id, (r.w, r.h));
+    set_position(pid, id, (r.x, r.y));
 }
 
 /// 最小化されているウインドウの CGWindowID。AX で引けなければ空。

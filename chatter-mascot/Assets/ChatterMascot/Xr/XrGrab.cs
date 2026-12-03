@@ -542,7 +542,7 @@ namespace ChatterMascot.Xr
             var boardDistance = 0f;
             if (_board != null) boardPart = _board.Pick(ray, out boardDistance);
             // ★ 外周の帯は普段は見えない当たり判定なので、奥のものを隠さない
-            var hidesBehind = boardPart == BoardPart.Body || boardPart == BoardPart.Corner;
+            var hidesBehind = boardPart == BoardPart.Body || boardPart == BoardPart.Corner || boardPart == BoardPart.Side;
             var visibleReach = hidesBehind ? boardDistance : float.PositiveInfinity;
 
             if (_settings != null)

@@ -25,8 +25,13 @@ pub const SHARE_WINDOW: u8 = 13;
 pub const STOP_SHARE: u8 = 14;
 /// クライアント → ChatterAgent。指したアプリを開き、出たウインドウの共有を始める。
 pub const OPEN_APP: u8 = 15;
+/// クライアント → ChatterAgent。共有しているウインドウの大きさ（ポイント）を決める。
+pub const WINDOW_SIZE: u8 = 16;
 /// クライアントから受ける 1 フレームの本文の上限。
 pub const MAX_INCOMING_BODY: usize = 64 * 1024;
+
+/// 種別 16 で受け付けるウインドウの大きさ（ポイント）の上限。
+pub const MAX_WINDOW_POINTS: (f64, f64) = (3200.0, 2130.0);
 
 /// 出力の画素数の上限。これを超える画面は縦横比を保って縮める。
 pub const MAX_PIXELS: u64 = 1920 * 1200;
@@ -116,15 +121,17 @@ pub fn avcc_to_annexb(
     Ok(out)
 }
 
-/// 拡大はせず、`MAX_PIXELS` 以下になるまで縦横比を保って縮める。寸法は偶数で最小 2。
+/// 拡大はせず、`MAX_PIXELS` 以下になるまで縦横比を保って縮める。寸法は 16 の倍数（切り下げ）で最小 16。
+/// ★ H.264 のマクロブロックに満たない寸法では、デコーダーが詰め物ごと出す。切り落としを効かせない受け手
+///   （XR の板）は詰め物まで映し、右と下に緑の線が出る。縦横比が合わない分は、取得が黒い余白にする。
 pub fn fit_size(w: u32, h: u32) -> (u32, u32) {
-    let even = |v: f64| ((v as u32) & !1).max(2);
+    let align = |v: f64| ((v as u32) & !15).max(16);
     let (w, h) = (w as f64, h as f64);
     if w * h <= MAX_PIXELS as f64 {
-        return (even(w), even(h));
+        return (align(w), align(h));
     }
     let s = (MAX_PIXELS as f64 / (w * h)).sqrt();
-    (even(w * s), even(h * s))
+    (align(w * s), align(h * s))
 }
 
 /// 大きさが 2 回続けて同じ値で、今の大きさと違うときだけ作り直す。ウインドウの途中の大きさを追わないため。
@@ -134,6 +141,55 @@ pub fn resize_due(
     seen: (u32, u32),
 ) -> bool {
     seen != current && previous_poll == Some(seen)
+}
+
+/// Mac で大きさが変わったと見なす差（ポイント）。
+const WINDOW_SIZE_TOLERANCE: f64 = 1.0;
+
+pub fn size_differs(a: (f64, f64), b: (f64, f64)) -> bool {
+    (a.0 - b.0).abs() > WINDOW_SIZE_TOLERANCE || (a.1 - b.1).abs() > WINDOW_SIZE_TOLERANCE
+}
+
+/// 決めた大きさと違う大きさが 2 回続けて同じ値で見えたときだけ、戻す。ウインドウの途中の大きさを追わないため。
+pub fn revert_due(held: (f64, f64), previous_poll: Option<(f64, f64)>, seen: (f64, f64)) -> bool {
+    size_differs(held, seen) && previous_poll.is_some_and(|p| !size_differs(p, seen))
+}
+
+/// 種別 16 の本文。幅・高さが有限の正の数のときだけ受け、上限へ切り詰める。
+pub fn parse_window_size(body: &[u8]) -> Option<(f64, f64)> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let number = |key: &str| v.get(key)?.as_f64().filter(|n| n.is_finite() && *n > 0.0);
+    Some((
+        number("width")?.min(MAX_WINDOW_POINTS.0),
+        number("height")?.min(MAX_WINDOW_POINTS.1),
+    ))
+}
+
+/// hello の `window`。ウインドウの共有のときだけ付く。
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindowInfo {
+    pub width: u32,
+    pub height: u32,
+    pub resizable: bool,
+    /// 端末が種別 16 で決めた大きさを保っているか。hello を作るときに共有の記録から入れる。
+    pub held: bool,
+    pub app: String,
+    pub title: String,
+}
+
+pub fn hello_json(width: u32, height: u32, window: Option<&WindowInfo>) -> String {
+    let mut hello = serde_json::json!({ "width": width, "height": height });
+    if let Some(w) = window {
+        hello["window"] = serde_json::json!({
+            "width": w.width,
+            "height": w.height,
+            "resizable": w.resizable,
+            "held": w.held,
+            "app": w.app,
+            "title": w.title,
+        });
+    }
+    hello.to_string()
 }
 
 pub struct Frame {
@@ -272,11 +328,18 @@ mod tests {
     fn fit_size_never_upscales_and_keeps_limits() {
         assert_eq!(fit_size(1280, 720), (1280, 720));
         assert_eq!(fit_size(1281, 721), (1280, 720));
-        assert_eq!(fit_size(1, 1), (2, 2));
-        for (w, h) in [(3840, 4260), (7680, 4320), (5120, 1440), (100_000, 10)] {
+        assert_eq!(fit_size(1800, 1068), (1792, 1056));
+        assert_eq!(fit_size(1, 1), (16, 16));
+        for (w, h) in [
+            (3840, 4260),
+            (7680, 4320),
+            (5120, 1440),
+            (3456, 2234),
+            (100_000, 10),
+        ] {
             let (a, b) = fit_size(w, h);
             assert!(a as u64 * b as u64 <= MAX_PIXELS, "{w}x{h}");
-            assert!(a % 2 == 0 && b % 2 == 0 && a >= 2 && b >= 2);
+            assert!(a % 16 == 0 && b % 16 == 0 && a >= 16 && b >= 16, "{w}x{h}");
             let ratio = (w as f64 / h as f64) / (a as f64 / b as f64);
             if w.min(h) > 1000 {
                 assert!((0.98..1.02).contains(&ratio), "{w}x{h}");
@@ -443,5 +506,55 @@ mod tests {
     fn reader_passes_unknown_kinds_through() {
         let mut r = FrameReader::default();
         assert_eq!(read_all(&mut r, &[&frame(99, &[1])]), [(99, vec![1])]);
+    }
+
+    #[test]
+    fn window_size_is_validated_and_clamped() {
+        let p = |s: &str| parse_window_size(s.as_bytes());
+        assert_eq!(p(r#"{"width":800,"height":600.5}"#), Some((800.0, 600.5)));
+        assert_eq!(
+            p(r#"{"width":99999,"height":99999}"#),
+            Some((3200.0, 2130.0))
+        );
+        assert_eq!(p(r#"{"width":0,"height":600}"#), None);
+        assert_eq!(p(r#"{"width":800,"height":-1}"#), None);
+        assert_eq!(p(r#"{"width":"800","height":600}"#), None);
+        assert_eq!(p(r#"{"width":null,"height":600}"#), None);
+        assert_eq!(p(r#"{"width":800}"#), None);
+        assert_eq!(p(r#"{"width":NaN,"height":600}"#), None);
+        assert_eq!(p(r#"{"width":1e999,"height":600}"#), None);
+        assert_eq!(p("not json"), None);
+        assert_eq!(p("[800,600]"), None);
+    }
+
+    #[test]
+    fn hello_has_window_only_for_window_shares() {
+        let plain: serde_json::Value = serde_json::from_str(&hello_json(1920, 1200, None)).unwrap();
+        assert_eq!(plain, serde_json::json!({"width":1920,"height":1200}));
+        let info = WindowInfo {
+            width: 1280,
+            height: 800,
+            resizable: true,
+            held: false,
+            app: "Safari".into(),
+            title: "a \"quoted\" \\ title".into(),
+        };
+        let hello = hello_json(1920, 1200, Some(&info));
+        let v: serde_json::Value = serde_json::from_str(&hello).unwrap();
+        assert_eq!(v["window"]["width"], 1280);
+        assert_eq!(v["window"]["resizable"], true);
+        assert_eq!(v["window"]["held"], false);
+        assert_eq!(v["window"]["app"], "Safari");
+        assert_eq!(v["window"]["title"], "a \"quoted\" \\ title");
+        assert_eq!(v["width"], 1920);
+    }
+
+    #[test]
+    fn revert_needs_a_stable_difference_beyond_tolerance() {
+        let held = (800.0, 600.0);
+        assert!(!revert_due(held, None, (900.0, 600.0)));
+        assert!(!revert_due(held, Some((850.0, 600.0)), (900.0, 600.0)));
+        assert!(revert_due(held, Some((900.0, 600.0)), (900.0, 600.0)));
+        assert!(!revert_due(held, Some((800.5, 600.0)), (800.5, 600.0)));
     }
 }

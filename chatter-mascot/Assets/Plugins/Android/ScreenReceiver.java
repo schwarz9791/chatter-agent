@@ -117,6 +117,7 @@ public final class ScreenReceiver {
     private static final int KIND_SHARE = 13;
     private static final int KIND_STOP_SHARE = 14;
     private static final int KIND_OPEN_APP = 15;
+    private static final int KIND_WINDOW_SIZE = 16;
 
     private static final String[] STATE_NAMES = {"IDLE", "CONNECTING", "WAITING_APPROVAL", "READY", "STREAMING", "CERT_MISMATCH", "CONNECTED"};
 
@@ -238,6 +239,24 @@ public final class ScreenReceiver {
     /** 種別 0 を受けるたびに増える。セッションを跨いでも戻らない。 */
     public static int helloCount() {
         return helloCounter.get();
+    }
+
+    // 共有しているウインドウの大きさ（ポイント）を Mac へ頼む
+    public static void windowSize(int w, int h) {
+        Session s = current;
+        if (s != null) s.enqueueCommand(KIND_WINDOW_SIZE, "{\"width\":" + w + ",\"height\":" + h + "}");
+    }
+
+    // 最後の hello の window（JSON）。ディスプレイの共有・映像が無い間は null
+    public static String windowInfo() {
+        Session s = current;
+        return s != null ? s.windowInfo : null;
+    }
+
+    // 今のデコーダーが 1 枚でも描いたか。解像度の変わる hello を受けてから、新しいデコーダーが描くまでは false
+    public static boolean frameShown() {
+        Session s = current;
+        return s != null && s.frameShown;
     }
 
     public static void stopShare() {
@@ -375,6 +394,8 @@ public final class ScreenReceiver {
         volatile boolean micDisabled;
         volatile String windowList;
         volatile int listVersion;
+        volatile String windowInfo;
+        volatile boolean frameShown;
         final Object micLock = new Object();
         final Object writeLock = new Object();
         final Object inputLock = new Object();
@@ -697,7 +718,6 @@ public final class ScreenReceiver {
                 in.readFully(body);
                 if (!approved) onApproved(t);
                 if (kind == 0) {
-                    helloCounter.incrementAndGet();
                     onHello(body);
                 } else if (kind == 1) {
                     // 映像の終わりの後に残った分は捨てる
@@ -1041,19 +1061,23 @@ public final class ScreenReceiver {
             int h = json.getInt("height");
             if (w <= 0 || h <= 0) throw new IOException("bad hello size");
 
+            // 同じ大きさの hello でも window は変わるので、早い返りより先に読む。
+            // 件数の変化を見た側が対応する window を読めるよう、件数は window の後に増やす
+            JSONObject win = json.optJSONObject("window");
+            windowInfo = win != null ? win.toString() : null;
+            // 件数の変化を見た側が、作り直す前の描画を「描いた」と取り違えないよう、件数より先に下ろす
+            if (w != width || h != height) frameShown = false;
+            helloCounter.incrementAndGet();
+
             if (codec != null) {
                 // 同じ大きさなら、デコーダーを保つ（直後にキーフレームが来る）
                 if (w == width && h == height) return;
-                // 解像度の変化は、同じ Surface のままデコーダーだけ作り直す。板を作り直さないので、消えずに縦横比だけ変わる
-                Surface same;
-                synchronized (surfaceLock) {
-                    same = surface;
-                }
+                // ★ 解像度が変わったら、Surface も新しく受ける。板の Surface は作ったときの解像度の範囲しか映らず、
+                //   それを超える映像は右と下が切れて、残りが引き伸ばされる
                 releaseCodec();
-                width = w;
-                height = h;
-                createCodec(same, w, h);
-                return;
+                synchronized (surfaceLock) {
+                    surface = null;
+                }
             }
 
             width = w;
@@ -1080,6 +1104,7 @@ public final class ScreenReceiver {
         void onVideoEnd() {
             if (!video) return;
             video = false;
+            windowInfo = null;
             releaseCodec();
             synchronized (surfaceLock) {
                 surface = null;
@@ -1131,6 +1156,7 @@ public final class ScreenReceiver {
                     c.releaseOutputBuffer(idx, true);
                     if (!firstFrameLogged) {
                         firstFrameLogged = true;
+                        frameShown = true;
                         Log.i(TAG, LOG + "first frame rendered");
                     }
                 }

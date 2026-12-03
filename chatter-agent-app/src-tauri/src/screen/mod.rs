@@ -993,7 +993,11 @@ impl Hub {
     }
 
     fn announce_hello(&self, width: u32, height: u32) {
-        let window = lock(&self.share).as_ref().and_then(|s| s.window.clone());
+        let window = lock(&self.share).as_ref().and_then(|s| {
+            let mut w = s.window.clone()?;
+            w.held = s.held.is_some();
+            Some(w)
+        });
         let hello = wire::hello_json(width, height, window.as_ref());
         self.announce(wire::HELLO, hello.into_bytes());
     }

@@ -93,6 +93,7 @@ pub(super) fn window_info(id: u32, pid: i32, fallback: (f64, f64)) -> wire::Wind
         width: points(w),
         height: points(h),
         resizable: ax::resizable(pid, id),
+        held: false,
         app: app_name(pid),
         title: ax::title(pid, id).unwrap_or_default(),
     }

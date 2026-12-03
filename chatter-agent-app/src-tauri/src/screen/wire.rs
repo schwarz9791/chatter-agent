@@ -169,6 +169,8 @@ pub struct WindowInfo {
     pub width: u32,
     pub height: u32,
     pub resizable: bool,
+    /// 端末が種別 16 で決めた大きさを保っているか。hello を作るときに共有の記録から入れる。
+    pub held: bool,
     pub app: String,
     pub title: String,
 }
@@ -180,6 +182,7 @@ pub fn hello_json(width: u32, height: u32, window: Option<&WindowInfo>) -> Strin
             "width": w.width,
             "height": w.height,
             "resizable": w.resizable,
+            "held": w.held,
             "app": w.app,
             "title": w.title,
         });
@@ -523,6 +526,7 @@ mod tests {
             width: 1280,
             height: 800,
             resizable: true,
+            held: false,
             app: "Safari".into(),
             title: "a \"quoted\" \\ title".into(),
         };
@@ -530,6 +534,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&hello).unwrap();
         assert_eq!(v["window"]["width"], 1280);
         assert_eq!(v["window"]["resizable"], true);
+        assert_eq!(v["window"]["held"], false);
         assert_eq!(v["window"]["app"], "Safari");
         assert_eq!(v["window"]["title"], "a \"quoted\" \\ title");
         assert_eq!(v["width"], 1920);

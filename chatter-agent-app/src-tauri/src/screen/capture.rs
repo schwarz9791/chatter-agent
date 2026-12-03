@@ -377,6 +377,8 @@ pub(crate) struct Inner {
     latest: Mutex<Option<Unsync<CFRetained<CVImageBuffer>>>>,
     force_key: AtomicBool,
     streaming: AtomicBool,
+    /// 点から画素への倍率（`f64` のビット列）。選んだ時のまま固定。
+    scale: AtomicU64,
 }
 
 pub struct Capture {
@@ -395,6 +397,7 @@ impl Capture {
                 latest: Mutex::new(None),
                 force_key: AtomicBool::new(false),
                 streaming: AtomicBool::new(false),
+                scale: AtomicU64::new(1f64.to_bits()),
             }),
             app,
         }
@@ -403,6 +406,11 @@ impl Capture {
     /// この取得が、`inner` を持つものか。
     pub(super) fn owns(&self, inner: &Arc<Inner>) -> bool {
         Arc::ptr_eq(&self.inner, inner)
+    }
+
+    /// ウインドウの大きさ（ポイント）に映像を合わせる。大きさが変わらなくても hello を送る。
+    pub(super) fn refit(&self, w: f64, h: f64) {
+        self.inner.refit(w, h);
     }
 
     /// ピッカーを出す。
@@ -526,17 +534,44 @@ impl Inner {
         *lock(&self.latest) = None;
     }
 
+    /// 映像の大きさを、ウインドウの大きさ（ポイント）に合わせる。変わらなければ hello だけ送り直す。
+    pub(super) fn refit(self: &Arc<Self>, w: f64, h: f64) {
+        let generation = self.generation.load(Ordering::SeqCst);
+        let scale = f64::from_bits(self.scale.load(Ordering::SeqCst));
+        let fit = wire::fit_size((w * scale).max(0.0) as u32, (h * scale).max(0.0) as u32);
+        if self.encoder_size().is_some_and(|c| c != fit) {
+            self.resize(generation, fit.0, fit.1);
+        } else {
+            self.hub.hello_again();
+        }
+    }
+
+    fn encoder_size(&self) -> Option<(u32, u32)> {
+        lock(&self.encoder)
+            .as_ref()
+            .map(|e| (e.width as u32, e.height as u32))
+    }
+
     fn selected(self: &Arc<Self>, filter: &SCContentFilter, known: Option<Target>) {
         self.stop_stream();
         let (rect, scale) = unsafe { (filter.contentRect(), filter.pointPixelScale() as f64) };
+        self.scale.store(scale.to_bits(), Ordering::SeqCst);
         let (w, h) = wire::fit_size(
             (rect.size.width * scale).max(0.0) as u32,
             (rect.size.height * scale).max(0.0) as u32,
         );
         let target = known.unwrap_or_else(|| Target::of(filter));
+        let window = match target {
+            Target::Window { id, pid } => Some(super::sizing::window_info(
+                id,
+                pid,
+                (rect.size.width, rect.size.height),
+            )),
+            _ => None,
+        };
         if !self
             .hub
-            .selected(self, w, h, super::mic::Shared::of(filter), target)
+            .selected(self, w, h, super::mic::Shared::of(filter), target, window)
         {
             return;
         }
@@ -551,7 +586,7 @@ impl Inner {
                 // ponytail: 点から画素への倍率は選んだ時のまま固定で、密度の違う画面へ窓を動かしても追わない。
                 // ponytail: 画面の共有はディスプレイのモード変更に追従しない。
                 if matches!(target, Target::Window { .. }) {
-                    self.watch_resize(generation, target, scale, (w, h));
+                    self.watch_resize(generation, target, scale);
                 }
             }
             Err(e) => self.ended(Some(e)),
@@ -559,20 +594,16 @@ impl Inner {
     }
 
     /// 窓の大きさが 2 回続けて変わったままなら、接続を切らずに映像の大きさを替える。
+    /// 大きさが決められている間は、Mac で変えられても映像は追わず、決めた大きさへ戻す。
     /// 窓が 2 回続けて見つからなければ、閉じられたものとして共有を終える。
-    fn watch_resize(
-        self: &Arc<Self>,
-        generation: u64,
-        target: Target,
-        scale: f64,
-        mut current: (u32, u32),
-    ) {
+    fn watch_resize(self: &Arc<Self>, generation: u64, target: Target, scale: f64) {
         let Target::Window { id, pid } = target else {
             return;
         };
         let inner = self.clone();
         thread::spawn(move || {
             let mut previous = None;
+            let mut previous_points: Option<(f64, f64)> = None;
             let mut gone = 0;
             while inner.generation.load(Ordering::SeqCst) == generation {
                 thread::sleep(RESIZE_POLL);
@@ -581,6 +612,7 @@ impl Inner {
                 let visible = matches!(state, Some((_, true)));
                 if !visible {
                     previous = None;
+                    previous_points = None;
                     let recoverable = state.is_some() && super::control::restore(target);
                     gone = if recoverable { 0 } else { gone + 1 };
                     if gone >= 2 && inner.generation.load(Ordering::SeqCst) == generation {
@@ -595,12 +627,27 @@ impl Inner {
                 };
                 // Mission Control の間は `kCGWindowBounds` が縮小表示の大きさになるので、引ければ AX の大きさを使う
                 let (w, h) = super::ax::size(pid, id).unwrap_or((rect.w, rect.h));
-                let seen = wire::fit_size((w * scale).max(0.0) as u32, (h * scale).max(0.0) as u32);
-                if wire::resize_due(current, previous, seen) {
-                    if !inner.resize(generation, seen.0, seen.1) {
-                        return;
+                inner.hub.note_window_size(&inner, (w, h));
+                if let Some(held) = inner.hub.held_size(&inner) {
+                    if wire::revert_due(held, previous_points, (w, h)) {
+                        inner.hub.revert_window_size(&inner);
+                        previous_points = None;
+                        continue;
                     }
-                    current = seen;
+                    previous_points = Some((w, h));
+                    // 戻す前の大きさでは、映像を作り直さない
+                    if wire::size_differs(held, (w, h)) {
+                        continue;
+                    }
+                }
+                let seen = wire::fit_size((w * scale).max(0.0) as u32, (h * scale).max(0.0) as u32);
+                let Some(current) = inner.encoder_size() else {
+                    continue;
+                };
+                if wire::resize_due(current, previous, seen)
+                    && !inner.resize(generation, seen.0, seen.1)
+                {
+                    return;
                 }
                 previous = Some(seen);
             }

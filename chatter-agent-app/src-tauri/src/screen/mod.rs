@@ -7,6 +7,7 @@ mod capture;
 mod control;
 mod hal;
 mod mic;
+mod sizing;
 mod tls;
 mod windows;
 mod wire;
@@ -32,7 +33,7 @@ use crate::control::Failure;
 use crate::server::{lock, Manager};
 use crate::{text, update_settings, ScreenAudio, ScreenPeer, Settings};
 use capture::Capture;
-use control::{Control, Target};
+use control::{Control, Rect, Target};
 use tls::{Decision, Reader, Writer};
 use wire::{Frame, FrameReader, Outgoing, SendQueue};
 
@@ -88,6 +89,12 @@ struct Share {
     size: Option<(u32, u32)>,
     shared: mic::Shared,
     target: Target,
+    /// hello に載せるウインドウの情報。ウインドウの共有のときだけ。hello を作る側は AX を呼ばない。
+    window: Option<wire::WindowInfo>,
+    /// 最初に大きさを変える直前の位置と大きさ。共有が終わるときなどに戻す。
+    original: Option<Rect>,
+    /// 最後に種別 16 で決まった大きさ（ポイント）。Mac で変えられたらこれへ戻す。
+    held: Option<(f64, f64)>,
 }
 
 /// マイクを求めている状態。
@@ -125,6 +132,10 @@ pub struct Hub {
     windows_seq: AtomicU64,
     /// 種別 13〜15 を受ける・視聴者が替わるたびに進める。アプリを開くのを待つ側はこれが変わると諦める。
     share_seq: AtomicU64,
+    /// ウインドウの位置・大きさを AX で書くものを直列にする。`share` より先に取る。
+    sizing: Mutex<()>,
+    /// 種別 16 を受けるたびに進める。最後の 1 つだけが適用される。
+    sizing_seq: AtomicU64,
     /// 現在の視聴者（世代）に最後に送った一覧のアプリ。
     listed: Mutex<(u64, windows::Listed)>,
     /// 設定の値。イベントのたびにファイルを読まない。
@@ -179,6 +190,8 @@ impl Screen {
             windows_access_asked: AtomicBool::new(false),
             windows_seq: AtomicU64::new(0),
             share_seq: AtomicU64::new(0),
+            sizing: Mutex::new(()),
+            sizing_seq: AtomicU64::new(0),
             listed: Mutex::new((0, Default::default())),
             screen_control: AtomicBool::new(settings.screen_control),
             standby: AtomicBool::new(settings.screen_standby),
@@ -236,6 +249,11 @@ impl Screen {
         if Settings::load(&hub.settings_path).screen_audio != ScreenAudio::Off {
             hub.ask_audio_access();
         }
+    }
+
+    /// 大きさを変えたウインドウを、元の位置と大きさへ戻す。終了のときに呼ぶ。
+    pub fn restore_window(&self) {
+        self.0.restore_current(false);
     }
 
     /// 設定が変わったときに、取得を合わせる。
@@ -341,6 +359,9 @@ impl Hub {
             size: None,
             shared: mic::Shared::Display,
             target: Target::Unknown,
+            window: None,
+            original: None,
+            held: None,
         }))
     }
 
@@ -513,6 +534,7 @@ impl Hub {
         };
         if let Some(old) = old {
             old.capture.stop();
+            self.restore_original(old);
         }
         self.changed();
         let app = unsafe { window.owningApplication() };
@@ -531,6 +553,173 @@ impl Hub {
             SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &window)
         };
         capture.start_with(&filter, target);
+    }
+
+    /// 端末がウインドウの大きさを決めた。ウインドウの共有の間だけ受け、必ず hello を返す。
+    fn window_size_request(self: &Arc<Self>, generation: u64, body: &[u8]) {
+        let Some(size) = wire::parse_window_size(body) else {
+            return;
+        };
+        if !self.is_viewer(generation) {
+            return;
+        }
+        let seq = self.sizing_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        // 読み取りスレッドを、AX の応答待ちで止めない
+        let hub = self.clone();
+        thread::spawn(move || hub.apply_window_size(generation, seq, size));
+    }
+
+    fn apply_window_size(self: &Arc<Self>, generation: u64, seq: u64, (w, h): (f64, f64)) {
+        // 画面はメインスレッドで取るので、メインスレッドが待ちうる鍵を取る前に済ませる
+        let screens = sizing::screen_areas(&self.app);
+        let (capture, actual) = {
+            let _sizing = lock(&self.sizing);
+            if self.sizing_seq.load(Ordering::SeqCst) != seq || !self.is_viewer(generation) {
+                return;
+            }
+            let (capture, id, pid) = match lock(&self.share).as_ref() {
+                Some(Share {
+                    capture,
+                    target: Target::Window { id, pid },
+                    ..
+                }) => (capture.clone(), *id, *pid),
+                _ => return,
+            };
+            let current = ax::resizable(pid, id).then(|| ax::frame(pid, id)).flatten();
+            let actual = match current {
+                Some(before) => {
+                    // 共有が終わった後に、ウインドウを触らない
+                    {
+                        let mut guard = lock(&self.share);
+                        let Some(share) =
+                            guard.as_mut().filter(|s| Arc::ptr_eq(&s.capture, &capture))
+                        else {
+                            return;
+                        };
+                        share.original.get_or_insert(before);
+                    }
+                    // 先に左上へ寄せる。画面の端のまま大きくすると、画面に収まるよう縮めるアプリがある
+                    let (w, h) = (w.round(), h.round());
+                    match sizing::top_left_of(before, &screens) {
+                        Some((x, y)) => ax::place(pid, id, Rect { x, y, w, h }),
+                        None => {
+                            ax::set_size(pid, id, (w, h));
+                        }
+                    }
+                    ax::size(pid, id).unwrap_or((w, h))
+                }
+                None => ax::size(pid, id)
+                    .or_else(|| control::bounds(Target::Window { id, pid }).map(|r| (r.w, r.h)))
+                    .unwrap_or((w, h)),
+            };
+            let held = current.is_some().then_some(actual);
+            let mut guard = lock(&self.share);
+            let Some(share) = guard.as_mut().filter(|s| Arc::ptr_eq(&s.capture, &capture)) else {
+                return;
+            };
+            if held.is_some() {
+                share.held = held;
+            }
+            if let Some(info) = share.window.as_mut() {
+                (info.width, info.height) = (sizing::points(actual.0), sizing::points(actual.1));
+                info.resizable = current.is_some();
+                if let Some(t) = ax::title(pid, id) {
+                    info.title = t;
+                }
+            }
+            (capture.clone(), actual)
+        };
+        capture.refit(actual.0, actual.1);
+    }
+
+    /// Mac で決めた大きさから外れた共有中のウインドウを、決めた大きさへ戻す。戻せなければ、その大きさを受け入れて
+    /// hello を送る。決めた大きさが無ければ何もしない。
+    pub(super) fn revert_window_size(&self, owner: &Arc<capture::Inner>) {
+        let actual = {
+            let _sizing = lock(&self.sizing);
+            let (held, id, pid) = match lock(&self.share).as_ref() {
+                Some(Share {
+                    capture,
+                    target: Target::Window { id, pid },
+                    held: Some(held),
+                    ..
+                }) if capture.owns(owner) => (*held, *id, *pid),
+                _ => return,
+            };
+            ax::set_size(pid, id, (held.0.round(), held.1.round()));
+            let actual = ax::size(pid, id).unwrap_or(held);
+            // 戻せたなら、映像も端末の板も今のままでよい
+            if !wire::size_differs(held, actual) {
+                return;
+            }
+            let mut guard = lock(&self.share);
+            let Some(share) = guard.as_mut().filter(|s| s.capture.owns(owner)) else {
+                return;
+            };
+            share.held = Some(actual);
+            if let Some(info) = share.window.as_mut() {
+                (info.width, info.height) = (sizing::points(actual.0), sizing::points(actual.1));
+            }
+            actual
+        };
+        owner.refit(actual.0, actual.1);
+    }
+
+    /// 取得が見たウインドウの大きさを、hello に載せる値へ反映する。
+    pub(super) fn note_window_size(&self, owner: &Arc<capture::Inner>, (w, h): (f64, f64)) {
+        if let Some(info) = lock(&self.share)
+            .as_mut()
+            .filter(|s| s.capture.owns(owner))
+            .and_then(|s| s.window.as_mut())
+        {
+            (info.width, info.height) = (sizing::points(w), sizing::points(h));
+        }
+    }
+
+    /// 決めた大きさ。無ければ `None`。
+    pub(super) fn held_size(&self, owner: &Arc<capture::Inner>) -> Option<(f64, f64)> {
+        lock(&self.share)
+            .as_ref()
+            .filter(|s| s.capture.owns(owner))
+            .and_then(|s| s.held)
+    }
+
+    /// 取り外した共有に記録が残っていれば、ウインドウを元へ戻す。
+    fn restore_original(&self, mut share: Share) {
+        let _sizing = lock(&self.sizing);
+        if let Some((target, rect)) = take_original(&mut share) {
+            restore_frame(target, rect);
+        }
+    }
+
+    /// 今の共有のウインドウを元へ戻す。共有が続くなら、`refit` で映像を戻した大きさに合わせる。
+    fn restore_current(&self, refit: bool) {
+        let capture = {
+            let _sizing = lock(&self.sizing);
+            let mut guard = lock(&self.share);
+            let Some(share) = guard.as_mut() else {
+                return;
+            };
+            let Some((target, rect)) = take_original(share) else {
+                return;
+            };
+            if let Some(info) = share.window.as_mut() {
+                (info.width, info.height) = (sizing::points(rect.w), sizing::points(rect.h));
+            }
+            let capture = share.capture.clone();
+            drop(guard);
+            restore_frame(target, rect);
+            capture
+        };
+        if refit {
+            if let Some((w, h)) = lock(&self.share)
+                .as_ref()
+                .filter(|s| Arc::ptr_eq(&s.capture, &capture))
+                .and_then(|s| s.window.as_ref().map(|i| (i.width, i.height)))
+            {
+                capture.refit(f64::from(w), f64::from(h));
+            }
+        }
     }
 
     /// 端末が共有をやめるよう求めた。
@@ -753,15 +942,26 @@ impl Hub {
         height: u32,
         shared: mic::Shared,
         target: Target,
+        window: Option<wire::WindowInfo>,
     ) -> bool {
         {
-            let mut guard = lock(&self.share);
-            let Some(share) = guard.as_mut().filter(|s| s.capture.owns(owner)) else {
-                return false;
+            let _sizing = lock(&self.sizing);
+            let old = {
+                let mut guard = lock(&self.share);
+                let Some(share) = guard.as_mut().filter(|s| s.capture.owns(owner)) else {
+                    return false;
+                };
+                let old = take_original(share);
+                share.size = Some((width, height));
+                share.shared = shared;
+                share.target = target;
+                share.window = window;
+                old
             };
-            share.size = Some((width, height));
-            share.shared = shared;
-            share.target = target;
+            // 選び直しで対象が替わったら、前のウインドウを戻す
+            if let Some((target, rect)) = old {
+                restore_frame(target, rect);
+            }
         }
         if target == Target::Unknown && !self.control_unknown_logged.swap(true, Ordering::SeqCst) {
             self.log("Input from the device is unavailable: cannot identify the shared display or window");
@@ -793,8 +993,17 @@ impl Hub {
     }
 
     fn announce_hello(&self, width: u32, height: u32) {
-        let hello = format!("{{\"width\":{width},\"height\":{height}}}");
+        let window = lock(&self.share).as_ref().and_then(|s| s.window.clone());
+        let hello = wire::hello_json(width, height, window.as_ref());
         self.announce(wire::HELLO, hello.into_bytes());
+    }
+
+    /// 映像の大きさはそのままで、hello を送り直す。
+    pub(super) fn hello_again(&self) {
+        let size = lock(&self.share).as_ref().and_then(|s| s.size);
+        if let Some((w, h)) = size {
+            self.announce_hello(w, h);
+        }
     }
 
     /// `owner` が今の共有の取得か。
@@ -832,6 +1041,7 @@ impl Hub {
     fn finish_stop(self: &Arc<Self>, share: Option<Share>) {
         if let Some(share) = share {
             share.capture.stop();
+            self.restore_original(share);
         }
         if self.standby.load(Ordering::SeqCst) {
             self.announce(wire::VIDEO_END, Vec::new());
@@ -1121,6 +1331,8 @@ impl Hub {
         self.share_seq.fetch_add(1, Ordering::SeqCst);
         self.control_end();
         self.mic_stop();
+        // 前の相手が決めた大きさは、新しい相手に持ち越さない
+        self.restore_current(true);
         // 共有の最中に繋いだ相手には、今の映像の始まりを伝える
         let size = lock(&self.share).as_ref().and_then(|s| s.size);
         if let Some((w, h)) = size {
@@ -1144,6 +1356,7 @@ impl Hub {
                         wire::SHARE_WINDOW => hub.share_window(generation, body),
                         wire::STOP_SHARE => hub.stop_share_request(generation),
                         wire::OPEN_APP => hub.open_app(generation, body),
+                        wire::WINDOW_SIZE => hub.window_size_request(generation, body),
                         _ => {}
                     })
                     .map_err(|_| "frame body too large".to_string())
@@ -1164,6 +1377,7 @@ impl Hub {
             self.has_viewer.store(false, Ordering::SeqCst);
             drop(guard);
             self.control_end();
+            self.restore_current(true);
             self.mic_stop();
             self.sync_audio();
             self.changed();
@@ -1224,6 +1438,19 @@ impl Hub {
             last_write = Instant::now();
         }
         Ok(())
+    }
+}
+
+/// 記録してある元の位置と大きさを取り出し、決めた大きさも手放す。
+fn take_original(share: &mut Share) -> Option<(Target, Rect)> {
+    share.held = None;
+    share.original.take().map(|r| (share.target, r))
+}
+
+/// 戻せなくても（ウインドウが閉じられたなど）何もしない。
+fn restore_frame(target: Target, rect: Rect) {
+    if let Target::Window { id, pid } = target {
+        ax::place(pid, id, rect);
     }
 }
 

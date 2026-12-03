@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -16,6 +17,18 @@ namespace ChatterMascot.Xr
 
         /// <summary>帯のうち角の近く。つまんで拡縮する。</summary>
         Corner,
+    }
+
+    /// <summary>hello の <c>window</c>（→ docs/protocol.md「ウインドウの大きさ」）。大きさはポイント。</summary>
+    [Serializable]
+    public sealed class ShareWindowInfo
+    {
+        public int width;
+        public int height;
+        public bool resizable;
+        public bool held;
+        public string app;
+        public string title;
     }
 
     /// <summary>画面を映す板の初期配置・当たり判定・ドラッグ、部屋の減光が届いたかの判定。<b>純粋関数。</b> Physics は使わない。</summary>
@@ -44,6 +57,13 @@ namespace ChatterMascot.Xr
 
         /// <summary>カーソルの周りを光らせる半径（m）。L を出す角を選ぶのにも使う。</summary>
         public const float GlowRadius = 0.3f;
+
+        /// <summary>ウインドウの共有で、板 1m に対応する Mac のポイント数（1.2m が 1280pt）。</summary>
+        public const float PointsPerMeter = 1280f / 1.2f;
+
+        /// <summary>ホストが受け付けるウインドウの上限（ポイント）。</summary>
+        public const int MaxWindowWidthPoints = 3200;
+        public const int MaxWindowHeightPoints = 2130;
 
         /// <summary>減光の読み返しと丸め先の差がこれ以内なら一致とみなす。</summary>
         private const float DimmingTolerance = 0.01f;
@@ -129,6 +149,67 @@ namespace ChatterMascot.Xr
             if (from.sqrMagnitude < Epsilon * Epsilon) return longSideAtGrab;
             var scale = Vector3.Dot(point - center, from) / from.sqrMagnitude;
             return Mathf.Clamp(longSideAtGrab * scale, MinLongSide, MaxLongSide);
+        }
+
+        /// <summary>
+        /// 角をつまんだ点と今の点を、板のローカルの軸ごとに中心からの距離の比にして、幅と高さを別々に変える。
+        /// 各軸は下限と、ホストの上限に対応する大きさで止まる。
+        /// </summary>
+        public static Vector2 ResizedBoardSize(
+            Vector2 sizeAtGrab, Vector3 center, Quaternion rotation, Vector3 grabPoint, Vector3 point)
+        {
+            var inverse = Quaternion.Inverse(rotation);
+            var grab = inverse * (grabPoint - center);
+            var now = inverse * (point - center);
+            return new Vector2(
+                ResizedAxis(sizeAtGrab.x, grab.x, now.x, MaxWindowWidthPoints),
+                ResizedAxis(sizeAtGrab.y, grab.y, now.y, MaxWindowHeightPoints));
+        }
+
+        private static float ResizedAxis(float size, float grab, float now, int maxPoints)
+        {
+            var ratio = Mathf.Abs(grab) < Epsilon ? 1f : now / grab;
+            return Mathf.Clamp(size * ratio, MinLongSide, maxPoints / PointsPerMeter);
+        }
+
+        /// <summary>板の大きさ（m）に対応するウインドウの大きさ（ポイント）。丸めて、1〜上限に収める。</summary>
+        public static Vector2Int PointsFromMeters(Vector2 meters) => new Vector2Int(
+            Mathf.Clamp(Mathf.RoundToInt(meters.x * PointsPerMeter), 1, MaxWindowWidthPoints),
+            Mathf.Clamp(Mathf.RoundToInt(meters.y * PointsPerMeter), 1, MaxWindowHeightPoints));
+
+        public static Vector2 MetersFromPoints(float width, float height) =>
+            new Vector2(width / PointsPerMeter, height / PointsPerMeter);
+
+        /// <summary>
+        /// ウインドウの縦横比を保ち、長辺を <paramref name="longSide"/>（m）に対応するポイント数にした大きさ。
+        /// 上限を超えるときは縦横比を保ったまま収める。
+        /// </summary>
+        public static Vector2Int InitialWindowPoints(float longSide, int windowWidth, int windowHeight)
+        {
+            var scale = longSide * PointsPerMeter / Mathf.Max(1, Mathf.Max(windowWidth, windowHeight));
+            var width = windowWidth * scale;
+            var height = windowHeight * scale;
+            var fit = Mathf.Min(1f, Mathf.Min(MaxWindowWidthPoints / width, MaxWindowHeightPoints / height));
+            return PointsFromMeters(MetersFromPoints(width * fit, height * fit));
+        }
+
+        /// <summary>hello の <c>window</c> を読む。無い・壊れている・大きさが正でないときは null。</summary>
+        public static ShareWindowInfo ParseWindow(string json)
+        {
+            if (string.IsNullOrEmpty(json)) return null;
+            ShareWindowInfo info;
+            try
+            {
+                info = JsonUtility.FromJson<ShareWindowInfo>(json);
+            }
+            catch (ArgumentException)
+            {
+                return null;
+            }
+            if (info == null || info.width <= 0 || info.height <= 0) return null;
+            info.app = info.app ?? "";
+            info.title = info.title ?? "";
+            return info;
         }
 
         /// <summary>長辺と縦横比（高さ / 幅）から板の大きさを求める。縦長の映像でも長辺の長さがそろう。</summary>

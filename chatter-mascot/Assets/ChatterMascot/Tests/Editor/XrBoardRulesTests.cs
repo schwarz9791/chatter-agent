@@ -401,5 +401,86 @@ namespace ChatterMascot.Tests
             var uv = XrBoardRules.Uv(new Vector2(5f, 5f), Size);
             Assert.That(uv, Is.EqualTo(new Vector2(1f, 0f)));
         }
+
+        // ── ウインドウの共有 ─────────────────────────────
+
+        [Test]
+        public void PointsMapOneAndTwoTenthsMetersTo1280()
+        {
+            Assert.That(XrBoardRules.PointsFromMeters(new Vector2(1.2f, 0.75f)), Is.EqualTo(new Vector2Int(1280, 800)));
+            Assert.That(XrBoardRules.MetersFromPoints(1280f, 800f).x, Is.EqualTo(1.2f).Within(Tolerance));
+        }
+
+        [Test]
+        public void PointsFromMetersAreClamped()
+        {
+            Assert.That(XrBoardRules.PointsFromMeters(new Vector2(10f, 10f)), Is.EqualTo(new Vector2Int(3200, 2130)));
+            Assert.That(XrBoardRules.PointsFromMeters(Vector2.zero), Is.EqualTo(new Vector2Int(1, 1)));
+        }
+
+        [Test]
+        public void InitialWindowPointsKeepTheAspectAtTheLongSide()
+        {
+            Assert.That(XrBoardRules.InitialWindowPoints(1.2f, 800, 600), Is.EqualTo(new Vector2Int(1280, 960)));
+            Assert.That(XrBoardRules.InitialWindowPoints(1.2f, 600, 800), Is.EqualTo(new Vector2Int(960, 1280)));
+        }
+
+        [Test]
+        public void InitialWindowPointsFitTheLimitsKeepingTheAspect()
+        {
+            // 3m は 3200pt。高さの上限 2130 に収まるよう、縦横比のまま縮む
+            var size = XrBoardRules.InitialWindowPoints(3f, 800, 600);
+            Assert.That(size.x, Is.EqualTo(2840).Within(1));
+            Assert.That(size.y, Is.EqualTo(2130));
+        }
+
+        [Test]
+        public void ResizedBoardSizeChangesEachAxisIndependently()
+        {
+            var grab = Center + new Vector3(0.6f, 0.375f, 0f);
+            var point = Center + new Vector3(1.2f, 0.375f, 0f);
+            var size = XrBoardRules.ResizedBoardSize(Size, Center, Facing, grab, point);
+            Assert.That(size.x, Is.EqualTo(2.4f).Within(Tolerance));
+            Assert.That(size.y, Is.EqualTo(0.75f).Within(Tolerance));
+        }
+
+        [Test]
+        public void ResizedBoardSizeIsClampedPerAxis()
+        {
+            var grab = Center + new Vector3(0.6f, 0.375f, 0f);
+            var size = XrBoardRules.ResizedBoardSize(Size, Center, Facing, grab, Center + new Vector3(60f, -60f, 0f));
+            Assert.That(size.x, Is.EqualTo(XrBoardRules.MaxWindowWidthPoints / XrBoardRules.PointsPerMeter).Within(Tolerance));
+            Assert.That(size.y, Is.EqualTo(XrBoardRules.MinLongSide).Within(Tolerance));
+        }
+
+        [Test]
+        public void ResizedBoardSizeKeepsAnAxisWhoseGrabIsOnTheCentreLine()
+        {
+            var size = XrBoardRules.ResizedBoardSize(Size, Center, Facing, Center + new Vector3(0f, 0.375f, 0f),
+                Center + new Vector3(3f, 0.75f, 0f));
+            Assert.That(size.x, Is.EqualTo(Size.x).Within(Tolerance));
+            Assert.That(size.y, Is.EqualTo(1.5f).Within(Tolerance));
+        }
+
+        [Test]
+        public void ParseWindowReadsTheFields()
+        {
+            var info = XrBoardRules.ParseWindow(
+                "{\"width\":1280,\"height\":800,\"resizable\":true,\"held\":false,\"app\":\"Safari\",\"title\":\"Apple\"}");
+            Assert.That(info.width, Is.EqualTo(1280));
+            Assert.That(info.resizable, Is.True);
+            Assert.That(info.held, Is.False);
+            Assert.That(info.app, Is.EqualTo("Safari"));
+            Assert.That(info.title, Is.EqualTo("Apple"));
+        }
+
+        [Test]
+        public void ParseWindowRejectsMissingBrokenAndEmptySizes()
+        {
+            Assert.That(XrBoardRules.ParseWindow(null), Is.Null);
+            Assert.That(XrBoardRules.ParseWindow("{"), Is.Null);
+            Assert.That(XrBoardRules.ParseWindow("{\"width\":0,\"height\":800}"), Is.Null);
+            Assert.That(XrBoardRules.ParseWindow("{\"width\":10,\"height\":8}").title, Is.EqualTo(""));
+        }
     }
 }

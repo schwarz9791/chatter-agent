@@ -92,7 +92,8 @@ pub(super) fn window_info(id: u32, pid: i32, fallback: (f64, f64)) -> wire::Wind
     wire::WindowInfo {
         width: points(w),
         height: points(h),
-        resizable: ax::resizable(pid, id) == Some(true),
+        // 判定できない（別の Space にあるなど）ときは、変えられる側に倒す。戻ってくれば種別 16 で変えられる
+        resizable: ax::resizable(pid, id) != Some(false),
         held: false,
         app: app_name(pid),
         title: ax::title(pid, id).unwrap_or_default(),

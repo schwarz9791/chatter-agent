@@ -169,8 +169,12 @@ pub(super) fn title(pid: i32, id: u32) -> Option<String> {
     Some(title.downcast_ref::<CFString>()?.to_string())
 }
 
-/// 大きさの変更を受け付けるか。許可が無い・ウインドウが AX で引けない・問い合わせが失敗したときは `None`。
+/// 大きさの変更を受け付けるか。許可が無い・ウインドウを CGWindowID から引く手段が無いときは、変えられないので `Some(false)`。
+/// ウインドウを今は引けない（別の Space・応答待ち）・問い合わせが失敗したときは、判定できないので `None`。
 pub(super) fn resizable(pid: i32, id: u32) -> Option<bool> {
+    if !crate::accessibility_trusted() || get_window().is_none() {
+        return Some(false);
+    }
     let app = application(pid)?;
     let window = find(&app, id)?;
     let name = cf(c"AXSize");

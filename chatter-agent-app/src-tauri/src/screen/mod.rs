@@ -627,10 +627,13 @@ impl Hub {
             let Some(share) = guard.as_mut().filter(|s| Arc::ptr_eq(&s.capture, &capture)) else {
                 return;
             };
-            if before.is_some() {
-                share.held = Some(actual);
-            } else if resizable == Some(false) {
-                share.held = None;
+            match (before.is_some(), resizable) {
+                (true, _) => share.held = Some(actual),
+                (false, Some(false)) => share.held = None,
+                // 引けないときは今の大きさを決めた大きさにする。決めた大きさが無いまま返すと、端末が種別 16 を送り直し続ける
+                _ => {
+                    share.held.get_or_insert(actual);
+                }
             }
             if let Some(info) = share.window.as_mut() {
                 (info.width, info.height) = (sizing::points(actual.0), sizing::points(actual.1));

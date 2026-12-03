@@ -78,8 +78,7 @@ namespace ChatterMascot.Settings
                 ["distance"] = settings.XrDistance,
                 ["azimuth"] = settings.XrAzimuth,
                 ["feetBelowEye"] = settings.XrFeetBelowEye,
-                ["normalDimming"] = Round(settings.XrNormalDimming, SettingsMapping.XrDimmingStep),
-                ["dimming"] = Round(settings.XrSharingDimming, SettingsMapping.XrDimmingStep),
+                ["normalDimming"] = Round(settings.XrDimming, SettingsMapping.XrDimmingStep),
                 ["showPlanes"] = settings.XrShowPlanes,
                 ["handControl"] = settings.XrHandControl,
             };
@@ -425,17 +424,14 @@ namespace ChatterMascot.Settings
                         break;
 
                     case "normalDimming":
-                        settings = settings.WithXrNormalDimming(ReadNumber(
-                            property.Value, "xr.normalDimming", settings.XrNormalDimming,
+                        settings = settings.WithXrDimming(ReadNumber(
+                            property.Value, "xr.normalDimming", settings.XrDimming,
                             SettingsMapping.XrDimmingMin, SettingsMapping.XrDimmingMax,
                             SettingsMapping.XrDimmingStep, warn));
                         break;
 
+                    // 読まないキー。書き戻さないので次の保存で消える
                     case "dimming":
-                        settings = settings.WithXrSharingDimming(ReadNumber(
-                            property.Value, "xr.dimming", settings.XrSharingDimming,
-                            SettingsMapping.XrDimmingMin, SettingsMapping.XrDimmingMax,
-                            SettingsMapping.XrDimmingStep, warn));
                         break;
 
                     case "showPlanes":

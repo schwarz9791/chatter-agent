@@ -8,9 +8,6 @@ namespace ChatterMascot.Ui
         // ── モーションの確認 ──────────────────────────────────
         public override string NoMotionToPlay => "No motions available.";
 
-        // ── 減光 ──────────────────────────────────
-        public override string SectionDimming => "Room Dimming";
-
         // ── 画面共有 ──────────────────────────────────
         public override string SectionScreenSharing => "Screen Sharing";
 
@@ -51,8 +48,7 @@ namespace ChatterMascot.Ui
         public override string XrSyncNowNote => "Re-fetches from the server.";
         public override string XrSyncNotStarted => "Couldn't start syncing.";
         public override string XrWalk => "Walk";
-        public override string XrNormalDimming => "Normal";
-        public override string XrSharingDimming => "While Sharing";
+        public override string XrDimming => "Room Dimming";
         public override string XrShowPlanes => "Show Detected Planes";
         public override string XrHandControl => "Use Hands to Control the Screen";
         public override string XrCursorGaze => "Eyes follow pointer";

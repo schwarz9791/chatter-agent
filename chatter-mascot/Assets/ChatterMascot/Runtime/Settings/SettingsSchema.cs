@@ -40,11 +40,8 @@ namespace ChatterMascot.Settings
         /// <summary>XR で歩行範囲の円を出し、指した先へ歩かせるか。XR の設定パネルだけに出す</summary>
         public const string Walk = "walk";
 
-        /// <summary>板を出していないときの減光。XR の設定パネルだけに出す</summary>
-        public const string XrNormalDimming = "xrNormalDimming";
-
-        /// <summary>画面を映す間の減光。XR の設定パネルだけに出す</summary>
-        public const string XrSharingDimming = "xrSharingDimming";
+        /// <summary>部屋の減光。XR の設定パネルだけに出す</summary>
+        public const string XrDimming = "xrDimming";
 
         /// <summary>検知した平面を矩形で描くか。XR の設定パネルだけに出す</summary>
         public const string XrShowPlanes = "xrShowPlanes";
@@ -102,16 +99,9 @@ namespace ChatterMascot.Settings
             // ── 減光 ─────────────────────────────────────────
             if (c.XrDimmingSupported)
             {
-                items.Add(SettingSpec.Section(text.SectionDimming));
                 items.Add(SettingSpec.Choice(
-                    SettingKeys.XrNormalDimming, text.XrNormalDimming,
-                    SettingsMapping.Format(settings.XrNormalDimming), SettingsMapping.XrDimmingChoices()));
-                if (c.XrScreenAvailable)
-                {
-                    items.Add(SettingSpec.Choice(
-                        SettingKeys.XrSharingDimming, text.XrSharingDimming,
-                        SettingsMapping.Format(settings.XrSharingDimming), SettingsMapping.XrDimmingChoices()));
-                }
+                    SettingKeys.XrDimming, text.XrDimming,
+                    SettingsMapping.Format(settings.XrDimming), SettingsMapping.XrDimmingChoices()));
             }
 
             // ── 画面共有 ─────────────────────────────────────

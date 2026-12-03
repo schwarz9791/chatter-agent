@@ -152,13 +152,12 @@ namespace ChatterMascot.Xr
             }
         }
 
-        /// <summary>減光（0〜1）。板が出ていない間は <paramref name="normal"/>、出ている間は <paramref name="sharing"/> を、その場で効かせる。</summary>
-        public void SetDimming(float normal, float sharing)
+        /// <summary>減光（0〜1）。板の有無に依らず、その場で効かせる。</summary>
+        public void SetDimming(float level)
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
-            _normalDimming = normal;
-            _sharingDimming = sharing;
-            ApplyDimming(Shown ? sharing : normal);
+            _dimming = level;
+            ApplyDimming(level);
 #endif
         }
 
@@ -461,8 +460,7 @@ namespace ChatterMascot.Xr
         private int _videoWidth;
         private int _videoHeight;
         private bool _hasPose;
-        private float _normalDimming;
-        private float _sharingDimming;
+        private float _dimming;
         private bool? _dimmingSupported;
         private float[] _dimmingLevels = Array.Empty<float>();
         private float _dimmingTarget;
@@ -516,8 +514,8 @@ namespace ChatterMascot.Xr
             _focused = hasFocus;
             if (hasFocus)
             {
-                // 離れている間に値が保たれる保証は無いので、戻ってきたら今の状態の値を要求し直す
-                ApplyDimming(Shown ? _sharingDimming : _normalDimming);
+                // 離れている間に値が保たれる保証は無いので、戻ってきたら要求し直す
+                ApplyDimming(_dimming);
                 _retryNow = true;
                 // 設定アプリで後から許可されることがあるので、戻ってきたら読み直す
                 if (!_micGranted) _micGranted = Permission.HasUserAuthorizedPermission(MicPermission);
@@ -633,7 +631,7 @@ namespace ChatterMascot.Xr
                 if (!Receiver<bool>("wantsSurface")) continue;
                 if (Time.unscaledTime < nextSurfaceAt) continue;
 
-                // 受信側が手放した Surface に属する板は、作り直す（姿勢と減光は保たれる）
+                // 受信側が手放した Surface に属する板は、作り直す（姿勢は保たれる）
                 // ★ 作るのは次の回にする。壊した板の重なり順はフレームの終わりまで空かず、同じフレームで作ると
                 //   新しい板が手前の順に置かれて、灰色の板やキャラを覆う
                 if (attached)
@@ -743,8 +741,6 @@ namespace ChatterMascot.Xr
             BuildFrame();
             BuildMicDot();
             Apply();
-            ApplyDimming(_sharingDimming);
-
             Debug.Log($"[Mascot] XR screen: board shown {width}x{height} order={_layer.Order}");
             LogPose("board placed");
             return true;
@@ -965,7 +961,6 @@ namespace ChatterMascot.Xr
             _awaitingSize = false;
             _awaitingFrame = false;
             _resizingWindow = false;
-            if (_layer != null) ApplyDimming(_normalDimming);
             DestroyBoard();
             DestroyGrey();
         }

@@ -128,7 +128,7 @@ namespace ChatterMascot.Xr
             //   ここで一度だけ直接伝える（→ HandleSetting の Walk の case も同様に直接伝える）
             var startSettings = host != null ? host.Current : MascotSettings.Defaults;
             _walk.SetEnabled(startSettings.Walk);
-            _board.SetDimming(startSettings.XrNormalDimming, startSettings.XrSharingDimming);
+            _board.SetDimming(startSettings.XrDimming);
             _planeWires.SetVisible(startSettings.XrShowPlanes);
         }
 
@@ -418,8 +418,7 @@ namespace ChatterMascot.Xr
         private void OnSettingsChangedExternally(MascotSettings previous, MascotSettings next)
         {
             _walk.SetEnabled(next.Walk);
-            if (previous.XrNormalDimming != next.XrNormalDimming || previous.XrSharingDimming != next.XrSharingDimming)
-                _board.SetDimming(next.XrNormalDimming, next.XrSharingDimming);
+            if (previous.XrDimming != next.XrDimming) _board.SetDimming(next.XrDimming);
             if (previous.XrShowPlanes != next.XrShowPlanes) _planeWires.SetVisible(next.XrShowPlanes);
             // ★ 大きさが外から変わったら実際の縮尺も追いつかせる。保存は不要（既に next が確定値）
             if (previous.XrHeight != next.XrHeight) RescaleTo(next.XrHeight);
@@ -571,16 +570,13 @@ namespace ChatterMascot.Xr
                     return;
                 }
 
-                case SettingKeys.XrNormalDimming:
-                case SettingKeys.XrSharingDimming:
+                case SettingKeys.XrDimming:
                 {
                     var current = host.Current;
-                    var next = key == SettingKeys.XrNormalDimming
-                        ? current.WithXrNormalDimming(SettingsMapping.Parse(value, current.XrNormalDimming))
-                        : current.WithXrSharingDimming(SettingsMapping.Parse(value, current.XrSharingDimming));
+                    var next = current.WithXrDimming(SettingsMapping.Parse(value, current.XrDimming));
                     host.Apply(next);
                     // ★ Apply は自分起点の変更なので ChangedExternally が来ない。ここで直接伝える
-                    _board.SetDimming(next.XrNormalDimming, next.XrSharingDimming);
+                    _board.SetDimming(next.XrDimming);
                     Refresh();
                     return;
                 }
@@ -778,7 +774,7 @@ namespace ChatterMascot.Xr
             host.Apply(next);
             // ★ Apply は自分起点の変更なので ChangedExternally が来ない。ここで直接伝える
             _walk.SetEnabled(next.Walk);
-            _board.SetDimming(next.XrNormalDimming, next.XrSharingDimming);
+            _board.SetDimming(next.XrDimming);
             _planeWires.SetVisible(next.XrShowPlanes);
             RescaleTo(next.XrHeight);
             _grab.ResetPosition();

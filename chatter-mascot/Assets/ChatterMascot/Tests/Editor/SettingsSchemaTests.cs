@@ -349,7 +349,7 @@ namespace ChatterMascot.Tests
             Assert.That(keys, Is.EqualTo(new[]
             {
                 SettingKeys.Mute, SettingKeys.XrShowPlanes,
-                null, SettingKeys.XrNormalDimming, SettingKeys.XrSharingDimming,
+                SettingKeys.XrDimming,
                 null, SettingKeys.XrHandControl,
                 null, SettingKeys.XrHeight, SettingKeys.AssetSync, SettingKeys.AssetSyncNow,
                 null, SettingKeys.MotionPreview, SettingKeys.MotionPreviewPlay,
@@ -361,29 +361,22 @@ namespace ChatterMascot.Tests
         }
 
         [Test]
-        public void XrOmitsTheDimmingRowsWhenUnsupported()
+        public void XrOmitsTheDimmingRowWhenUnsupported()
         {
             var context = XrContext();
             context.XrDimmingSupported = false;
 
-            var supportedNulls = SettingsSchema.BuildXr(XrContext()).Count(s => s.Key == null);
-            var keys = SettingsSchema.BuildXr(context).Select(s => s.Key).ToList();
-            Assert.That(keys, Does.Not.Contain(SettingKeys.XrNormalDimming));
-            Assert.That(keys, Does.Not.Contain(SettingKeys.XrSharingDimming));
-            Assert.That(keys.Count(k => k == null), Is.EqualTo(supportedNulls - 1));
-            Assert.That(Find(SettingsSchema.BuildXr(new SettingsContext()), SettingKeys.XrNormalDimming), Is.Null);
-            Assert.That(Find(SettingsSchema.BuildXr(new SettingsContext()), SettingKeys.XrSharingDimming), Is.Null);
+            Assert.That(Find(SettingsSchema.BuildXr(context), SettingKeys.XrDimming), Is.Null);
+            Assert.That(Find(SettingsSchema.BuildXr(new SettingsContext()), SettingKeys.XrDimming), Is.Null);
         }
 
         [Test]
-        public void XrOmitsTheSharingDimmingRowWithoutTheScreenBoard()
+        public void XrOffersTheDimmingRowWithoutTheScreenBoard()
         {
             var context = XrContext();
             context.XrScreenAvailable = false;
 
-            var items = SettingsSchema.BuildXr(context);
-            Assert.That(Find(items, SettingKeys.XrNormalDimming), Is.Not.Null);
-            Assert.That(Find(items, SettingKeys.XrSharingDimming), Is.Null);
+            Assert.That(Find(SettingsSchema.BuildXr(context), SettingKeys.XrDimming), Is.Not.Null);
         }
 
         [Test]
@@ -413,15 +406,12 @@ namespace ChatterMascot.Tests
         public void XrDimmingValuesExistInTheirChoices(float level)
         {
             var context = XrContext();
-            context.Settings = MascotSettings.Defaults.WithXrNormalDimming(level).WithXrSharingDimming(level);
+            context.Settings = MascotSettings.Defaults.WithXrDimming(level);
 
-            foreach (var key in new[] { SettingKeys.XrNormalDimming, SettingKeys.XrSharingDimming })
-            {
-                var spec = Find(SettingsSchema.BuildXr(context), key);
+            var spec = Find(SettingsSchema.BuildXr(context), SettingKeys.XrDimming);
 
-                Assert.That(spec.Choices.Select(c => c.Value), Contains.Item(spec.Value));
-                Assert.That(spec.Value, Is.EqualTo(SettingsMapping.Format(level)));
-            }
+            Assert.That(spec.Choices.Select(c => c.Value), Contains.Item(spec.Value));
+            Assert.That(spec.Value, Is.EqualTo(SettingsMapping.Format(level)));
         }
 
         [Test]

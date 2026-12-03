@@ -99,6 +99,7 @@ namespace ChatterMascot.Xr
         private bool _hasDragBase;
         private BoardDrag _drag;
         private Vector3 _grabPoint;
+        private Vector2 _sideAtGrab;
         private float _longSideAtGrab;
 
         private readonly WaitForSeconds _poll = new WaitForSeconds(PollSeconds);
@@ -163,7 +164,7 @@ namespace ChatterMascot.Xr
         {
             distance = 0f;
             if (!Shown) return BoardPart.None;
-            return XrBoardRules.Pick(ray, _position, _rotation, Size, out distance);
+            return XrBoardRules.Pick(ray, _position, _rotation, Size, out distance, _windowBoard.HasValue);
         }
 
         /// <summary>
@@ -356,13 +357,17 @@ namespace ChatterMascot.Xr
                     _longSideAtGrab = _longSide;
                     _sizeAtGrab = Size;
                     _resizingWindow = _windowBoard.HasValue;
+                    _sideAtGrab = XrBoardRules.SideOf(
+                        Quaternion.Inverse(_rotation) * (point - _position), _sizeAtGrab);
                     _hasDragBase = true;
                     Apply();
                     return;
                 }
                 if (_resizingWindow)
                 {
-                    var size = XrBoardRules.ResizedBoardSize(_sizeAtGrab, _position, _rotation, _grabPoint, point);
+                    var size = _dragPart == BoardPart.Side
+                        ? XrBoardRules.ResizedSideSize(_sizeAtGrab, _sideAtGrab, _position, _rotation, _grabPoint, point)
+                        : XrBoardRules.ResizedWindowSize(_sizeAtGrab, _position, _grabPoint, point);
                     _windowBoard = size;
                     _longSide = Mathf.Max(size.x, size.y);
                 }
@@ -481,7 +486,7 @@ namespace ChatterMascot.Xr
         private Mesh _frameMesh;
         private float _glow;
         private float _handleStrength;
-        private int _handleCorner;
+        private Vector2 _handleSign = Vector2.one;
 
         // マイクの許可は、起動のたびに 1 回しか求めない。ダイアログがフォーカスを奪うと接続が畳まれ、
         // 繋ぎ直しのたびに Mac が再び求めるので、拒否を覚えておかないとダイアログが繰り返される。
@@ -919,12 +924,16 @@ namespace ChatterMascot.Xr
             }
 
             var pointed = _layer != null && _hoveredFrame == Time.frameCount;
-            var corner = pointed ? XrBoardRules.NearCorner(_hoverLocal, Size) : -1;
-            if (corner >= 0) _handleCorner = corner;
+            var near = false;
+            if (pointed && XrBoardRules.TryNearHandle(_hoverLocal, Size, _windowBoard.HasValue, out var handleSign))
+            {
+                near = true;
+                _handleSign = handleSign;
+            }
 
             var step = Time.unscaledDeltaTime / GlowFadeSeconds;
             _glow = Mathf.MoveTowards(_glow, pointed ? 1f : 0f, step);
-            _handleStrength = Mathf.MoveTowards(_handleStrength, corner >= 0 ? 1f : 0f, step);
+            _handleStrength = Mathf.MoveTowards(_handleStrength, near ? 1f : 0f, step);
 
             if (_frame == null) return;
             var visible = _glow > 0f || _handleStrength > 0f;
@@ -938,8 +947,7 @@ namespace ChatterMascot.Xr
             _frameMaterial.SetFloat("_GlowRadius", XrBoardRules.GlowRadius);
             _frameMaterial.SetFloat("_Glow", _glow);
             _frameMaterial.SetFloat("_HandleReach", XrBoardRules.CornerReach);
-            var cornerSign = XrBoardRules.CornerSign(_handleCorner);
-            _frameMaterial.SetVector("_Corner", new Vector4(cornerSign.x, cornerSign.y, 0f, 0f));
+            _frameMaterial.SetVector("_Corner", new Vector4(_handleSign.x, _handleSign.y, 0f, 0f));
             _frameMaterial.SetFloat("_Handle", _handleStrength);
         }
 

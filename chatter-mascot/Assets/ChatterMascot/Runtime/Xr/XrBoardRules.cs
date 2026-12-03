@@ -17,6 +17,9 @@ namespace ChatterMascot.Xr
 
         /// <summary>帯のうち角の近く。つまんで拡縮する。</summary>
         Corner,
+
+        /// <summary>帯のうち辺の中ほど。つまんで、その辺の向きの幅だけを変える（大きさを変えられる板だけ）。</summary>
+        Side,
     }
 
     /// <summary>hello の <c>window</c>（→ docs/protocol.md「ウインドウの大きさ」）。大きさはポイント。</summary>
@@ -52,8 +55,8 @@ namespace ChatterMascot.Xr
         /// <summary>帯の幅（m）。板の大きさによらず固定。</summary>
         public const float BandWidth = 0.08f;
 
-        /// <summary>角とみなす範囲を、角から各辺に沿って何 m までにするか。L 字のハンドルの端（丸みを含む）もここにそろえる。</summary>
-        public const float CornerReach = 0.05f;
+        /// <summary>角とみなす範囲を、角から各辺に沿って何 m までにするか。辺の中ほどの当たりと、L 字・棒のハンドルの端（丸みを含む）もここにそろえる。</summary>
+        public const float CornerReach = 0.04f;
 
         /// <summary>カーソルの周りを光らせる半径（m）。L を出す角を選ぶのにも使う。</summary>
         public const float GlowRadius = 0.3f;
@@ -85,9 +88,11 @@ namespace ChatterMascot.Xr
         /// レイが板のどこに当たるか。平面とは両面から交わる。板の内側は常に本体で、角の当たりは
         /// 内側へ食い込ませない（画面の隅の要素を押せるように）。帯は板の外周で、外側の角は丸い。
         /// 帯のうち角から各辺に沿って <see cref="CornerReach"/> までは、位置だけで <see cref="BoardPart.Corner"/> になる。
+        /// <paramref name="sides"/> が true なら、辺の中点から辺に沿って <see cref="CornerReach"/> 以内は
+        /// <see cref="BoardPart.Side"/> になる（角が優先）。
         /// </summary>
         public static BoardPart Pick(
-            Ray ray, Vector3 center, Quaternion rotation, Vector2 size, out float distance)
+            Ray ray, Vector3 center, Quaternion rotation, Vector2 size, out float distance, bool sides = false)
         {
             distance = 0f;
             if (!TryPlanePoint(ray, center, rotation, out var point)) return BoardPart.None;
@@ -102,24 +107,51 @@ namespace ChatterMascot.Xr
             var oy = Mathf.Max(ay, 0f);
             if (ox * ox + oy * oy > BandWidth * BandWidth) return BoardPart.None;
 
-            return ax >= -CornerReach && ay >= -CornerReach ? BoardPart.Corner : BoardPart.Edge;
+            if (ax >= -CornerReach && ay >= -CornerReach) return BoardPart.Corner;
+            if (sides && ((ax > 0f && Mathf.Abs(local.y) <= CornerReach) || (ay > 0f && Mathf.Abs(local.x) <= CornerReach)))
+                return BoardPart.Side;
+            return BoardPart.Edge;
         }
-
-        /// <summary>角の番号。<c>(i &amp; 1) == 0</c> が左、<c>(i &amp; 2) == 0</c> が下。</summary>
-        private static int CornerIndex(Vector2 local) => (local.x >= 0f ? 1 : 0) | (local.y >= 0f ? 2 : 0);
 
         /// <summary>番号の角の向き。各成分は左・下が -1、右・上が +1。</summary>
         public static Vector2 CornerSign(int index) =>
             new Vector2((index & 1) == 0 ? -1f : 1f, (index & 2) == 0 ? -1f : 1f);
 
         /// <summary>
-        /// 板のローカル座標の点に最も近い角の番号。<see cref="GlowRadius"/> より遠ければ -1。
+        /// 板のローカル座標の点がどの辺の側か。(±1, 0)（左右）か (0, ±1)（上下）。
+        /// 外側へのはみ出しが大きい軸の辺とし、角の近くでは決まった向きにならなくてよい。
         /// </summary>
-        public static int NearCorner(Vector2 local, Vector2 size)
+        public static Vector2 SideOf(Vector2 local, Vector2 size)
         {
-            var index = CornerIndex(local);
-            var corner = Vector2.Scale(CornerSign(index), size * 0.5f);
-            return (local - corner).sqrMagnitude <= GlowRadius * GlowRadius ? index : -1;
+            var ax = Mathf.Abs(local.x) - size.x * 0.5f;
+            var ay = Mathf.Abs(local.y) - size.y * 0.5f;
+            return ax > ay
+                ? new Vector2(local.x >= 0f ? 1f : -1f, 0f)
+                : new Vector2(0f, local.y >= 0f ? 1f : -1f);
+        }
+
+        /// <summary>
+        /// 板のローカル座標の点に最も近いハンドルの向き。角は両成分が ±1、辺（<paramref name="sides"/> のとき）は
+        /// 片方の成分だけ ±1。<see cref="GlowRadius"/> より遠ければ false。
+        /// </summary>
+        public static bool TryNearHandle(Vector2 local, Vector2 size, bool sides, out Vector2 sign)
+        {
+            sign = default;
+            var best = GlowRadius * GlowRadius;
+            var found = false;
+            var half = size * 0.5f;
+            for (var i = 0; i < (sides ? 8 : 4); i++)
+            {
+                var candidate = i < 4
+                    ? CornerSign(i)
+                    : (i & 2) == 0 ? new Vector2((i & 1) == 0 ? -1f : 1f, 0f) : new Vector2(0f, (i & 1) == 0 ? -1f : 1f);
+                var d = (local - Vector2.Scale(candidate, half)).sqrMagnitude;
+                if (d > best) continue;
+                best = d;
+                sign = candidate;
+                found = true;
+            }
+            return found;
         }
 
         /// <summary>レイと板の平面の交点。平行か、平面が背後なら false。</summary>
@@ -152,18 +184,35 @@ namespace ChatterMascot.Xr
         }
 
         /// <summary>
-        /// 角をつまんだ点と今の点を、板のローカルの軸ごとに中心からの距離の比にして、幅と高さを別々に変える。
-        /// 各軸は下限と、ホストの上限に対応する大きさで止まる。
+        /// 大きさを変えられる板の角の拡縮。<see cref="ResizedLongSide"/> と同じ倍率で、縦横比を保ったまま中心から広げる。
+        /// 倍率は、長辺の下限と、ホストの上限に対応する幅・高さで止まる。
         /// </summary>
-        public static Vector2 ResizedBoardSize(
-            Vector2 sizeAtGrab, Vector3 center, Quaternion rotation, Vector3 grabPoint, Vector3 point)
+        public static Vector2 ResizedWindowSize(Vector2 sizeAtGrab, Vector3 center, Vector3 grabPoint, Vector3 point)
+        {
+            var from = grabPoint - center;
+            if (from.sqrMagnitude < Epsilon * Epsilon) return sizeAtGrab;
+            var scale = Vector3.Dot(point - center, from) / from.sqrMagnitude;
+            var min = MinLongSide / Mathf.Max(sizeAtGrab.x, sizeAtGrab.y);
+            var max = Mathf.Min(
+                MaxWindowWidthPoints / PointsPerMeter / sizeAtGrab.x,
+                MaxWindowHeightPoints / PointsPerMeter / sizeAtGrab.y);
+            return sizeAtGrab * Mathf.Clamp(scale, min, Mathf.Max(min, max));
+        }
+
+        /// <summary>
+        /// 辺の拡縮。<paramref name="side"/> の向きの軸だけを、つまんだ点と今の点の中心からの距離の比で変える（中心は固定）。
+        /// 下限と、ホストの上限に対応する大きさで止まり、もう一方の軸は変わらない。
+        /// </summary>
+        public static Vector2 ResizedSideSize(
+            Vector2 sizeAtGrab, Vector2 side, Vector3 center, Quaternion rotation, Vector3 grabPoint, Vector3 point)
         {
             var inverse = Quaternion.Inverse(rotation);
             var grab = inverse * (grabPoint - center);
             var now = inverse * (point - center);
-            return new Vector2(
-                ResizedAxis(sizeAtGrab.x, grab.x, now.x, MaxWindowWidthPoints),
-                ResizedAxis(sizeAtGrab.y, grab.y, now.y, MaxWindowHeightPoints));
+            var size = sizeAtGrab;
+            if (side.x != 0f) size.x = ResizedAxis(size.x, grab.x, now.x, MaxWindowWidthPoints);
+            else size.y = ResizedAxis(size.y, grab.y, now.y, MaxWindowHeightPoints);
+            return size;
         }
 
         private static float ResizedAxis(float size, float grab, float now, int maxPoints)

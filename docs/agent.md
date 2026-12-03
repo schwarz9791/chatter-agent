@@ -452,7 +452,7 @@ ChatterAgent 自身の設定（`settings.json`。Rust の `screen_audio` / `scre
 **server を通らず、ChatterAgent のプロセスの中で取得・エンコード・送信する。** 契約は [`protocol.md`](./protocol.md)「画面の配信」。
 
 - **取得:** メニューからは ScreenCaptureKit の `SCContentSharingPicker`。選んだものだけを取るので、画面収録の許可は要らない
-  （→ [`knowledge/agent.md`](./knowledge/agent.md)「画面の取得はピッカーなら許可が要らない」）。端末からは `SCShareableContent` で引いたウインドウ単独のフィルター（`initWithDesktopIndependentWindow`）で、画面収録の許可が要る。どちらも同じ共有で、同時に持てる共有の上限（`MAX_SHARES`）に達していれば、後から始めた方が置き換える
+  （→ [`knowledge/agent.md`](./knowledge/agent.md)「画面の取得はピッカーなら許可が要らない」）。端末からは `SCShareableContent` で引いたウインドウ単独のフィルター（`initWithDesktopIndependentWindow`）で、画面収録の許可が要る（macOS が確認のダイアログを出すことがあるが、取得は答えを待たない。→ [`knowledge/agent.md`](./knowledge/agent.md)「端末から始めた共有では、macOS が確認のダイアログを出す」）。どちらも同じ共有で、同時に持てる共有の上限（`MAX_SHARES`）に達していれば、後から始めた方が置き換える
 - **端末から選ぶ:** 契約は `protocol.md`「共有するウインドウを選ぶ」。`screen/windows.rs`
   - **一覧:** 端末が求めている間（種別 12）だけ、`POLL` ごとに引き直して、JSON が変わったときだけ送る。視聴者が替わる・求めるのをやめると止まる
   - **並べるアプリ:** Dock と同じ順に、Finder、Dock に固定しているアプリ（`com.apple.dock` の `persistent-apps`。`CFPreferences` で読む）、起動している通常のアプリ（`activationPolicy` が `Regular`）の残り（`runningApplications` の順）。アプリはバンドル ID で突き合わせる（Dock の URL と起動しているアプリの場所は一致しないことがある。Safari は Cryptex の場所で載る）。ChatterAgent 自身と、ウインドウを出さないランチャー（`LAUNCHERS`）は除く。起動していないアプリ・ウインドウの無いアプリは、ウインドウを空で載せる

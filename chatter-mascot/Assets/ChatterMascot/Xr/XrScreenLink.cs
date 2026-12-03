@@ -394,7 +394,12 @@ namespace ChatterMascot.Xr
             var board = _boards[index];
             _boards.RemoveAt(index);
 
-            _hasRememberedPose = board.TryGetPose(out _rememberedPosition, out _rememberedRotation);
+            if (board.TryGetPose(out var position, out var rotation))
+            {
+                _rememberedPosition = position;
+                _rememberedRotation = rotation;
+                _hasRememberedPose = true;
+            }
             _longSide = board.LongSide;
             board.Remove();
             SetKeyTarget(_keyTarget.Remove(board.Stream));

@@ -457,11 +457,13 @@ public final class ScreenReceiver {
         final class Stream {
             final int id;
             final Thread thread;
-            // queue・configGen・builtGen・target*・configAt・dropping・overflowLogged を守る
+            // queue・backlog・configGen・builtGen・target*・configAt・dropping・overflowLogged を守る
             final Object lock = new Object();
             final ArrayDeque<byte[]> queue = new ArrayDeque<byte[]>();
             volatile int configGen = 1;
             int builtGen;
+            // デコーダーができる前に溜めた分のうち、まだ入れていない数。溢れの数には入れない
+            int backlog;
             int targetWidth;
             int targetHeight;
             long configAt = System.currentTimeMillis();
@@ -1193,6 +1195,7 @@ public final class ScreenReceiver {
                         st.configAt = System.currentTimeMillis();
                         st.configGen++;
                         st.queue.clear();
+                        st.backlog = 0;
                         st.dropping = false;
                         st.lock.notifyAll();
                     }
@@ -1217,10 +1220,11 @@ public final class ScreenReceiver {
                     if (!hasIdr(au)) return;
                     st.dropping = false;
                 }
-                // Surface を待つ間は捨てない。捨てると次のキーフレームまで板に何も映らない（待ちは SURFACE_TIMEOUT_MS まで）
-                if (st.builtGen == st.configGen && st.queue.size() >= MAX_PENDING_FRAMES) {
+                // デコーダーができる前に溜めた分は溢れに数えない。捨てると次のキーフレームまで板に何も映らない
+                if (st.builtGen == st.configGen && st.queue.size() - st.backlog >= MAX_PENDING_FRAMES) {
                     // ponytail: Mac にキーフレームを求める種別が無いので、次のキーフレーム（最大 KEYFRAME_INTERVAL 秒）まで板が止まる
                     st.queue.clear();
+                    st.backlog = 0;
                     st.dropping = true;
                     if (!st.overflowLogged) {
                         st.overflowLogged = true;
@@ -1244,13 +1248,13 @@ public final class ScreenReceiver {
         }
 
         // その番号の映像だけを畳む。接続と音、ほかの番号は保つ。
-        // 板が先に無くならないよう、デコーダーを手放してから番号を消す
+        // 番号を消すのは入力スレッドがデコーダーを手放した後（板が先に無くならないため）。読み取りスレッドは待たない
         void onVideoEnd(byte[] body) throws Exception {
             int id = new JSONObject(new String(body, "UTF-8")).getInt("stream");
             Stream st = streams.get(id);
             if (st == null) return;
-            closeStream(st);
-            streams.remove(id);
+            st.closed = true;
+            wake(st);
             Log.i(TAG, LOG + "stream " + id + " ended");
         }
 
@@ -1289,7 +1293,10 @@ public final class ScreenReceiver {
                         while (!stopped && !st.closed && st.configGen == st.builtGen && st.queue.isEmpty()) st.lock.wait();
                         if (stopped || st.closed) return;
                         if (st.configGen != st.builtGen) gen = st.configGen;
-                        else au = st.queue.poll();
+                        else {
+                            au = st.queue.poll();
+                            if (st.backlog > 0) st.backlog--;
+                        }
                     }
                     if (au == null) configure(st, gen);
                     else feed(st, au);
@@ -1306,6 +1313,7 @@ public final class ScreenReceiver {
                     st.surface = null;
                     st.awaitingSurface = false;
                 }
+                streams.remove(st.id, st);
             }
         }
 
@@ -1348,6 +1356,7 @@ public final class ScreenReceiver {
             createCodec(st, s, w, h);
             synchronized (st.lock) {
                 st.builtGen = gen;
+                st.backlog = st.queue.size();
             }
             synchronized (surfaceLock) {
                 st.awaitingSurface = false;

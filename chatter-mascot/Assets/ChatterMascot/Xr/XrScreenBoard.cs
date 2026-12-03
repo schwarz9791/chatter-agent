@@ -2,51 +2,29 @@ using Unity.XR.CoreUtils;
 using UnityEngine;
 #if UNITY_ANDROID && !UNITY_EDITOR
 using System;
-using System.Collections;
 using System.Collections.Generic;
-using ChatterMascot.Net;
-using ChatterMascot.Ui;
-using Unity.Collections;
 using Unity.XR.CompositionLayers;
 using Unity.XR.CompositionLayers.Extensions;
 using Unity.XR.CompositionLayers.Layers;
 using Unity.XR.CompositionLayers.Services;
-using UnityEngine.Android;
-using UnityEngine.XR.OpenXR;
 using UnityEngine.XR.OpenXR.CompositionLayers;
-using UnityEngine.XR.OpenXR.Features.Android;
 using UnityEngine.UI;
 #endif
 
 namespace ChatterMascot.Xr
 {
     /// <summary>
-    /// Mac の画面を、部屋に固定した板（Composition Layer）へ映す。外周の帯をつまんで動かし、角で拡縮できる。
-    /// 中身への操作（指す・押す・スクロール）は、板が Mac の操作として送る。
-    /// 受信・復号は <c>ScreenReceiver.java</c>、契約は <c>docs/protocol.md</c>「画面の配信」。
+    /// Mac の映像 1 本（番号 = stream）を映す、部屋に固定した板（Composition Layer）。外周の帯をつまんで動かし、角で拡縮できる。
+    /// 中身への操作（指す・押す・スクロール）は、板がその番号への Mac の操作として送る。
+    /// 板の集まりと接続は <see cref="XrScreenLink"/>、受信・復号は <c>ScreenReceiver.java</c>、契約は <c>docs/protocol.md</c>「画面の配信」。
     ///
-    /// ★ 板は映像が届いている間だけ在る。アプリが前面を離れたら受信とレイヤーを必ず畳む
-    ///   （Surface は戻ると作り直されるので、復帰は新しい接続として組み直す）。
-    /// ★ 板とキャラクターの前後は、レイヤーの順序と穴あけの quad で合わせる。
+    /// ★ 板は映像（番号）が届いている間だけ在る。<see cref="XrScreenLink"/> が、番号が現れたら作り、消えたら
+    ///   <see cref="Remove"/> で畳む。解像度が変わっても板は残し、レイヤーだけを作り直す。
+    /// ★ 板同士・板とキャラクターの前後は、レイヤーの順序（<see cref="Order"/>）と穴あけの quad で合わせる。
     /// </summary>
-    public sealed class XrScreenBoard : MonoBehaviour
+    public sealed class XrScreenBoard
     {
-        private const string JavaClass = "tech.sukima.chattermascot.ScreenReceiver";
-        private const string JniClass = "tech/sukima/chattermascot/ScreenReceiver";
-
-        private const float PollSeconds = 0.1f;
         private const float SurfacePollSeconds = 0.5f;
-        private const float RetrySeconds = 5f;
-        private const float ApprovalToastSeconds = 5f;
-
-        /// <summary>部屋を透かしたまま要求した値が届くのを待つ秒数。</summary>
-        private const float DimmingDirectSeconds = 0.25f;
-
-        /// <summary>OPAQUE にして値が届くのを待つ上限の秒数。</summary>
-        private const float DimmingHoldSeconds = 0.5f;
-
-        /// <summary>OPAQUE から戻した後、値が落ち着くのを待つ秒数。</summary>
-        private const float DimmingSettleSeconds = 0.5f;
 
         /// <summary>光とハンドルが、指された・外れたに追いつく秒数。</summary>
         private const float GlowFadeSeconds = 0.15f;
@@ -62,8 +40,6 @@ namespace ChatterMascot.Xr
         /// <summary>マイクの印を、右上の角から斜め外へ離す距離。角の L 字に掛からない位置。</summary>
         private const float MicDotOffsetMeters = 0.04f;
 
-        private const string MicPermission = "android.permission.RECORD_AUDIO";
-
         /// <summary>灰色の板の canvas の 1 px が何 m か。文字は 1.5m の距離で読める大きさ。</summary>
         private const float GreyPixelMeters = 0.001f;
 
@@ -75,15 +51,16 @@ namespace ChatterMascot.Xr
 
         private static readonly Color MicDotColor = new Color(0.9f, 0.1f, 0.1f, 1f);
 
-        private XROrigin _origin;
-        private MascotRunner _runner;
+        private readonly XROrigin _origin;
+        private readonly XrScreenLink _owner;
 
-        // 板の位置は最初に出すときに決め、以後のセッションでも保つ。長辺は位置を決め直しても保つ
+        // 板の位置は最初に出すときに決め、板が在る間は保つ。長辺は位置を決め直しても保つ
         private Vector3 _position;
         private Quaternion _rotation;
-        private float _longSide = XrBoardRules.DefaultLongSide;
+        private float _longSide;
+        private bool _hasPose;
 
-        // 映像の縦横比（高さ / 幅）。繋ぎ直しで変わりうる
+        // 映像の縦横比（高さ / 幅）。解像度が変わると変わる
         private float _aspect = 1f;
 
         // ウインドウの共有で大きさを変えられるときの板の大きさ。ポイントから決まり、映像の縦横比には依らない
@@ -105,24 +82,46 @@ namespace ChatterMascot.Xr
         private Vector2 _sideAtGrab;
         private float _longSideAtGrab;
 
-        private readonly WaitForSeconds _poll = new WaitForSeconds(PollSeconds);
+        private int _order;
 
-        public void Begin(XROrigin origin)
+        internal XrScreenBoard(int stream, XROrigin origin, XrScreenLink owner, int order, float longSide,
+            bool hasPose, Vector3 position, Quaternion rotation)
         {
+            Stream = stream;
             _origin = origin;
-#if UNITY_ANDROID && !UNITY_EDITOR
-            if (!OpenXRRuntime.IsExtensionEnabled("XR_KHR_android_surface_swapchain"))
+            _owner = owner;
+            _order = order;
+            _longSide = longSide;
+            _hasPose = hasPose;
+            _position = position;
+            _rotation = rotation;
+        }
+
+        /// <summary>映像の番号。</summary>
+        public int Stream { get; }
+
+        /// <summary>レイヤーの重なり順。小さいほど奥。</summary>
+        public int Order
+        {
+            get => _order;
+            set
             {
-                Debug.Log("[Mascot] XR screen: XR_KHR_android_surface_swapchain is not enabled, screen board disabled");
-                enabled = false;
-                return;
-            }
-            _focused = Application.isFocused;
-            _micGranted = Permission.HasUserAuthorizedPermission(MicPermission);
-            StartCoroutine(Run());
-#else
-            enabled = false;
+                _order = value;
+#if UNITY_ANDROID && !UNITY_EDITOR
+                if (_layer != null) _layer.Order = value;
 #endif
+            }
+        }
+
+        /// <summary>板の長辺（m）。</summary>
+        public float LongSide => _longSide;
+
+        /// <summary>姿勢が決まっているときだけ true。</summary>
+        public bool TryGetPose(out Vector3 position, out Quaternion rotation)
+        {
+            position = _position;
+            rotation = _rotation;
+            return _hasPose;
         }
 
         /// <summary>板が出ているか。エディタでは常に false。</summary>
@@ -136,28 +135,6 @@ namespace ChatterMascot.Xr
                 return false;
 #endif
             }
-        }
-
-        /// <summary>この端末で部屋を暗くできるか。板が使える状態かには依らない。エディタでは常に false。</summary>
-        public bool DimmingSupported
-        {
-            get
-            {
-#if UNITY_ANDROID && !UNITY_EDITOR
-                if (!_dimmingSupported.HasValue) _dimmingSupported = ProbeDimming();
-                return _dimmingSupported.Value;
-#else
-                return false;
-#endif
-            }
-        }
-
-        /// <summary>減光（0〜1）。板の有無に依らず、その場で効かせる。</summary>
-        public void SetDimming(float level)
-        {
-#if UNITY_ANDROID && !UNITY_EDITOR
-            ApplyDimming(level);
-#endif
         }
 
         /// <summary>レイが板のどこに当たるか。</summary>
@@ -193,6 +170,9 @@ namespace ChatterMascot.Xr
             return true;
         }
 
+        /// <summary>この板を操作した（押す・つまむ）。物理キーボードの送り先になる。</summary>
+        public void Operate() => _owner.NoteOperated(this);
+
         /// <summary>
         /// Mac への操作。板が出ている間だけ送り、それ以外は何もしない（受け付けるかは Mac が決める）。
         /// 毎フレーム呼んでよい。
@@ -200,14 +180,16 @@ namespace ChatterMascot.Xr
         public void SendPointer(Vector2 uv, int buttons)
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
-            if (Shown) SendJava("pointer", uv.x, uv.y, buttons);
+            if (Shown) XrScreenJava.Send("pointer", Stream, uv.x, uv.y, buttons);
 #endif
         }
 
         public void SendScroll(Vector2 uv, Vector2 delta)
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
-            if (Shown) SendJava("scroll", uv.x, uv.y, delta.x, delta.y);
+            if (!Shown) return;
+            Operate();
+            XrScreenJava.Send("scroll", Stream, uv.x, uv.y, delta.x, delta.y);
 #endif
         }
 
@@ -220,106 +202,10 @@ namespace ChatterMascot.Xr
 #endif
         }
 
-        private bool _typing;
-
-        /// <summary>入力欄が開いている間は、物理キーボードのキーを Mac へ送らない。</summary>
-        public void SetTyping(bool typing)
-        {
-            if (_typing == typing) return;
-            _typing = typing;
-#if UNITY_ANDROID && !UNITY_EDITOR
-            SendJava("setTyping", typing);
-#endif
-        }
-
         public void SendLeave()
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
-            if (Shown) SendJava("leave");
-#endif
-        }
-
-        // ── 共有するウインドウを選ぶ（→ docs/protocol.md「共有するウインドウを選ぶ」）。エディタでは何もしない ──
-
-        /// <summary>ホストとの繋がり。毎フレーム呼んでよい。</summary>
-        public ShareLink Link
-        {
-            get
-            {
-#if UNITY_ANDROID && !UNITY_EDITOR
-                return XrShareRules.LinkOf(QueryJava<int>("state"));
-#else
-                return ShareLink.Disconnected;
-#endif
-            }
-        }
-
-        /// <summary>ホストが送ったアプリとウインドウの一覧（JSON）。届いていなければ null。</summary>
-        public string WindowList
-        {
-            get
-            {
-#if UNITY_ANDROID && !UNITY_EDITOR
-                return QueryJava<string>("windowList");
-#else
-                return null;
-#endif
-            }
-        }
-
-        /// <summary>一覧が届くたびに変わる。一覧が無ければ 0。</summary>
-        public int WindowListVersion
-        {
-            get
-            {
-#if UNITY_ANDROID && !UNITY_EDITOR
-                return QueryJava<int>("windowListVersion");
-#else
-                return 0;
-#endif
-            }
-        }
-
-        /// <summary>一覧を求める・求めるのをやめる。繋ぎ直しても、求めている間は求め直される。</summary>
-        public void RequestWindowList(bool open)
-        {
-#if UNITY_ANDROID && !UNITY_EDITOR
-            SendJava("requestList", open);
-#endif
-        }
-
-        public void ShareWindow(long id)
-        {
-#if UNITY_ANDROID && !UNITY_EDITOR
-            SendJava("shareWindow", id);
-#endif
-        }
-
-        /// <summary>ホストにアプリを開かせ、現れたウインドウの共有を始めさせる。結果は <see cref="HelloCount"/> の変化で知る。</summary>
-        public void OpenApp(string app)
-        {
-#if UNITY_ANDROID && !UNITY_EDITOR
-            SendJava("openApp", app);
-#endif
-        }
-
-        /// <summary>映像の始まり（hello）を受けるたびに増える。同じ大きさの共有を始め直しても変わる。</summary>
-        public int HelloCount
-        {
-            get
-            {
-#if UNITY_ANDROID && !UNITY_EDITOR
-                return QueryJava<int>("helloCount");
-#else
-                return 0;
-#endif
-            }
-        }
-
-        public void StopShare()
-        {
-#if UNITY_ANDROID && !UNITY_EDITOR
-            SendJava("stopShare");
+            if (Shown) XrScreenJava.Send("leave", Stream);
 #endif
         }
 
@@ -388,10 +274,10 @@ namespace ChatterMascot.Xr
             if (!_resizingWindow) return;
             _resizingWindow = false;
             var points = XrBoardRules.PointsFromMeters(_windowBoard.Value);
-            Debug.Log($"[Mascot] XR screen: requesting window size {points.x}x{points.y}");
+            Debug.Log($"[Mascot] XR screen: requesting window size {points.x}x{points.y} stream={Stream}");
 #if UNITY_ANDROID && !UNITY_EDITOR
             _awaitingSize = true;
-            SendJava("windowSize", points.x, points.y);
+            XrScreenJava.Send("windowSize", Stream, points.x, points.y);
 #endif
         }
 
@@ -425,51 +311,24 @@ namespace ChatterMascot.Xr
             var camera = _origin.Camera;
             if (camera == null) return;
             var toBoard = _position - camera.transform.position;
-            Debug.Log($"[Mascot] XR screen: {what} distance={toBoard.magnitude:F3} " +
+            Debug.Log($"[Mascot] XR screen: {what} stream={Stream} distance={toBoard.magnitude:F3} " +
                       $"elevation={XrBoardRules.Elevation(toBoard):F1} size={Size.x:F3}x{Size.y:F3}");
         }
 
-        /// <summary>覚えている Mac の証明書の指紋を忘れる（Mac を入れ替えたときに繋ぎ直せるようにする）。</summary>
-        public static void ForgetMac()
-        {
 #if UNITY_ANDROID && !UNITY_EDITOR
-            _certToasted = false;
-            try
-            {
-                using (var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
-                using (var activity = player.GetStatic<AndroidJavaObject>("currentActivity"))
-                using (var java = new AndroidJavaClass(JavaClass))
-                {
-                    java.CallStatic("forgetMac", activity);
-                }
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning("[Mascot] XR screen: could not forget the Mac: " + e.Message);
-            }
-#endif
-        }
-
-#if UNITY_ANDROID && !UNITY_EDITOR
-        private static bool _certToasted;
-
-        // 毎フレーム呼ぶ送信用。呼び出しのたびに作らない
-        private static AndroidJavaClass _inputReceiver;
+        private static void Destroy(UnityEngine.Object target) => UnityEngine.Object.Destroy(target);
 
         private int _videoWidth;
         private int _videoHeight;
-        private bool _hasPose;
-        private bool? _dimmingSupported;
-        private float[] _dimmingLevels = Array.Empty<float>();
-        private float _dimmingTarget;
-        private bool _dimmingRunning;
-        private bool _focused = true;
-        private bool _retryNow;
         private CompositionLayer _layer;
         private int _layerId;
         private bool _hasLayerId;
         private GameObject _punch;
         private ShareWindowInfo _window;
+
+        // Surface を受信側へ渡した後。受信側が手放す（wantsSurface）まで、取りに行かない
+        private bool _attached;
+        private float _nextSurfaceAt;
 
         // 離して大きさを送ってから、次の hello が届くまで
         private bool _awaitingSize;
@@ -493,172 +352,78 @@ namespace ChatterMascot.Xr
         private float _handleStrength;
         private Vector2 _handleSign = Vector2.one;
 
-        // マイクの許可は、起動のたびに 1 回しか求めない。ダイアログがフォーカスを奪うと接続が畳まれ、
-        // 繋ぎ直しのたびに Mac が再び求めるので、拒否を覚えておかないとダイアログが繰り返される。
-        // コールバックは別スレッドから来うるので、フラグを立てるだけにする
-        private volatile bool _micGranted;
-        private volatile bool _micDenied;
-        private bool _micAsked;
-        private bool _micDeniedToasted;
-        private bool _micAllowedSent;
-        private bool _micActive;
-        private bool _micIndicator;
+        private bool _micOn;
         private GameObject _micDot;
         private Material _micMaterial;
         private Mesh _micMesh;
 
-        private void OnApplicationFocus(bool hasFocus)
+        /// <summary>印は、マイクを使っているアプリがこの板の上にあるときだけ。</summary>
+        internal void UpdateMic(bool micActive)
         {
-            _focused = hasFocus;
-            if (hasFocus)
+            _micOn = micActive && XrScreenJava.Query<bool>("micIndicator", Stream);
+        }
+
+        /// <summary>
+        /// 受信側の状態を見て、レイヤーと Surface を進める。ポーリングのたびに 1 回呼ぶ。
+        /// </summary>
+        internal void Step()
+        {
+            if (_awaitingFrame && (Time.unscaledTime >= _awaitingFrameUntil || XrScreenJava.Query<bool>("frameShown", Stream)))
             {
-                // 離れている間に値が保たれる保証は無いので、戻ってきたら要求し直す
-                ApplyDimming(_dimmingTarget);
-                _retryNow = true;
-                // 設定アプリで後から許可されることがあるので、戻ってきたら読み直す
-                if (!_micGranted) _micGranted = Permission.HasUserAuthorizedPermission(MicPermission);
+                _awaitingFrame = false;
+                Apply();
+            }
+
+            var hello = XrScreenJava.Query<int>("streamHelloCount", Stream);
+            if (hello != _seenHello)
+            {
+                _seenHello = hello;
+                _helloPending = true;
+            }
+            if (_layer != null && _helloPending) ApplyHello();
+
+            // 解像度が変わったときも、受信側が Surface を手放して求め直す（→ 下で板を作り直す）
+            if (!XrScreenJava.Query<bool>("wantsSurface", Stream)) return;
+            if (Time.unscaledTime < _nextSurfaceAt) return;
+
+            // 受信側が手放した Surface に属する板は、作り直す（姿勢は保たれる）
+            // ★ 作るのは次の回にする。壊した板の重なり順はフレームの終わりまで空かず、同じフレームで作ると
+            //   新しい板が手前の順に置かれて、灰色の板やキャラを覆う
+            if (_attached)
+            {
+                DestroyBoard();
                 return;
             }
-            Receiver("stop");
-            HideBoard();
-        }
 
-        private void OnDestroy()
-        {
-            Receiver("stop");
-            DestroyBoard();
-            DestroyGrey();
-        }
-
-        private IEnumerator Run()
-        {
-            while (true)
+            var width = XrScreenJava.Query<int>("width", Stream);
+            var height = XrScreenJava.Query<int>("height", Stream);
+            if (_layer == null)
             {
-                // 接続先は発見や再ペアリングで、通知なしに変わる。試行のたびに読み直す
-                while (!_focused || !Connected()) yield return _poll;
-
-                _retryNow = false;
-                if (ServerUrl.ToScreenEndpoint(_runner.ServerUrl, out var host, out var port))
-                    yield return Session(host, port);
-
-                Receiver("stop");
-                HideBoard();
-                _micActive = false;
-                _micIndicator = false;
-
-                // ponytail: Mac が待ち受けていない間（共有していない・待機の設定が切れている）は、
-                // 開始を知らせる経路が無いので一定間隔で繋ぎに行く。上げるなら mDNS の広告で開始を知らせる
-                var waited = 0f;
-                while (waited < RetrySeconds && !_retryNow)
-                {
-                    waited += Time.unscaledDeltaTime;
-                    yield return null;
-                }
-            }
-        }
-
-        private bool Connected()
-        {
-            if (_runner == null) _runner = FindFirstObjectByType<MascotRunner>();
-            return _runner != null && _runner.ConnectedOnce;
-        }
-
-        private IEnumerator Session(string host, int port)
-        {
-            using (var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
-            using (var activity = player.GetStatic<AndroidJavaObject>("currentActivity"))
-            using (var java = new AndroidJavaClass(JavaClass))
-            {
-                java.CallStatic("start", activity, host, port);
+                // 作った直後は Surface がまだ無く、取りに行くとエラーログが出る
+                if (BuildBoard(width, height)) _nextSurfaceAt = Time.unscaledTime + SurfacePollSeconds;
+                return;
             }
 
-            var nextApprovalToastAt = 0f;
-            var attached = false;
-            var nextSurfaceAt = 0f;
-            while (_focused)
+            // ★ 板を作ってから Surface を渡すまでの間に、同じ番号の別の大きさの hello が届くことがある。
+            //   古い大きさの板の Surface を新しいデコーダーへ渡すと、板が作ったときの解像度しか映らず切れるので、作り直す
+            if (width != _videoWidth || height != _videoHeight)
             {
-                yield return _poll;
-
-                // 終了の競合で偽の「やめた」を出さないよう、状態より先に読む（切断では先に音が止まる）
-                var micNow = Receiver<bool>("micActive");
-                var state = Receiver<int>("state");
-                if (state == ScreenState.Idle) yield break;
-                if (state == ScreenState.CertMismatch)
-                {
-                    if (!_certToasted)
-                    {
-                        _certToasted = true;
-                        DeviceToast.Show(UiText.For(Application.systemLanguage).XrScreenCertChanged);
-                    }
-                    yield break;
-                }
-
-                UpdateMicState(micNow);
-                RequestMicPermission();
-
-                // トーストは数秒で消えるが Mac のダイアログは答えるまで残るので、いつでも比べられるように出し直す
-                if (state == ScreenState.WaitingApproval && Time.unscaledTime >= nextApprovalToastAt)
-                {
-                    nextApprovalToastAt = Time.unscaledTime + ApprovalToastSeconds;
-                    DeviceToast.Show(UiText.For(Application.systemLanguage).XrScreenApprove(Receiver<string>("confirmCode")));
-                }
-
-                // 映像が無い間は板を出さない（接続と音は保たれる）
-                if (state != ScreenState.Ready && state != ScreenState.Streaming)
-                {
-                    if (_layer != null) HideBoard();
-                    attached = false;
-                    continue;
-                }
-
-                if (_awaitingFrame && (Time.unscaledTime >= _awaitingFrameUntil || Receiver<bool>("frameShown")))
-                {
-                    _awaitingFrame = false;
-                    Apply();
-                }
-
-                var hello = Receiver<int>("helloCount");
-                if (hello != _seenHello)
-                {
-                    _seenHello = hello;
-                    _helloPending = true;
-                }
-                if (_layer != null && _helloPending) ApplyHello();
-
-                // 解像度が変わったときも、受信側が Surface を手放して求め直す（→ 下で板を作り直す）
-                if (!Receiver<bool>("wantsSurface")) continue;
-                if (Time.unscaledTime < nextSurfaceAt) continue;
-
-                // 受信側が手放した Surface に属する板は、作り直す（姿勢は保たれる）
-                // ★ 作るのは次の回にする。壊した板の重なり順はフレームの終わりまで空かず、同じフレームで作ると
-                //   新しい板が手前の順に置かれて、灰色の板やキャラを覆う
-                if (attached)
-                {
-                    DestroyBoard();
-                    attached = false;
-                    continue;
-                }
-
-                if (_layer == null)
-                {
-                    // 作った直後は Surface がまだ無く、取りに行くとエラーログが出る
-                    if (BuildBoard(Receiver<int>("width"), Receiver<int>("height")))
-                        nextSurfaceAt = Time.unscaledTime + SurfacePollSeconds;
-                    continue;
-                }
-                if (!_hasLayerId) _hasLayerId = CompositionLayerManager.TryGetLayerId(_layer, out _layerId);
-                if (!_hasLayerId) continue;
-
-                // 取れるまで呼ぶとエラーログが出るので、間隔を空ける
-                var surface = OpenXRLayerUtility.GetLayerAndroidSurfaceObject(_layerId);
-                if (surface == IntPtr.Zero)
-                {
-                    nextSurfaceAt = Time.unscaledTime + SurfacePollSeconds;
-                    continue;
-                }
-                AttachSurface(surface);
-                attached = true;
+                DestroyBoard();
+                return;
             }
+
+            if (!_hasLayerId) _hasLayerId = CompositionLayerManager.TryGetLayerId(_layer, out _layerId);
+            if (!_hasLayerId) return;
+
+            // 取れるまで呼ぶとエラーログが出るので、間隔を空ける
+            var surface = OpenXRLayerUtility.GetLayerAndroidSurfaceObject(_layerId);
+            if (surface == IntPtr.Zero)
+            {
+                _nextSurfaceAt = Time.unscaledTime + SurfacePollSeconds;
+                return;
+            }
+            XrScreenJava.AttachSurface(Stream, surface, _videoWidth, _videoHeight);
+            _attached = true;
         }
 
         /// <summary>
@@ -668,7 +433,7 @@ namespace ChatterMascot.Xr
         private void ApplyHello()
         {
             _helloPending = false;
-            var info = XrBoardRules.ParseWindow(Receiver<string>("windowInfo"));
+            var info = XrBoardRules.ParseWindow(XrScreenJava.Query<string>("windowInfo", Stream));
             // つまんでいる間は、離した後の返事に任せる。ただし大きさを変えられない共有に替わったら、送っても返事が来ないのでやめる
             if (_resizingWindow && info != null && info.resizable) return;
             var answered = _awaitingSize;
@@ -686,15 +451,15 @@ namespace ChatterMascot.Xr
             if (info.held)
             {
                 _windowBoard = XrBoardRules.MetersFromPoints(info.width, info.height);
-                _awaitingFrame = answered && !Receiver<bool>("frameShown");
+                _awaitingFrame = answered && !XrScreenJava.Query<bool>("frameShown", Stream);
                 _awaitingFrameUntil = Time.unscaledTime + FrameWaitSeconds;
             }
             else
             {
                 var points = XrBoardRules.InitialWindowPoints(_longSide, info.width, info.height);
                 _windowBoard = XrBoardRules.MetersFromPoints(points.x, points.y);
-                Debug.Log($"[Mascot] XR screen: requesting window size {points.x}x{points.y}");
-                SendJava("windowSize", points.x, points.y);
+                Debug.Log($"[Mascot] XR screen: requesting window size {points.x}x{points.y} stream={Stream}");
+                XrScreenJava.Send("windowSize", Stream, points.x, points.y);
             }
             _longSide = Mathf.Max(_windowBoard.Value.x, _windowBoard.Value.y);
             Apply();
@@ -725,7 +490,7 @@ namespace ChatterMascot.Xr
             textures.sourceTexture = TexturesExtension.SourceTextureEnum.AndroidSurface;
             textures.Resolution = new Vector2(width, height);
             textures.CropToAspect = false;
-            layer.Order = -1;
+            layer.Order = _order;
             go.transform.SetPositionAndRotation(_position, _rotation);
             go.SetActive(true);
             _layer = layer;
@@ -739,7 +504,7 @@ namespace ChatterMascot.Xr
             BuildFrame();
             BuildMicDot();
             Apply();
-            Debug.Log($"[Mascot] XR screen: board shown {width}x{height} order={_layer.Order}");
+            Debug.Log($"[Mascot] XR screen: board shown stream={Stream} {width}x{height} order={_layer.Order}");
             LogPose("board placed");
             return true;
         }
@@ -779,48 +544,6 @@ namespace ChatterMascot.Xr
             _micMesh = XrWalkAreaView.BuildRingMesh(0f, 1f);
             _micDot = XrWalkAreaView.BuildFlat("ScreenBoardMicDot", _micMesh, _micMaterial);
             _micDot.SetActive(false);
-        }
-
-        // 印は、マイクを使っているアプリがこの板の上にあるときだけ。無いときは通知だけにする
-        private void UpdateMicState(bool active)
-        {
-            if (active != _micActive)
-            {
-                _micActive = active;
-                var text = UiText.For(Application.systemLanguage);
-                DeviceToast.Show(active ? text.XrMicOn : text.XrMicOff);
-            }
-            _micIndicator = active && Receiver<bool>("micIndicator");
-        }
-
-        private void BridgeMic()
-        {
-            if (_micGranted && !_micAllowedSent)
-            {
-                _micAllowedSent = true;
-                using (var java = new AndroidJavaClass(JavaClass)) java.CallStatic("setMicAllowed", true);
-            }
-
-            if (_micDenied && !_micDeniedToasted)
-            {
-                _micDeniedToasted = true;
-                DeviceToast.Show(UiText.For(Application.systemLanguage).XrMicPermissionDenied);
-            }
-        }
-
-        // 許可の確認は 1 実行につき 1 回だけ。JNI を毎フレーム呼ばないよう、セッションの監視から呼ぶ
-        private void RequestMicPermission()
-        {
-            if (_micGranted || _micAsked || !_focused || !Receiver<bool>("micRequested")) return;
-            _micAsked = true;
-            var callbacks = new PermissionCallbacks();
-            callbacks.PermissionGranted += _ => _micGranted = true;
-            callbacks.PermissionDenied += _ =>
-            {
-                Debug.LogWarning("[Mascot] XR screen: microphone permission was denied");
-                _micDenied = true;
-            };
-            Permission.RequestUserPermission(MicPermission, callbacks);
         }
 
         // 板の姿勢と大きさの反映先は、ここ一箇所にそろえる
@@ -914,15 +637,13 @@ namespace ChatterMascot.Xr
                 rect, Vector2.zero, Vector2.one, TextAnchor.UpperCenter, GreyTitleFontSize, GreyTitleColor);
         }
 
-        // 光とハンドルは、カーソルがこのフレームで板を指していたかで、ここで一度だけ決める
-        private void LateUpdate()
+        /// <summary>
+        /// 光とハンドルは、カーソルがこのフレームで板を指していたかで、ここで一度だけ決める。
+        /// マイクの印もここで出し入れする。フレームの終わりに 1 回呼ぶ。
+        /// </summary>
+        internal void Tick()
         {
-            BridgeMic();
-            if (_micDot != null)
-            {
-                var micVisible = _micActive && _micIndicator;
-                if (micVisible != _micDot.activeSelf) _micDot.SetActive(micVisible);
-            }
+            if (_micDot != null && _micOn != _micDot.activeSelf) _micDot.SetActive(_micOn);
 
             var pointed = _layer != null && _hoveredFrame == Time.frameCount;
             var near = false;
@@ -952,7 +673,8 @@ namespace ChatterMascot.Xr
             _frameMaterial.SetFloat("_Handle", _handleStrength);
         }
 
-        private void HideBoard()
+        /// <summary>板を畳む。レイヤー・灰色の板・ウインドウの状態をすべて手放す。</summary>
+        internal void Remove()
         {
             _windowBoard = null;
             _window = null;
@@ -984,6 +706,7 @@ namespace ChatterMascot.Xr
             if (_layer != null) Destroy(_layer.gameObject);
             _layer = null;
             _hasLayerId = false;
+            _attached = false;
             _dragPart = BoardPart.None;
             CancelResize();
             _hoveredFrame = -1;
@@ -1005,161 +728,6 @@ namespace ChatterMascot.Xr
             Destroy(_punch.GetComponent<Renderer>().sharedMaterial);
             Destroy(_punch);
             _punch = null;
-        }
-
-        private bool ProbeDimming()
-        {
-            var supported = false;
-            try
-            {
-                supported = OpenXRRuntime.IsExtensionEnabled(XrSeeThroughBlendFeature.DimmingExtension)
-                    && !ARCameraFeature.TryGetGlobalDimmingLevel().status.IsError();
-                if (supported)
-                {
-                    var levels = ARCameraFeature.TryGetSupportedDimmingLevels(Allocator.Temp);
-                    if (!levels.status.IsError())
-                    {
-                        _dimmingLevels = levels.value.ToArray();
-                        levels.value.Dispose();
-                    }
-                }
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning("[Mascot] XR screen: could not check dimming support: " + e.Message);
-            }
-            Debug.Log($"[Mascot] XR screen: dimming supported={supported} levels={string.Join(", ", Array.ConvertAll(_dimmingLevels, l => l.ToString("F4")))}");
-            return supported;
-        }
-
-        private void ApplyDimming(float level)
-        {
-            if (!DimmingSupported) return;
-            _dimmingTarget = level;
-            if (_dimmingRunning) return;
-            _dimmingRunning = true;
-            StartCoroutine(ApplyDimmingRun());
-        }
-
-        // ランタイムによっては、部屋を透かすモードの間は減光の要求を無視する。OPAQUE の間に届けた値は、戻しても残る。
-        // OPAQUE の途中で値を変えると届かないことがあるので、次の値は、今の値を届けて戻してから要求する
-        private IEnumerator ApplyDimmingRun()
-        {
-            var level = _dimmingTarget;
-            var held = false;
-            var retried = false;
-            RequestDimming(level);
-            yield return WaitForDimming(level, DimmingDirectSeconds);
-
-            // 戻した後にも値は変わる（システムが上書きする）。点滅を繰り返さないよう、掛け直しは 1 回だけ
-            while (level == _dimmingTarget)
-            {
-                if (!DimmingReached(level, out _))
-                {
-                    held = true;
-                    XrSeeThroughBlendFeature.HoldOpaque(true);
-                    yield return WaitForDimming(level, DimmingHoldSeconds);
-                    XrSeeThroughBlendFeature.HoldOpaque(false);
-                }
-                yield return new WaitForSecondsRealtime(DimmingSettleSeconds);
-                if (retried || DimmingReached(level, out _)) break;
-                retried = true;
-            }
-
-            DimmingReached(level, out var current);
-            Debug.Log($"[Mascot] XR screen: dimming requested={level:F2} current={current:F2} heldOpaque={held} retried={retried}");
-            _dimmingRunning = level != _dimmingTarget;
-            if (_dimmingRunning) StartCoroutine(ApplyDimmingRun());
-        }
-
-        private IEnumerator WaitForDimming(float level, float seconds)
-        {
-            var deadline = Time.unscaledTime + seconds;
-            while (Time.unscaledTime < deadline && !DimmingReached(level, out _)) yield return null;
-        }
-
-        private static void RequestDimming(float level)
-        {
-            // セッションを畳む途中では例外になりうる。減光の失敗で後始末を止めない
-            try
-            {
-                var status = ARCameraFeature.TryRequestGlobalDimmingLevel(level);
-                if (status.IsError()) Debug.LogWarning($"[Mascot] XR screen: dimming request failed: {status.statusCode}");
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning("[Mascot] XR screen: dimming request failed: " + e.Message);
-            }
-        }
-
-        private bool DimmingReached(float level, out float current)
-        {
-            current = 0f;
-            try
-            {
-                var result = ARCameraFeature.TryGetGlobalDimmingLevel();
-                if (result.status.IsError()) return false;
-                current = result.value;
-                return XrBoardRules.DimmingReached(current, level, _dimmingLevels);
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning("[Mascot] XR screen: could not read the dimming level: " + e.Message);
-                return false;
-            }
-        }
-
-        private static void AttachSurface(IntPtr surface)
-        {
-            var cls = AndroidJNI.FindClass(JniClass);
-            if (cls == IntPtr.Zero)
-            {
-                Debug.LogError("[Mascot] XR screen: ScreenReceiver class not found");
-                return;
-            }
-            try
-            {
-                var method = AndroidJNI.GetStaticMethodID(cls, "attachSurface", "(Ljava/lang/Object;)V");
-                var args = new jvalue[1];
-                args[0].l = surface;
-                AndroidJNI.CallStaticVoidMethod(cls, method, args);
-            }
-            finally
-            {
-                AndroidJNI.DeleteLocalRef(cls);
-            }
-        }
-
-        private static void Receiver(string method)
-        {
-            using (var java = new AndroidJavaClass(JavaClass)) java.CallStatic(method);
-        }
-
-        private static void SendJava(string method, params object[] args)
-        {
-            if (_inputReceiver == null) _inputReceiver = new AndroidJavaClass(JavaClass);
-            _inputReceiver.CallStatic(method, args);
-        }
-
-        private static T QueryJava<T>(string method)
-        {
-            if (_inputReceiver == null) _inputReceiver = new AndroidJavaClass(JavaClass);
-            return _inputReceiver.CallStatic<T>(method);
-        }
-
-        private static T Receiver<T>(string method)
-        {
-            using (var java = new AndroidJavaClass(JavaClass)) return java.CallStatic<T>(method);
-        }
-
-        /// <summary><c>ScreenReceiver</c> の状態定数。</summary>
-        private static class ScreenState
-        {
-            public const int Idle = 0;
-            public const int WaitingApproval = 2;
-            public const int Ready = 3;
-            public const int Streaming = 4;
-            public const int CertMismatch = 5;
         }
 #endif
     }

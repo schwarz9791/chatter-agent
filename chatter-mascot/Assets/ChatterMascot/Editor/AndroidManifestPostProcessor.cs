@@ -21,7 +21,7 @@ namespace ChatterMascot.EditorTools
     ///   Hand Tracking Subsystem の feature が有効なときにしかマニフェストへ書かない。
     ///
     /// ★ <b><c>RECORD_AUDIO</c> もここで足す。</b> Mac の会議アプリへマイクの音を渡すために使う。
-    ///   実行時の許可は、Mac に求められた最初の1回に XrScreenBoard が取る。
+    ///   実行時の許可は、Mac に求められた最初の1回に XrScreenLink が取る。
     ///
     /// ★ <b>なぜ <c>Assets/Plugins/Android/AndroidManifest.xml</c> を静的に置かないか。</b>
     ///   XR 向けパッケージも、同じマニフェストへ同じフック

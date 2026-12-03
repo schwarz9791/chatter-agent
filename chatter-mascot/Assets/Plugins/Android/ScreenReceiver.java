@@ -18,6 +18,7 @@ import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.Surface;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
@@ -34,9 +35,13 @@ import java.security.MessageDigest;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.net.ssl.KeyManagerFactory;
@@ -60,10 +65,11 @@ import javax.security.auth.x500.X500Principal;
  *
  * Mac は承認するまで何も送らない。承認の後の最初のフレーム（種別は問わない）を承認の合図とし、
  * ここから音とマイクの制御が映像の有無に関わらず届く。映像は hello（種別 0）で始まり、種別 10 で終わる。
- * hello は映像の開始と解像度の変化のたびに何度でも届き、接続は映像が無い間も保たれる。
+ * hello は番号ごとに、映像の開始と解像度の変化のたびに何度でも届き、接続は映像が無い間も保たれる。
  *
- * 映像の最初の hello の後は Surface が渡るまでセッションのスレッドを止める。その間に届く映像はソケットに溜まり、
- * Mac 側のキューが背圧を引き受ける。
+ * 映像は番号（stream）ごとに、読み取りスレッドが入力待ちの列へ積み、番号ごとの入力スレッドが Surface を待って
+ * デコーダーを作り、列を入力する。読み取りスレッドは Surface やデコーダーを待たないので、ほかの映像と音は止まらない。
+ * 列が溢れたら捨て、次のキーフレームから積み直す。
  */
 public final class ScreenReceiver {
     public static final int IDLE = 0;
@@ -86,6 +92,8 @@ public final class ScreenReceiver {
     private static final long APPROVAL_NOTICE_MS = 1000;
     private static final long SURFACE_TIMEOUT_MS = 15000;
     private static final long OUTPUT_POLL_US = 10000;
+    // 番号ごとの入力待ちの列の上限。デコーダーが動いている間だけ効かせる
+    private static final int MAX_PENDING_FRAMES = 60;
     private static final int MAX_FRAME = 16 * 1024 * 1024;
     private static final int AUDIO_SAMPLE_RATE = 48000;
     private static final int AUDIO_CHANNELS = 2;
@@ -126,6 +134,7 @@ public final class ScreenReceiver {
     private static volatile boolean micAllowed;
     // 入力欄が開いている間は、キーを Mac へ送らず入力欄に渡す
     private static volatile boolean typing;
+    private static volatile int keyStream;
     // 一覧を求めている間は、繋ぎ直した接続でも承認の直後に求め直す
     private static volatile boolean listWanted;
     // 一覧の版。接続をまたいでも重ならないよう、全体で数える
@@ -150,20 +159,35 @@ public final class ScreenReceiver {
         return s == null ? IDLE : s.currentState();
     }
 
-    public static int width() {
+    // 映像がある番号（hello を受け、映像の終わりがまだ）を小さい順に。無ければ空
+    public static int[] streams() {
         Session s = current;
-        return s == null ? 0 : s.width;
+        if (s == null) return new int[0];
+        ArrayList<Integer> ids = new ArrayList<Integer>(s.streams.keySet());
+        int[] out = new int[ids.size()];
+        for (int i = 0; i < out.length; i++) out[i] = ids.get(i);
+        return out;
     }
 
-    public static int height() {
+    private static Session.Stream stream(int id) {
         Session s = current;
-        return s == null ? 0 : s.height;
+        return s == null ? null : s.streams.get(id);
+    }
+
+    public static int width(int stream) {
+        Session.Stream st = stream(stream);
+        return st == null ? 0 : st.width;
+    }
+
+    public static int height(int stream) {
+        Session.Stream st = stream(stream);
+        return st == null ? 0 : st.height;
     }
 
     // 板の Surface を渡す必要があるか。新しい映像が Surface を待っている間だけ true
-    public static boolean wantsSurface() {
+    public static boolean wantsSurface(int stream) {
         Session s = current;
-        return s != null && s.wantsSurface();
+        return s != null && s.wantsSurface(stream);
     }
 
     public static boolean micRequested() {
@@ -171,9 +195,9 @@ public final class ScreenReceiver {
         return s != null && !s.stopped && s.micRequested;
     }
 
-    public static boolean micIndicator() {
+    public static boolean micIndicator(int stream) {
         Session s = current;
-        return s != null && s.micIndicator;
+        return s != null && s.micIndicators.contains(stream);
     }
 
     public static boolean micActive() {
@@ -193,19 +217,19 @@ public final class ScreenReceiver {
     }
 
     // 板の中身への操作。位置は映像の上の比（左上が 0、右下が 1）。映像が無い間は捨てる
-    public static void pointer(float x, float y, int buttons) {
+    public static void pointer(int stream, float x, float y, int buttons) {
         Session s = current;
-        if (s != null) s.enqueuePointer(x, y, buttons);
+        if (s != null) s.enqueuePointer(stream, x, y, buttons);
     }
 
-    public static void scroll(float x, float y, float dx, float dy) {
+    public static void scroll(int stream, float x, float y, float dx, float dy) {
         Session s = current;
-        if (s != null) s.enqueueScroll(x, y, dx, dy);
+        if (s != null) s.enqueueScroll(stream, x, y, dx, dy);
     }
 
-    public static void leave() {
+    public static void leave(int stream) {
         Session s = current;
-        if (s != null) s.enqueueLeave();
+        if (s != null) s.enqueueLeave(stream);
     }
 
     // Mac のアプリとウインドウの一覧（JSON）。まだ届いていなければ null。接続が変われば無くなる
@@ -236,32 +260,50 @@ public final class ScreenReceiver {
         if (s != null) s.enqueueCommand(KIND_OPEN_APP, "{\"app\":" + JSONObject.quote(app) + "}");
     }
 
-    /** 種別 0 を受けるたびに増える。セッションを跨いでも戻らない。 */
+    /** どの番号でも、種別 0 を受けるたびに増える。セッションを跨いでも戻らない。 */
     public static int helloCount() {
         return helloCounter.get();
     }
 
-    // 共有しているウインドウの大きさ（ポイント）を Mac へ頼む
-    public static void windowSize(int w, int h) {
-        Session s = current;
-        if (s != null) s.enqueueCommand(KIND_WINDOW_SIZE, "{\"width\":" + w + ",\"height\":" + h + "}");
+    // その番号の hello の数。無い番号は 0
+    public static int streamHelloCount(int stream) {
+        Session.Stream st = stream(stream);
+        return st == null ? 0 : st.helloCount;
     }
 
-    // 最後の hello の window（JSON）。ディスプレイの共有・映像が無い間は null
-    public static String windowInfo() {
+    // 共有しているウインドウの大きさ（ポイント）を Mac へ頼む
+    public static void windowSize(int stream, int w, int h) {
         Session s = current;
-        return s != null ? s.windowInfo : null;
+        if (s != null) s.enqueueCommand(KIND_WINDOW_SIZE, "{\"stream\":" + stream + ",\"width\":" + w + ",\"height\":" + h + "}");
+    }
+
+    // 最後の hello の window（JSON）。無い番号・ディスプレイの共有は null
+    public static String windowInfo(int stream) {
+        Session.Stream st = stream(stream);
+        return st == null ? null : st.windowInfo;
     }
 
     // 今のデコーダーが 1 枚でも描いたか。解像度の変わる hello を受けてから、新しいデコーダーが描くまでは false
-    public static boolean frameShown() {
-        Session s = current;
-        return s != null && s.frameShown;
+    public static boolean frameShown(int stream) {
+        Session.Stream st = stream(stream);
+        return st != null && st.frameShown;
     }
 
-    public static void stopShare() {
+    // その共有だけをやめる
+    public static void stopShare(int stream) {
+        Session s = current;
+        if (s != null) s.enqueueCommand(KIND_STOP_SHARE, "{\"stream\":" + stream + "}");
+    }
+
+    // 全部の共有をやめる（本文なし）
+    public static void stopAllShares() {
         Session s = current;
         if (s != null) s.enqueueCommand(KIND_STOP_SHARE, "");
+    }
+
+    // キーの送り先の板の番号。0 は無し
+    public static void setKeyStream(int stream) {
+        keyStream = stream;
     }
 
     public static void setTyping(boolean value) {
@@ -288,9 +330,10 @@ public final class ScreenReceiver {
         if (s != null) s.releaseAllKeys();
     }
 
-    public static void attachSurface(Object surface) {
+    // width / height は板を作ったときの映像の大きさ。今の大きさと違えば受けない（その板は作り直される）
+    public static void attachSurface(int stream, Object surface, int width, int height) {
         Session s = current;
-        if (s != null) s.attach((Surface) surface);
+        if (s != null) s.attach(stream, (Surface) surface, width, height);
     }
 
     public static void forgetMac(Context ctx) {
@@ -330,6 +373,7 @@ public final class ScreenReceiver {
 
     private static final class InputOp {
         final int kind;
+        final int stream;
         final float x;
         final float y;
         final int buttons;
@@ -341,8 +385,9 @@ public final class ScreenReceiver {
         boolean down;
         String json = "";
 
-        InputOp(int kind, float x, float y, int buttons, boolean transition, float dx, float dy) {
+        InputOp(int kind, int stream, float x, float y, int buttons, boolean transition, float dx, float dy) {
             this.kind = kind;
+            this.stream = stream;
             this.x = x;
             this.y = y;
             this.buttons = buttons;
@@ -352,13 +397,13 @@ public final class ScreenReceiver {
         }
 
         static InputOp command(int kind, String json) {
-            InputOp op = new InputOp(kind, 0f, 0f, 0, false, 0f, 0f);
+            InputOp op = new InputOp(kind, 0, 0f, 0f, 0, false, 0f, 0f);
             op.json = json;
             return op;
         }
 
-        static InputOp key(int code, boolean down) {
-            InputOp op = new InputOp(KIND_KEY, 0f, 0f, 0, false, 0f, 0f);
+        static InputOp key(int stream, int code, boolean down) {
+            InputOp op = new InputOp(KIND_KEY, stream, 0f, 0f, 0, false, 0f, 0f);
             op.code = code;
             op.down = down;
             return op;
@@ -371,6 +416,7 @@ public final class ScreenReceiver {
         final int port;
         Session previous;
         final Thread thread = new Thread(this, "ScreenReceiver");
+        // 全番号の Surface の受け渡しを守る
         final Object surfaceLock = new Object();
 
         volatile boolean stopped;
@@ -378,24 +424,20 @@ public final class ScreenReceiver {
         volatile long handshakeEndMs;
         // 承認済み（最初のフレームが届いた）
         volatile boolean approved;
-        // hello を受けて、映像の終わりをまだ受けていない
-        volatile boolean video;
+        // 映像がある番号（hello を受け、映像の終わりをまだ受けていない）。小さい順
+        final ConcurrentSkipListMap<Integer, Stream> streams = new ConcurrentSkipListMap<Integer, Stream>();
         volatile boolean mismatch;
-        volatile int width;
-        volatile int height;
         volatile Socket raw;
         volatile SSLSocket tls;
-        volatile MediaCodec codec;
         volatile MediaCodec audioCodec;
         volatile boolean audioDisabled;
         volatile boolean micRequested;
-        volatile boolean micIndicator;
+        // マイクの印を出す板の番号。差し替えるだけで中身は変えない
+        volatile Set<Integer> micIndicators = new HashSet<Integer>();
         volatile boolean micRunning;
         volatile boolean micDisabled;
         volatile String windowList;
         volatile int listVersion;
-        volatile String windowInfo;
-        volatile boolean frameShown;
         final Object micLock = new Object();
         final Object writeLock = new Object();
         final Object inputLock = new Object();
@@ -407,11 +449,53 @@ public final class ScreenReceiver {
         Thread micThread;
         MicRun micRun;
 
-        Surface surface;
         String candidateFingerprint;
-        Thread outputThread;
         Thread audioThread;
         AudioTrack audioTrack;
+
+        // 番号ごとの映像。入力スレッドがデコーダーと Surface の寿命を持つ
+        final class Stream {
+            final int id;
+            final Thread thread;
+            // queue・configGen・builtGen・target*・configAt・dropping・overflowLogged を守る
+            final Object lock = new Object();
+            final ArrayDeque<byte[]> queue = new ArrayDeque<byte[]>();
+            volatile int configGen = 1;
+            int builtGen;
+            int targetWidth;
+            int targetHeight;
+            long configAt = System.currentTimeMillis();
+            boolean dropping;
+            boolean overflowLogged;
+            volatile boolean closed;
+            // 公開する大きさ。古いデコーダーを手放した後に変わる
+            volatile int width;
+            volatile int height;
+            volatile String windowInfo;
+            volatile boolean frameShown;
+            volatile int helloCount;
+            // 以下 2 つは surfaceLock が守る
+            Surface surface;
+            boolean awaitingSurface;
+            // 入力スレッドだけが書く
+            volatile MediaCodec codec;
+            Thread outputThread;
+
+            Stream(int id, int w, int h) {
+                this.id = id;
+                this.targetWidth = w;
+                this.targetHeight = h;
+                this.width = w;
+                this.height = h;
+                this.thread = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        runStream(Stream.this);
+                    }
+                }, "ScreenReceiverStream-" + id);
+                thread.setDaemon(true);
+            }
+        }
 
         Session(Context context, String host, int port, Session previous) {
             this.context = context;
@@ -428,6 +512,8 @@ public final class ScreenReceiver {
             if (s == CONNECTING && end > 0 && !approved && System.currentTimeMillis() - end > APPROVAL_NOTICE_MS) {
                 return WAITING_APPROVAL;
             }
+            // 承認の後は、映像が 1 つでもあるかで決まる
+            if (approved && (s == CONNECTED || s == STREAMING)) return streams.isEmpty() ? CONNECTED : STREAMING;
             return s;
         }
 
@@ -436,16 +522,20 @@ public final class ScreenReceiver {
             Log.i(TAG, LOG + "state " + STATE_NAMES[next]);
         }
 
-        void attach(Surface s) {
+        // ★ 板を作ってから渡すまでの間に、別の大きさの hello が届くことがある。板の Surface は作ったときの解像度の範囲しか
+        //   映さないので、大きさの違う板の Surface は受けない
+        void attach(int id, Surface s, int w, int h) {
             synchronized (surfaceLock) {
-                if (surface == null) surface = s;
+                Stream st = streams.get(id);
+                if (st != null && st.awaitingSurface && st.surface == null && st.width == w && st.height == h) st.surface = s;
                 surfaceLock.notifyAll();
             }
         }
 
-        boolean wantsSurface() {
+        boolean wantsSurface(int id) {
             synchronized (surfaceLock) {
-                return !stopped && state == READY && surface == null;
+                Stream st = streams.get(id);
+                return !stopped && st != null && st.awaitingSurface && st.surface == null;
             }
         }
 
@@ -463,6 +553,7 @@ public final class ScreenReceiver {
             }, "ScreenReceiverClose");
             closer.setDaemon(true);
             closer.start();
+            for (Stream st : streams.values()) wake(st);
             synchronized (surfaceLock) {
                 surfaceLock.notifyAll();
             }
@@ -476,34 +567,34 @@ public final class ScreenReceiver {
         }
 
         // 位置だけの更新は最新へ畳み、ボタンの変わり目・離れたは落とさない。スクロールは同じ位置なら足し合わせる
-        void enqueuePointer(float x, float y, int buttons) {
-            if (!ready() || !finite(x, y)) return;
+        void enqueuePointer(int id, float x, float y, int buttons) {
+            if (!ready(id) || !finite(x, y)) return;
             synchronized (inputLock) {
                 boolean transition = buttons != queuedButtons;
                 queuedButtons = buttons;
                 int n = inputQueue.size();
                 if (!transition && n > 0) {
                     InputOp last = inputQueue.get(n - 1);
-                    if (last.kind == KIND_POINTER && !last.transition) inputQueue.remove(n - 1);
+                    if (last.kind == KIND_POINTER && last.stream == id && !last.transition) inputQueue.remove(n - 1);
                 }
-                inputQueue.add(new InputOp(KIND_POINTER, x, y, buttons, transition, 0f, 0f));
+                inputQueue.add(new InputOp(KIND_POINTER, id, x, y, buttons, transition, 0f, 0f));
                 inputLock.notifyAll();
             }
         }
 
-        void enqueueScroll(float x, float y, float dx, float dy) {
-            if (!ready() || !finite(x, y) || !finite(dx, dy)) return;
+        void enqueueScroll(int id, float x, float y, float dx, float dy) {
+            if (!ready(id) || !finite(x, y) || !finite(dx, dy)) return;
             synchronized (inputLock) {
                 int n = inputQueue.size();
                 if (n > 0) {
                     InputOp last = inputQueue.get(n - 1);
-                    if (last.kind == KIND_SCROLL && last.x == x && last.y == y) {
+                    if (last.kind == KIND_SCROLL && last.stream == id && last.x == x && last.y == y) {
                         last.dx += dx;
                         last.dy += dy;
                         return;
                     }
                 }
-                inputQueue.add(new InputOp(KIND_SCROLL, x, y, 0, false, dx, dy));
+                inputQueue.add(new InputOp(KIND_SCROLL, id, x, y, 0, false, dx, dy));
                 inputLock.notifyAll();
             }
         }
@@ -517,22 +608,26 @@ public final class ScreenReceiver {
             }
         }
 
-        void enqueueLeave() {
-            if (!ready()) return;
+        void enqueueLeave(int id) {
+            if (!ready(id)) return;
             synchronized (inputLock) {
                 int n = inputQueue.size();
-                if (n > 0 && inputQueue.get(n - 1).kind == KIND_LEAVE) return;
-                inputQueue.add(new InputOp(KIND_LEAVE, 0f, 0f, 0, false, 0f, 0f));
+                if (n > 0) {
+                    InputOp last = inputQueue.get(n - 1);
+                    if (last.kind == KIND_LEAVE && last.stream == id) return;
+                }
+                inputQueue.add(new InputOp(KIND_LEAVE, id, 0f, 0f, 0, false, 0f, 0f));
                 inputLock.notifyAll();
             }
         }
 
         // キーは畳まず、落とさない（押下か解放が消えると Mac でキーが押されたまま残る）
         boolean pressKey(int code) {
+            int id = keyStream;
             synchronized (inputLock) {
-                if (!ready()) return false;
+                if (!ready(id)) return false;
                 heldKeys.add(code);
-                inputQueue.add(InputOp.key(code, true));
+                inputQueue.add(InputOp.key(id, code, true));
                 inputLock.notifyAll();
                 return true;
             }
@@ -541,8 +636,8 @@ public final class ScreenReceiver {
         boolean repeatKey(int code) {
             synchronized (inputLock) {
                 if (!heldKeys.contains(code)) return false;
-                if (ready()) {
-                    inputQueue.add(InputOp.key(code, true));
+                if (live()) {
+                    inputQueue.add(InputOp.key(keyStream, code, true));
                     inputLock.notifyAll();
                 }
                 return true;
@@ -552,8 +647,8 @@ public final class ScreenReceiver {
         boolean releaseKey(int code) {
             synchronized (inputLock) {
                 if (!heldKeys.remove(code)) return false;
-                if (ready()) {
-                    inputQueue.add(InputOp.key(code, false));
+                if (live()) {
+                    inputQueue.add(InputOp.key(keyStream, code, false));
                     inputLock.notifyAll();
                 }
                 return true;
@@ -563,16 +658,22 @@ public final class ScreenReceiver {
         void releaseAllKeys() {
             synchronized (inputLock) {
                 if (heldKeys.isEmpty()) return;
-                if (ready()) {
-                    for (int code : heldKeys) inputQueue.add(InputOp.key(code, false));
+                if (live()) {
+                    for (int code : heldKeys) inputQueue.add(InputOp.key(keyStream, code, false));
                     inputLock.notifyAll();
                 }
                 heldKeys.clear();
             }
         }
 
-        boolean ready() {
-            return video && !stopped;
+        // 映像がある番号か
+        boolean ready(int id) {
+            return streams.containsKey(id) && !stopped;
+        }
+
+        // どれかの映像がある
+        boolean live() {
+            return !streams.isEmpty() && !stopped;
         }
 
         static boolean finite(float a, float b) {
@@ -618,11 +719,13 @@ public final class ScreenReceiver {
         static byte[] inputFrame(InputOp op) {
             String json = "";
             if (op.kind == KIND_POINTER) {
-                json = String.format(Locale.ROOT, "{\"x\":%.5f,\"y\":%.5f,\"buttons\":%d}", op.x, op.y, op.buttons);
+                json = String.format(Locale.ROOT, "{\"stream\":%d,\"x\":%.5f,\"y\":%.5f,\"buttons\":%d}", op.stream, op.x, op.y, op.buttons);
             } else if (op.kind == KIND_SCROLL) {
-                json = String.format(Locale.ROOT, "{\"x\":%.5f,\"y\":%.5f,\"dx\":%.6f,\"dy\":%.6f}", op.x, op.y, op.dx, op.dy);
+                json = String.format(Locale.ROOT, "{\"stream\":%d,\"x\":%.5f,\"y\":%.5f,\"dx\":%.6f,\"dy\":%.6f}", op.stream, op.x, op.y, op.dx, op.dy);
+            } else if (op.kind == KIND_LEAVE) {
+                json = String.format(Locale.ROOT, "{\"stream\":%d}", op.stream);
             } else if (op.kind == KIND_KEY) {
-                json = String.format(Locale.ROOT, "{\"code\":%d,\"down\":%b}", op.code, op.down);
+                json = String.format(Locale.ROOT, "{\"stream\":%d,\"code\":%d,\"down\":%b}", op.stream, op.code, op.down);
             } else {
                 json = op.json;
             }
@@ -680,7 +783,7 @@ public final class ScreenReceiver {
                 closeQuietly(tls);
                 joinMic();
                 releaseAudio();
-                releaseCodec();
+                releaseStreams();
                 closeQuietly(raw);
                 closeQuietly(tls);
                 int last = mismatch ? CERT_MISMATCH : IDLE;
@@ -720,14 +823,13 @@ public final class ScreenReceiver {
                 if (kind == 0) {
                     onHello(body);
                 } else if (kind == 1) {
-                    // 映像の終わりの後に残った分は捨てる
-                    if (codec != null) feed(body);
+                    onVideo(body);
                 } else if (kind == 3) {
                     onAudio(body);
                 } else if (kind == KIND_MIC_CONTROL) {
                     onMicControl(body);
                 } else if (kind == KIND_VIDEO_END) {
-                    onVideoEnd();
+                    onVideoEnd(body);
                 } else if (kind == KIND_WINDOW_LIST) {
                     windowList = new String(body, StandardCharsets.UTF_8);
                     listVersion = listVersions.incrementAndGet();
@@ -845,7 +947,12 @@ public final class ScreenReceiver {
             if (!approved) return;
             try {
                 JSONObject json = new JSONObject(new String(body, "UTF-8"));
-                micIndicator = json.optBoolean("indicator", false);
+                HashSet<Integer> marks = new HashSet<Integer>();
+                JSONArray arr = json.optJSONArray("indicator");
+                if (arr != null) {
+                    for (int i = 0; i < arr.length(); i++) marks.add(arr.getInt(i));
+                }
+                micIndicators = marks;
                 micRequested = json.optBoolean("on", false);
             } catch (Exception e) {
                 Log.w(TAG, LOG + "bad mic control: " + e);
@@ -1057,64 +1164,197 @@ public final class ScreenReceiver {
 
         void onHello(byte[] body) throws Exception {
             JSONObject json = new JSONObject(new String(body, "UTF-8"));
+            int id = json.getInt("stream");
             int w = json.getInt("width");
             int h = json.getInt("height");
-            if (w <= 0 || h <= 0) throw new IOException("bad hello size");
+            if (id <= 0 || w <= 0 || h <= 0) throw new IOException("bad hello");
 
             // 同じ大きさの hello でも window は変わるので、早い返りより先に読む。
             // 件数の変化を見た側が対応する window を読めるよう、件数は window の後に増やす
             JSONObject win = json.optJSONObject("window");
-            windowInfo = win != null ? win.toString() : null;
-            // 件数の変化を見た側が、作り直す前の描画を「描いた」と取り違えないよう、件数より先に下ろす
-            if (w != width || h != height) frameShown = false;
-            helloCounter.incrementAndGet();
+            String info = win != null ? win.toString() : null;
 
-            if (codec != null) {
-                // 同じ大きさなら、デコーダーを保つ（直後にキーフレームが来る）
-                if (w == width && h == height) return;
-                // ★ 解像度が変わったら、Surface も新しく受ける。板の Surface は作ったときの解像度の範囲しか映らず、
-                //   それを超える映像は右と下が切れて、残りが引き伸ばされる
-                releaseCodec();
+            Stream st = streams.get(id);
+            if (st == null) {
+                st = new Stream(id, w, h);
+                st.windowInfo = info;
+                streams.put(id, st);
+                Log.i(TAG, LOG + "stream " + id + " started " + w + "x" + h);
+                st.thread.start();
+            } else {
+                st.windowInfo = info;
+                synchronized (st.lock) {
+                    // 同じ大きさなら、デコーダーを保つ（直後にキーフレームが来る）
+                    if (w != st.targetWidth || h != st.targetHeight) {
+                        // 件数の変化を見た側が、作り直す前の描画を「描いた」と取り違えないよう、件数より先に下ろす
+                        st.frameShown = false;
+                        st.targetWidth = w;
+                        st.targetHeight = h;
+                        st.configAt = System.currentTimeMillis();
+                        st.configGen++;
+                        st.queue.clear();
+                        st.dropping = false;
+                        st.lock.notifyAll();
+                    }
+                }
                 synchronized (surfaceLock) {
-                    surface = null;
+                    surfaceLock.notifyAll();
                 }
             }
+            st.helloCount++;
+            helloCounter.incrementAndGet();
+        }
 
-            width = w;
-            height = h;
-            video = true;
-            setState(READY);
+        // 先頭 4 バイトが番号。入力待ちの列に積むだけで、デコーダーも Surface も待たない
+        void onVideo(byte[] body) {
+            if (body.length < 4) return;
+            int id = ((body[0] & 0xFF) << 24) | ((body[1] & 0xFF) << 16) | ((body[2] & 0xFF) << 8) | (body[3] & 0xFF);
+            Stream st = streams.get(id);
+            if (st == null) return;
+            byte[] au = Arrays.copyOfRange(body, 4, body.length);
+            synchronized (st.lock) {
+                if (st.dropping) {
+                    if (!hasIdr(au)) return;
+                    st.dropping = false;
+                }
+                // Surface を待つ間は捨てない。捨てると次のキーフレームまで板に何も映らない（待ちは SURFACE_TIMEOUT_MS まで）
+                if (st.builtGen == st.configGen && st.queue.size() >= MAX_PENDING_FRAMES) {
+                    // ponytail: Mac にキーフレームを求める種別が無いので、次のキーフレーム（最大 KEYFRAME_INTERVAL 秒）まで板が止まる
+                    st.queue.clear();
+                    st.dropping = true;
+                    if (!st.overflowLogged) {
+                        st.overflowLogged = true;
+                        Log.w(TAG, LOG + "stream " + id + " input queue overflow, waiting for a keyframe");
+                    }
+                    return;
+                }
+                st.queue.add(au);
+                st.lock.notifyAll();
+            }
+        }
 
-            Surface s;
-            long deadline = System.currentTimeMillis() + SURFACE_TIMEOUT_MS;
+        static boolean hasIdr(byte[] d) {
+            for (int i = 0; i + 3 < d.length; i++) {
+                if (d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 1) {
+                    if ((d[i + 3] & 0x1F) == 5) return true;
+                    i += 2;
+                }
+            }
+            return false;
+        }
+
+        // その番号の映像だけを畳む。接続と音、ほかの番号は保つ。
+        // 板が先に無くならないよう、デコーダーを手放してから番号を消す
+        void onVideoEnd(byte[] body) throws Exception {
+            int id = new JSONObject(new String(body, "UTF-8")).getInt("stream");
+            Stream st = streams.get(id);
+            if (st == null) return;
+            closeStream(st);
+            streams.remove(id);
+            Log.i(TAG, LOG + "stream " + id + " ended");
+        }
+
+        void wake(Stream st) {
+            synchronized (st.lock) {
+                st.lock.notifyAll();
+            }
             synchronized (surfaceLock) {
-                while (surface == null && !stopped) {
-                    long left = deadline - System.currentTimeMillis();
-                    if (left <= 0) throw new IOException("no surface");
+                surfaceLock.notifyAll();
+            }
+        }
+
+        // 入力スレッドの後始末（デコーダーの解放）まで待つ
+        void closeStream(Stream st) {
+            st.closed = true;
+            wake(st);
+            try {
+                st.thread.join();
+            } catch (InterruptedException ignored) {
+            }
+        }
+
+        void releaseStreams() {
+            for (Stream st : streams.values()) closeStream(st);
+            streams.clear();
+        }
+
+        // 番号ごとの入力スレッド。Surface を待ってデコーダーを作り、列のフレームを入力する。
+        // 読み取りスレッドを止めないため、待ちはすべてここで受ける
+        void runStream(Stream st) {
+            try {
+                while (true) {
+                    byte[] au = null;
+                    int gen = 0;
+                    synchronized (st.lock) {
+                        while (!stopped && !st.closed && st.configGen == st.builtGen && st.queue.isEmpty()) st.lock.wait();
+                        if (stopped || st.closed) return;
+                        if (st.configGen != st.builtGen) gen = st.configGen;
+                        else au = st.queue.poll();
+                    }
+                    if (au == null) configure(st, gen);
+                    else feed(st, au);
+                }
+            } catch (Exception e) {
+                if (!stopped && !st.closed) {
+                    Log.w(TAG, LOG + "stream " + st.id + " decoder failed: " + e);
+                    // 映像が止まっていると読み取り側は失敗に気づけないので、畳んで繋ぎ直しに任せる
+                    halt();
+                }
+            } finally {
+                releaseDecoder(st);
+                synchronized (surfaceLock) {
+                    st.surface = null;
+                    st.awaitingSurface = false;
+                }
+            }
+        }
+
+        // 新しい設定（hello の大きさ）に合わせてデコーダーを作り直す。大きさを公開するのは古いデコーダーを手放した後
+        void configure(Stream st, int gen) throws Exception {
+            int w;
+            int h;
+            long at;
+            synchronized (st.lock) {
+                w = st.targetWidth;
+                h = st.targetHeight;
+                at = st.configAt;
+            }
+            releaseDecoder(st);
+            // ★ 解像度が変わったら、Surface も新しく受ける。板の Surface は作ったときの解像度の範囲しか映らず、
+            //   それを超える映像は右と下が切れて、残りが引き伸ばされる。
+            //   求めるのを見た側が新しい大きさで板を作れるよう、大きさを先に公開する
+            synchronized (surfaceLock) {
+                st.surface = null;
+                st.width = w;
+                st.height = h;
+                st.awaitingSurface = true;
+            }
+
+            Surface s = null;
+            boolean timedOut = false;
+            synchronized (surfaceLock) {
+                while (st.surface == null && !stopped && !st.closed && st.configGen == gen) {
+                    long left = at + SURFACE_TIMEOUT_MS - System.currentTimeMillis();
+                    if (left <= 0) {
+                        timedOut = true;
+                        break;
+                    }
                     surfaceLock.wait(left);
                 }
-                s = surface;
+                if (st.configGen == gen && !st.closed) s = st.surface;
             }
-            if (stopped) return;
-            createCodec(s, w, h);
-            setState(STREAMING);
-        }
-
-        // 映像だけを畳む。接続と音は保つ。Surface は板と一緒に無くなるので、次の映像で新しく受ける
-        void onVideoEnd() {
-            if (!video) return;
-            video = false;
-            windowInfo = null;
-            releaseCodec();
+            if (timedOut) throw new IOException("no surface");
+            if (s == null || stopped) return;
+            createCodec(st, s, w, h);
+            synchronized (st.lock) {
+                st.builtGen = gen;
+            }
             synchronized (surfaceLock) {
-                surface = null;
+                st.awaitingSurface = false;
             }
-            width = 0;
-            height = 0;
-            setState(CONNECTED);
         }
 
-        void createCodec(Surface s, int w, int h) throws Exception {
+        void createCodec(final Stream st, Surface s, int w, int h) throws Exception {
             final MediaCodec c = MediaCodec.createDecoderByType("video/avc");
             // デコーダーが受け付けない大きさ（極端に小さいウインドウなど）で作ると失敗して繋ぎ直しを繰り返すので、
             // 受け付ける範囲に寄せて作る。実際の大きさはストリームの SPS で決まる
@@ -1130,49 +1370,50 @@ public final class ScreenReceiver {
             format.setInteger("vendor.qti-ext-dec-picture-order.enable", 1);
             // 文字の多い画面のキーフレームは大きい。入らないと繋ぎ直しを繰り返す
             format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, Math.max(w * h, cw * ch));
-            Log.i(TAG, LOG + "decoder " + c.getName() + (cw != w || ch != h ? " configured " + cw + "x" + ch + " for " + w + "x" + h : ""));
-            codec = c;
+            Log.i(TAG, LOG + "stream " + st.id + " decoder " + c.getName() + (cw != w || ch != h ? " configured " + cw + "x" + ch + " for " + w + "x" + h : ""));
+            st.codec = c;
             c.configure(format, s, null, 0);
             c.start();
             // 映像は止まることがあるので、次のフレームが来なくても描けるように出力を別のスレッドで取る
             Thread t = new Thread(new Runnable() {
                 @Override
                 public void run() {
-                    render(c);
+                    render(st, c);
                 }
-            }, "ScreenReceiverOutput");
+            }, "ScreenReceiverOutput-" + st.id);
             t.setDaemon(true);
-            outputThread = t;
+            st.outputThread = t;
             t.start();
         }
 
-        void render(MediaCodec c) {
+        void render(Stream st, MediaCodec c) {
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             boolean firstFrameLogged = false;
             try {
-                while (codec == c) {
+                while (st.codec == c) {
                     int idx = c.dequeueOutputBuffer(info, OUTPUT_POLL_US);
                     if (idx < 0) continue;
                     c.releaseOutputBuffer(idx, true);
                     if (!firstFrameLogged) {
                         firstFrameLogged = true;
-                        frameShown = true;
-                        Log.i(TAG, LOG + "first frame rendered");
+                        st.frameShown = true;
+                        Log.i(TAG, LOG + "stream " + st.id + " first frame rendered");
                     }
                 }
             } catch (IllegalStateException e) {
-                if (stopped) return;
+                if (stopped || st.closed) return;
                 // 映像が止まっていると入力側は失敗に気づけないので、ここで畳んで繋ぎ直しに任せる
-                Log.w(TAG, LOG + "decoder failed: " + e);
+                Log.w(TAG, LOG + "stream " + st.id + " decoder failed: " + e);
                 halt();
             }
         }
 
-        void releaseCodec() {
-            MediaCodec c = codec;
+        // 入力スレッドからだけ呼ぶ
+        void releaseDecoder(Stream st) {
+            MediaCodec c = st.codec;
             if (c == null) return;
-            codec = null;
-            Thread t = outputThread;
+            st.codec = null;
+            Thread t = st.outputThread;
             if (t != null) {
                 try {
                     t.join();
@@ -1189,15 +1430,17 @@ public final class ScreenReceiver {
             }
         }
 
-        void feed(byte[] data) {
-            while (!stopped) {
-                int idx = codec.dequeueInputBuffer(10000);
+        void feed(Stream st, byte[] data) throws Exception {
+            MediaCodec c = st.codec;
+            int gen = st.builtGen;
+            while (!stopped && !st.closed && st.configGen == gen) {
+                int idx = c.dequeueInputBuffer(10000);
                 if (idx >= 0) {
-                    ByteBuffer b = codec.getInputBuffer(idx);
+                    ByteBuffer b = c.getInputBuffer(idx);
                     b.clear();
                     b.put(data);
-                    codec.queueInputBuffer(idx, 0, data.length, System.nanoTime() / 1000, 0);
-                    break;
+                    c.queueInputBuffer(idx, 0, data.length, System.nanoTime() / 1000, 0);
+                    return;
                 }
             }
         }

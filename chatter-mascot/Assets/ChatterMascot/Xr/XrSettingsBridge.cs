@@ -42,7 +42,7 @@ namespace ChatterMascot.Xr
         private XROrigin _origin;
         private XrGrab _grab;
         private XrWalk _walk;
-        private XrScreenBoard _board;
+        private XrScreenLink _screens;
         private XrPlaneWires _planeWires;
 
         private XrSettingsPanel _panel;
@@ -87,13 +87,13 @@ namespace ChatterMascot.Xr
 
         private MascotRunner _runner;
 
-        public void Begin(VrmStage stage, XROrigin origin, XrGrab grab, XrWalk walk, XrScreenBoard board, XrPlaneWires planeWires)
+        public void Begin(VrmStage stage, XROrigin origin, XrGrab grab, XrWalk walk, XrScreenLink screens, XrPlaneWires planeWires)
         {
             _stage = stage;
             _origin = origin;
             _grab = grab;
             _walk = walk;
-            _board = board;
+            _screens = screens;
             _planeWires = planeWires;
             // ★ XR で端末の言語を読むのはここだけ（→ UiText.For）
             _context.Text = UiText.For(Application.systemLanguage);
@@ -110,10 +110,10 @@ namespace ChatterMascot.Xr
             var shareGo = new GameObject("XR Share Panel");
             shareGo.SetActive(false);
             _sharePanel = shareGo.AddComponent<XrSharePanel>();
-            _sharePanel.WindowChosen += _board.ShareWindow;
-            _sharePanel.AppOpenRequested += _board.OpenApp;
+            _sharePanel.WindowChosen += _screens.ShareWindow;
+            _sharePanel.AppOpenRequested += _screens.OpenApp;
             _sharePanel.Closed += OnSharePanelClosed;
-            _sharePanel.OpenCancelled += () => _board.RequestWindowList(true);
+            _sharePanel.OpenCancelled += () => _screens.RequestWindowList(true);
 
             _gear = BuildIconButton("XR Settings Gear", "SettingsIcon", "⚙", XrMenuRules.InvokerHitRadiusMeters, out _gearCollider);
             _palmButton = BuildIconButton("XR Palm Menu Button", "SettingsIcon", "⚙", XrMenuRules.PalmHitRadius, out _palmButtonCollider);
@@ -128,7 +128,7 @@ namespace ChatterMascot.Xr
             //   ここで一度だけ直接伝える（→ HandleSetting の Walk の case も同様に直接伝える）
             var startSettings = host != null ? host.Current : MascotSettings.Defaults;
             _walk.SetEnabled(startSettings.Walk);
-            _board.SetDimming(startSettings.XrDimming);
+            _screens.SetDimming(startSettings.XrDimming);
             _planeWires.SetVisible(startSettings.XrShowPlanes);
         }
 
@@ -148,8 +148,8 @@ namespace ChatterMascot.Xr
             WatchMotionClips();
             WatchAssetSync();
             WatchKeyboard();
-            if (_board != null) _board.SetTyping(_keyboard != null);
-            if (_sharePanel.IsOpen) _sharePanel.Refresh(_board.Link, _board.WindowListVersion, _board.HelloCount, Time.unscaledTime, () => _board.WindowList);
+            if (_screens != null) _screens.SetTyping(_keyboard != null);
+            if (_sharePanel.IsOpen) _sharePanel.Refresh(_screens.Link, _screens.WindowListVersion, _screens.HelloCount, Time.unscaledTime, () => _screens.WindowList);
         }
 
         private bool AnyPanelOpen => _panel.IsOpen || _sharePanel.IsOpen;
@@ -347,7 +347,7 @@ namespace ChatterMascot.Xr
                     OpenPanel();
                     break;
                 case Target.PalmShareButton:
-                    if (_board.Link == ShareLink.Sharing) _board.StopShare();
+                    if (_screens.Link == ShareLink.Sharing) _screens.StopAllShares();
                     else OpenSharePanel();
                     break;
             }
@@ -389,13 +389,13 @@ namespace ChatterMascot.Xr
         private void OpenSharePanel()
         {
             _panel.Close();
-            _board.RequestWindowList(true);
+            _screens.RequestWindowList(true);
             _sharePanel.Open(_origin.Camera.transform, _context.Text);
         }
 
         private void OnSharePanelClosed()
         {
-            _board.RequestWindowList(false);
+            _screens.RequestWindowList(false);
         }
 
         private void OpenPanel()
@@ -418,7 +418,7 @@ namespace ChatterMascot.Xr
         private void OnSettingsChangedExternally(MascotSettings previous, MascotSettings next)
         {
             _walk.SetEnabled(next.Walk);
-            if (previous.XrDimming != next.XrDimming) _board.SetDimming(next.XrDimming);
+            if (previous.XrDimming != next.XrDimming) _screens.SetDimming(next.XrDimming);
             if (previous.XrShowPlanes != next.XrShowPlanes) _planeWires.SetVisible(next.XrShowPlanes);
             // ★ 大きさが外から変わったら実際の縮尺も追いつかせる。保存は不要（既に next が確定値）
             if (previous.XrHeight != next.XrHeight) RescaleTo(next.XrHeight);
@@ -436,8 +436,8 @@ namespace ChatterMascot.Xr
         {
             var host = MascotSettingsHost.Instance;
             _context.Settings = host != null ? host.Current : MascotSettings.Defaults;
-            _context.XrDimmingSupported = _board.DimmingSupported;
-            _context.XrScreenAvailable = _board.enabled;
+            _context.XrDimmingSupported = _screens.DimmingSupported;
+            _context.XrScreenAvailable = _screens.enabled;
             _context.XrPlanesAvailable = _planeWires.Available;
 
             var realCm = _stage.RealHeightCm;
@@ -576,7 +576,7 @@ namespace ChatterMascot.Xr
                     var next = current.WithXrDimming(SettingsMapping.Parse(value, current.XrDimming));
                     host.Apply(next);
                     // ★ Apply は自分起点の変更なので ChangedExternally が来ない。ここで直接伝える
-                    _board.SetDimming(next.XrDimming);
+                    _screens.SetDimming(next.XrDimming);
                     Refresh();
                     return;
                 }
@@ -625,7 +625,7 @@ namespace ChatterMascot.Xr
                     return;
 
                 case SettingKeys.ResetScreenPosition:
-                    _board.ResetPosition();
+                    _screens.ResetPosition();
                     Refresh();
                     return;
 
@@ -774,11 +774,11 @@ namespace ChatterMascot.Xr
             host.Apply(next);
             // ★ Apply は自分起点の変更なので ChangedExternally が来ない。ここで直接伝える
             _walk.SetEnabled(next.Walk);
-            _board.SetDimming(next.XrDimming);
+            _screens.SetDimming(next.XrDimming);
             _planeWires.SetVisible(next.XrShowPlanes);
             RescaleTo(next.XrHeight);
             _grab.ResetPosition();
-            XrScreenBoard.ForgetMac();
+            XrScreenLink.ForgetMac();
 
             Refresh();
         }
@@ -821,7 +821,7 @@ namespace ChatterMascot.Xr
         /// <summary>共有している間は、押すと止まることが分かる絵にする。</summary>
         private void UpdateShareIcon()
         {
-            var link = _board.Link;
+            var link = _screens.Link;
             if (link == _palmShareLink) return;
             _palmShareLink = link;
 

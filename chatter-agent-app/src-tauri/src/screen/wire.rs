@@ -1,6 +1,6 @@
 //! 画面の配信の線上の形と、エンコード・配信の定数。
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 pub const HELLO: u8 = 0;
 pub const VIDEO: u8 = 1;
@@ -13,7 +13,7 @@ pub const POINTER: u8 = 6;
 pub const SCROLL: u8 = 7;
 pub const LEAVE: u8 = 8;
 pub const KEY: u8 = 9;
-/// ChatterAgent → クライアント。共有が終わっても接続は残るときに送る（本文なし）。
+/// ChatterAgent → クライアント。映像ごとに、その共有が終わっても接続は残るときに送る（本文は `{"stream":N}`）。
 pub const VIDEO_END: u8 = 10;
 /// ChatterAgent → クライアント。共有できるウインドウの一覧（または許可が無いこと）。
 pub const WINDOWS: u8 = 11;
@@ -21,7 +21,7 @@ pub const WINDOWS: u8 = 11;
 pub const LIST_REQUEST: u8 = 12;
 /// クライアント → ChatterAgent。指したウインドウの共有を始める。
 pub const SHARE_WINDOW: u8 = 13;
-/// クライアント → ChatterAgent。今の共有をやめる。
+/// クライアント → ChatterAgent。共有をやめる。本文が空なら全部、`{"stream":N}` ならその共有だけ。
 pub const STOP_SHARE: u8 = 14;
 /// クライアント → ChatterAgent。指したアプリを開き、出たウインドウの共有を始める。
 pub const OPEN_APP: u8 = 15;
@@ -38,7 +38,7 @@ pub const MAX_PIXELS: u64 = 1920 * 1200;
 pub const FPS: i32 = 30;
 pub const BITRATE: i32 = 8_000_000;
 pub const KEYFRAME_INTERVAL_SECS: f64 = 10.0;
-/// 詰まったときに古い映像を持ち続けないための上限。
+/// 詰まったときに古い映像を持ち続けないための上限。映像ごと。
 pub const QUEUE_LIMIT: usize = 6;
 /// 送れずに溜まった音は、遅れて届けるより古い方から捨てる。AAC の 1 フレームは約 21 ミリ秒。
 pub const AUDIO_QUEUE_LIMIT: usize = 10;
@@ -155,14 +155,38 @@ pub fn revert_due(held: (f64, f64), previous_poll: Option<(f64, f64)>, seen: (f6
     size_differs(held, seen) && previous_poll.is_some_and(|p| !size_differs(p, seen))
 }
 
-/// 種別 16 の本文。幅・高さが有限の正の数のときだけ受け、上限へ切り詰める。
-pub fn parse_window_size(body: &[u8]) -> Option<(f64, f64)> {
+/// 本文の `stream`。`u32` に収まる整数のときだけ。
+pub fn stream_of(v: &serde_json::Value) -> Option<u32> {
+    u32::try_from(v.get("stream")?.as_u64()?).ok()
+}
+
+/// 種別 16 の本文。番号と、幅・高さ。幅・高さが有限の正の数のときだけ受け、上限へ切り詰める。
+pub fn parse_window_size(body: &[u8]) -> Option<(u32, (f64, f64))> {
     let v: serde_json::Value = serde_json::from_slice(body).ok()?;
     let number = |key: &str| v.get(key)?.as_f64().filter(|n| n.is_finite() && *n > 0.0);
     Some((
-        number("width")?.min(MAX_WINDOW_POINTS.0),
-        number("height")?.min(MAX_WINDOW_POINTS.1),
+        stream_of(&v)?,
+        (
+            number("width")?.min(MAX_WINDOW_POINTS.0),
+            number("height")?.min(MAX_WINDOW_POINTS.1),
+        ),
     ))
+}
+
+/// 種別 14 の本文が指す共有。
+#[derive(Debug, PartialEq)]
+pub enum StopShare {
+    All,
+    One(u32),
+}
+
+/// 本文が空なら全部、番号があればその共有。読めない本文は `None`（何もしない）。
+pub fn parse_stop_share(body: &[u8]) -> Option<StopShare> {
+    if body.is_empty() {
+        return Some(StopShare::All);
+    }
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    stream_of(&v).map(StopShare::One)
 }
 
 /// hello の `window`。ウインドウの共有のときだけ付く。
@@ -177,8 +201,8 @@ pub struct WindowInfo {
     pub title: String,
 }
 
-pub fn hello_json(width: u32, height: u32, window: Option<&WindowInfo>) -> String {
-    let mut hello = serde_json::json!({ "width": width, "height": height });
+pub fn hello_json(stream: u32, width: u32, height: u32, window: Option<&WindowInfo>) -> String {
+    let mut hello = serde_json::json!({ "stream": stream, "width": width, "height": height });
     if let Some(w) = window {
         hello["window"] = serde_json::json!({
             "width": w.width,
@@ -192,6 +216,26 @@ pub fn hello_json(width: u32, height: u32, window: Option<&WindowInfo>) -> Strin
     hello.to_string()
 }
 
+/// 映像の終わりの本文。
+pub fn video_end_json(stream: u32) -> String {
+    serde_json::json!({ "stream": stream }).to_string()
+}
+
+/// マイクの本文。`indicator` は印を出す板の番号。
+pub fn mic_json(on: bool, indicator: &[u32]) -> String {
+    serde_json::json!({ "on": on, "indicator": indicator }).to_string()
+}
+
+/// 種別 1 のフレーム全体。本文の先頭に番号が付く。
+pub fn video_frame(stream: u32, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(9 + data.len());
+    out.extend_from_slice(&((data.len() + 4) as u32).to_be_bytes());
+    out.push(VIDEO);
+    out.extend_from_slice(&stream.to_be_bytes());
+    out.extend_from_slice(data);
+    out
+}
+
 pub struct Frame {
     pub data: Vec<u8>,
     pub keyframe: bool,
@@ -202,30 +246,27 @@ pub enum Outgoing {
     /// 種別と本文。
     Control(u8, Vec<u8>),
     Audio(Vec<u8>),
-    Video(Frame),
+    /// 映像の番号とフレーム。
+    Video(u32, Frame),
 }
 
-/// 視聴者ごとの送信待ち。P フレームだけが欠けた列を渡さないよう、捨てたらキーフレームまで待つ。
-pub struct SendQueue {
+/// 映像 1 本ぶんの待ち。
+struct VideoQueue {
     frames: VecDeque<Frame>,
-    audio: VecDeque<Vec<u8>>,
-    control: VecDeque<(u8, Vec<u8>)>,
     waiting_keyframe: bool,
     needs_keyframe: bool,
 }
 
-impl SendQueue {
-    pub fn new() -> Self {
-        SendQueue {
+impl VideoQueue {
+    fn new() -> Self {
+        VideoQueue {
             frames: VecDeque::new(),
-            audio: VecDeque::new(),
-            control: VecDeque::new(),
             waiting_keyframe: true,
             needs_keyframe: false,
         }
     }
 
-    pub fn push(&mut self, f: Frame) {
+    fn push(&mut self, f: Frame) {
         if f.keyframe {
             self.waiting_keyframe = false;
         } else if self.waiting_keyframe {
@@ -242,6 +283,39 @@ impl SendQueue {
         self.frames.push_back(f);
     }
 
+    fn reset(&mut self) {
+        self.frames.clear();
+        self.waiting_keyframe = true;
+        self.needs_keyframe = true;
+    }
+}
+
+/// 視聴者ごとの送信待ち。P フレームだけが欠けた列を渡さないよう、映像ごとに、捨てたらキーフレームまで待つ。
+pub struct SendQueue {
+    videos: BTreeMap<u32, VideoQueue>,
+    /// 次に映像を取り出すときに、ここ以降の番号から探す。番号を順に回して、1 本が帯域を占めないようにする。
+    next_video: u32,
+    audio: VecDeque<Vec<u8>>,
+    control: VecDeque<(u8, Vec<u8>)>,
+}
+
+impl SendQueue {
+    pub fn new() -> Self {
+        SendQueue {
+            videos: BTreeMap::new(),
+            next_video: 0,
+            audio: VecDeque::new(),
+            control: VecDeque::new(),
+        }
+    }
+
+    pub fn push(&mut self, stream: u32, f: Frame) {
+        self.videos
+            .entry(stream)
+            .or_insert_with(VideoQueue::new)
+            .push(f);
+    }
+
     pub fn push_audio(&mut self, frame: Vec<u8>) {
         if self.audio.len() >= AUDIO_QUEUE_LIMIT {
             self.audio.pop_front();
@@ -254,14 +328,20 @@ impl SendQueue {
         self.control.push_back((kind, body));
     }
 
-    /// 映像の列を切り替える前に呼ぶ。古い映像を捨て、次のキーフレームから出し直す。
-    pub fn reset_video(&mut self) {
-        self.frames.clear();
-        self.waiting_keyframe = true;
-        self.needs_keyframe = true;
+    /// その番号の映像を切り替える前に呼ぶ。古い映像を捨て、次のキーフレームから出し直す。
+    pub fn reset_video(&mut self, stream: u32) {
+        self.videos
+            .entry(stream)
+            .or_insert_with(VideoQueue::new)
+            .reset();
     }
 
-    /// 音は映像より先に出す。
+    /// その番号の映像を、待ちごと手放す。
+    pub fn remove_video(&mut self, stream: u32) {
+        self.videos.remove(&stream);
+    }
+
+    /// 制御 → 音 → 映像の順。音は映像より先に出す。
     pub fn pop(&mut self) -> Option<Outgoing> {
         if let Some((kind, body)) = self.control.pop_front() {
             return Some(Outgoing::Control(kind, body));
@@ -269,12 +349,24 @@ impl SendQueue {
         if let Some(a) = self.audio.pop_front() {
             return Some(Outgoing::Audio(a));
         }
-        self.frames.pop_front().map(Outgoing::Video)
+        let ready = |(_, q): &(&u32, &VideoQueue)| !q.frames.is_empty();
+        let stream = self
+            .videos
+            .range(self.next_video..)
+            .chain(self.videos.range(..self.next_video))
+            .find(ready)
+            .map(|(s, _)| *s)?;
+        self.next_video = stream.saturating_add(1);
+        let frame = self.videos.get_mut(&stream)?.frames.pop_front()?;
+        Some(Outgoing::Video(stream, frame))
     }
 
-    /// 読んだら下ろす。
-    pub fn take_needs_keyframe(&mut self) -> bool {
-        std::mem::take(&mut self.needs_keyframe)
+    /// 読んだら下ろす。キーフレームを求め直す番号の一覧。
+    pub fn take_needs_keyframe(&mut self) -> Vec<u32> {
+        self.videos
+            .iter_mut()
+            .filter_map(|(s, q)| std::mem::take(&mut q.needs_keyframe).then_some(*s))
+            .collect()
     }
 }
 
@@ -284,7 +376,14 @@ mod tests {
 
     fn video(o: Option<Outgoing>) -> Option<Frame> {
         match o {
-            Some(Outgoing::Video(f)) => Some(f),
+            Some(Outgoing::Video(_, f)) => Some(f),
+            _ => None,
+        }
+    }
+
+    fn video_of(o: Option<Outgoing>) -> Option<(u32, Frame)> {
+        match o {
+            Some(Outgoing::Video(s, f)) => Some((s, f)),
             _ => None,
         }
     }
@@ -299,6 +398,10 @@ mod tests {
     #[test]
     fn frame_layout() {
         assert_eq!(frame(VIDEO, &[9, 8]), vec![0, 0, 0, 2, 1, 9, 8]);
+        assert_eq!(
+            video_frame(0x0102_0304, &[9, 8]),
+            vec![0, 0, 0, 6, 1, 1, 2, 3, 4, 9, 8]
+        );
         assert_eq!(frame(KEEPALIVE, &[]), vec![0, 0, 0, 0, 2]);
     }
 
@@ -350,10 +453,10 @@ mod tests {
     #[test]
     fn queue_starts_at_a_keyframe() {
         let mut q = SendQueue::new();
-        q.push(f(false));
+        q.push(1, f(false));
         assert!(q.pop().is_none());
-        q.push(f(true));
-        q.push(f(false));
+        q.push(1, f(true));
+        q.push(1, f(false));
         assert!(video(q.pop()).unwrap().keyframe);
         assert!(!video(q.pop()).unwrap().keyframe);
     }
@@ -361,19 +464,19 @@ mod tests {
     #[test]
     fn overflow_drops_until_next_keyframe() {
         let mut q = SendQueue::new();
-        q.push(f(true));
+        q.push(1, f(true));
         for _ in 0..QUEUE_LIMIT - 1 {
-            q.push(f(false));
+            q.push(1, f(false));
         }
-        assert!(!q.take_needs_keyframe());
-        q.push(f(false));
+        assert!(q.take_needs_keyframe().is_empty());
+        q.push(1, f(false));
         assert!(q.pop().is_none());
-        assert!(q.take_needs_keyframe());
-        assert!(!q.take_needs_keyframe());
-        q.push(f(false));
+        assert_eq!(q.take_needs_keyframe(), [1]);
+        assert!(q.take_needs_keyframe().is_empty());
+        q.push(1, f(false));
         assert!(q.pop().is_none());
-        q.push(f(true));
-        q.push(f(false));
+        q.push(1, f(true));
+        q.push(1, f(false));
         assert!(video(q.pop()).unwrap().keyframe);
         assert!(!video(q.pop()).unwrap().keyframe);
     }
@@ -381,12 +484,12 @@ mod tests {
     #[test]
     fn overflow_keeps_an_incoming_keyframe() {
         let mut q = SendQueue::new();
-        q.push(f(true));
+        q.push(1, f(true));
         for _ in 0..QUEUE_LIMIT - 1 {
-            q.push(f(false));
+            q.push(1, f(false));
         }
-        q.push(f(true));
-        assert!(!q.take_needs_keyframe());
+        q.push(1, f(true));
+        assert!(q.take_needs_keyframe().is_empty());
         assert!(video(q.pop()).unwrap().keyframe);
         assert!(q.pop().is_none());
     }
@@ -394,7 +497,7 @@ mod tests {
     #[test]
     fn audio_goes_out_before_video() {
         let mut q = SendQueue::new();
-        q.push(f(true));
+        q.push(1, f(true));
         q.push_audio(vec![1]);
         q.push_audio(vec![2]);
         assert!(matches!(q.pop(), Some(Outgoing::Audio(a)) if a == [1]));
@@ -406,11 +509,11 @@ mod tests {
     #[test]
     fn audio_overflow_drops_the_oldest_and_leaves_video_alone() {
         let mut q = SendQueue::new();
-        q.push(f(true));
+        q.push(1, f(true));
         for i in 0..AUDIO_QUEUE_LIMIT as u8 + 3 {
             q.push_audio(vec![i]);
         }
-        assert!(!q.take_needs_keyframe());
+        assert!(q.take_needs_keyframe().is_empty());
         for i in 3..AUDIO_QUEUE_LIMIT as u8 + 3 {
             assert!(matches!(q.pop(), Some(Outgoing::Audio(a)) if a == [i]));
         }
@@ -420,7 +523,7 @@ mod tests {
     #[test]
     fn control_goes_out_first_in_order() {
         let mut q = SendQueue::new();
-        q.push(f(true));
+        q.push(1, f(true));
         q.push_audio(vec![1]);
         q.push_control(MIC, vec![9]);
         q.push_control(HELLO, vec![8]);
@@ -433,15 +536,15 @@ mod tests {
     #[test]
     fn reset_video_drops_frames_and_waits_for_a_keyframe() {
         let mut q = SendQueue::new();
-        q.push(f(true));
-        q.push(f(false));
-        q.reset_video();
+        q.push(1, f(true));
+        q.push(1, f(false));
+        q.reset_video(1);
         assert!(q.pop().is_none());
-        assert!(q.take_needs_keyframe());
-        assert!(!q.take_needs_keyframe());
-        q.push(f(false));
+        assert_eq!(q.take_needs_keyframe(), [1]);
+        assert!(q.take_needs_keyframe().is_empty());
+        q.push(1, f(false));
         assert!(q.pop().is_none());
-        q.push(f(true));
+        q.push(1, f(true));
         assert!(video(q.pop()).unwrap().keyframe);
     }
 
@@ -511,26 +614,38 @@ mod tests {
     #[test]
     fn window_size_is_validated_and_clamped() {
         let p = |s: &str| parse_window_size(s.as_bytes());
-        assert_eq!(p(r#"{"width":800,"height":600.5}"#), Some((800.0, 600.5)));
         assert_eq!(
-            p(r#"{"width":99999,"height":99999}"#),
-            Some((3200.0, 2130.0))
+            p(r#"{"stream":2,"width":800,"height":600.5}"#),
+            Some((2, (800.0, 600.5)))
         );
-        assert_eq!(p(r#"{"width":0,"height":600}"#), None);
-        assert_eq!(p(r#"{"width":800,"height":-1}"#), None);
-        assert_eq!(p(r#"{"width":"800","height":600}"#), None);
-        assert_eq!(p(r#"{"width":null,"height":600}"#), None);
-        assert_eq!(p(r#"{"width":800}"#), None);
-        assert_eq!(p(r#"{"width":NaN,"height":600}"#), None);
-        assert_eq!(p(r#"{"width":1e999,"height":600}"#), None);
+        assert_eq!(
+            p(r#"{"stream":1,"width":99999,"height":99999}"#),
+            Some((1, (3200.0, 2130.0)))
+        );
+        assert_eq!(p(r#"{"width":800,"height":600}"#), None);
+        assert_eq!(p(r#"{"stream":"1","width":800,"height":600}"#), None);
+        assert_eq!(p(r#"{"stream":-1,"width":800,"height":600}"#), None);
+        assert_eq!(p(r#"{"stream":1.5,"width":800,"height":600}"#), None);
+        assert_eq!(p(r#"{"stream":4294967296,"width":800,"height":600}"#), None);
+        assert_eq!(p(r#"{"stream":1,"width":0,"height":600}"#), None);
+        assert_eq!(p(r#"{"stream":1,"width":800,"height":-1}"#), None);
+        assert_eq!(p(r#"{"stream":1,"width":"800","height":600}"#), None);
+        assert_eq!(p(r#"{"stream":1,"width":null,"height":600}"#), None);
+        assert_eq!(p(r#"{"stream":1,"width":800}"#), None);
+        assert_eq!(p(r#"{"stream":1,"width":NaN,"height":600}"#), None);
+        assert_eq!(p(r#"{"stream":1,"width":1e999,"height":600}"#), None);
         assert_eq!(p("not json"), None);
         assert_eq!(p("[800,600]"), None);
     }
 
     #[test]
     fn hello_has_window_only_for_window_shares() {
-        let plain: serde_json::Value = serde_json::from_str(&hello_json(1920, 1200, None)).unwrap();
-        assert_eq!(plain, serde_json::json!({"width":1920,"height":1200}));
+        let plain: serde_json::Value =
+            serde_json::from_str(&hello_json(3, 1920, 1200, None)).unwrap();
+        assert_eq!(
+            plain,
+            serde_json::json!({"stream":3,"width":1920,"height":1200})
+        );
         let info = WindowInfo {
             width: 1280,
             height: 800,
@@ -539,7 +654,7 @@ mod tests {
             app: "Safari".into(),
             title: "a \"quoted\" \\ title".into(),
         };
-        let hello = hello_json(1920, 1200, Some(&info));
+        let hello = hello_json(3, 1920, 1200, Some(&info));
         let v: serde_json::Value = serde_json::from_str(&hello).unwrap();
         assert_eq!(v["window"]["width"], 1280);
         assert_eq!(v["window"]["resizable"], true);
@@ -547,6 +662,7 @@ mod tests {
         assert_eq!(v["window"]["app"], "Safari");
         assert_eq!(v["window"]["title"], "a \"quoted\" \\ title");
         assert_eq!(v["width"], 1920);
+        assert_eq!(v["stream"], 3);
     }
 
     #[test]
@@ -556,5 +672,83 @@ mod tests {
         assert!(!revert_due(held, Some((850.0, 600.0)), (900.0, 600.0)));
         assert!(revert_due(held, Some((900.0, 600.0)), (900.0, 600.0)));
         assert!(!revert_due(held, Some((800.5, 600.0)), (800.5, 600.0)));
+    }
+
+    #[test]
+    fn streams_wait_for_their_own_keyframe() {
+        let mut q = SendQueue::new();
+        q.push(1, f(true));
+        q.push(2, f(false));
+        assert_eq!(video_of(q.pop()).unwrap().0, 1);
+        assert!(q.pop().is_none());
+        q.push(2, f(true));
+        assert_eq!(video_of(q.pop()).unwrap().0, 2);
+    }
+
+    #[test]
+    fn overflow_and_reset_affect_only_their_stream() {
+        let mut q = SendQueue::new();
+        q.push(1, f(true));
+        q.push(2, f(true));
+        for _ in 0..QUEUE_LIMIT {
+            q.push(1, f(false));
+        }
+        assert_eq!(q.take_needs_keyframe(), [1]);
+        assert_eq!(video_of(q.pop()).unwrap().0, 2);
+        assert!(q.pop().is_none());
+        q.push(2, f(true));
+        q.reset_video(2);
+        assert_eq!(q.take_needs_keyframe(), [2]);
+        assert!(q.pop().is_none());
+        q.push(1, f(true));
+        assert_eq!(video_of(q.pop()).unwrap().0, 1);
+    }
+
+    #[test]
+    fn pop_rotates_through_streams() {
+        let mut q = SendQueue::new();
+        for s in [1, 2, 3] {
+            q.push(s, f(true));
+            q.push(s, f(false));
+        }
+        let order: Vec<u32> = std::iter::from_fn(|| video_of(q.pop()).map(|(s, _)| s)).collect();
+        assert_eq!(order, [1, 2, 3, 1, 2, 3]);
+        q.push(2, f(true));
+        q.push(1, f(true));
+        assert_eq!(video_of(q.pop()).unwrap().0, 1);
+        assert_eq!(video_of(q.pop()).unwrap().0, 2);
+    }
+
+    #[test]
+    fn removed_stream_is_forgotten() {
+        let mut q = SendQueue::new();
+        q.push(1, f(true));
+        q.reset_video(1);
+        q.remove_video(1);
+        assert!(q.pop().is_none());
+        assert!(q.take_needs_keyframe().is_empty());
+        q.push(1, f(false));
+        assert!(q.pop().is_none());
+    }
+
+    #[test]
+    fn stop_share_body() {
+        assert_eq!(parse_stop_share(b""), Some(StopShare::All));
+        assert_eq!(
+            parse_stop_share(br#"{"stream":7}"#),
+            Some(StopShare::One(7))
+        );
+        assert_eq!(parse_stop_share(b"{}"), None);
+        assert_eq!(parse_stop_share(br#"{"stream":"7"}"#), None);
+        assert_eq!(parse_stop_share(b"nope"), None);
+    }
+
+    #[test]
+    fn mic_and_end_bodies() {
+        let mic: serde_json::Value = serde_json::from_str(&mic_json(true, &[1, 3])).unwrap();
+        assert_eq!(mic, serde_json::json!({"on":true,"indicator":[1,3]}));
+        let off: serde_json::Value = serde_json::from_str(&mic_json(false, &[])).unwrap();
+        assert_eq!(off, serde_json::json!({"on":false,"indicator":[]}));
+        assert_eq!(video_end_json(5), r#"{"stream":5}"#);
     }
 }

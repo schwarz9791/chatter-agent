@@ -156,7 +156,6 @@ namespace ChatterMascot.Xr
         public void SetDimming(float level)
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
-            _dimming = level;
             ApplyDimming(level);
 #endif
         }
@@ -460,7 +459,6 @@ namespace ChatterMascot.Xr
         private int _videoWidth;
         private int _videoHeight;
         private bool _hasPose;
-        private float _dimming;
         private bool? _dimmingSupported;
         private float[] _dimmingLevels = Array.Empty<float>();
         private float _dimmingTarget;
@@ -515,7 +513,7 @@ namespace ChatterMascot.Xr
             if (hasFocus)
             {
                 // 離れている間に値が保たれる保証は無いので、戻ってきたら要求し直す
-                ApplyDimming(_dimming);
+                ApplyDimming(_dimmingTarget);
                 _retryNow = true;
                 // 設定アプリで後から許可されることがあるので、戻ってきたら読み直す
                 if (!_micGranted) _micGranted = Permission.HasUserAuthorizedPermission(MicPermission);

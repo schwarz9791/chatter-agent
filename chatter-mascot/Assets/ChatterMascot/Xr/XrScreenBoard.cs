@@ -401,9 +401,11 @@ namespace ChatterMascot.Xr
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
             _dragPart = BoardPart.None;
+            CancelResize();
             if (!Shown || _origin.Camera == null)
             {
                 _hasPose = false;
+                if (Shown) Apply();
                 return;
             }
             var camera = _origin.Camera.transform;
@@ -961,17 +963,21 @@ namespace ChatterMascot.Xr
             DestroyBoard();
         }
 
+        // つまんだまま中断されたとき、送らずにつまむ前の大きさへ戻す
+        private void CancelResize()
+        {
+            if (!_resizingWindow) return;
+            _resizingWindow = false;
+            _windowBoard = _sizeAtGrab;
+        }
+
         private void DestroyBoard()
         {
             if (_layer != null) Destroy(_layer.gameObject);
             _layer = null;
             _hasLayerId = false;
             _dragPart = BoardPart.None;
-            if (_resizingWindow)
-            {
-                _resizingWindow = false;
-                _windowBoard = _sizeAtGrab;
-            }
+            CancelResize();
             _hoveredFrame = -1;
             _glow = 0f;
             _handleStrength = 0f;

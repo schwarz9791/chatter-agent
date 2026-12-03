@@ -408,9 +408,15 @@ impl Capture {
         Arc::ptr_eq(&self.inner, inner)
     }
 
+    /// 今のストリームの世代。`refit` に渡して、その間に選び直されていたら何もしないようにする。
+    pub(super) fn generation(&self) -> u64 {
+        self.inner.generation()
+    }
+
     /// ウインドウの大きさ（ポイント）に映像を合わせる。大きさが変わらなくても hello を送る。
-    pub(super) fn refit(&self, w: f64, h: f64) {
-        self.inner.refit(w, h);
+    /// `generation` のストリームが続いていなければ何もしない。
+    pub(super) fn refit(&self, generation: u64, w: f64, h: f64) {
+        self.inner.refit(generation, w, h);
     }
 
     /// ピッカーを出す。
@@ -535,8 +541,10 @@ impl Inner {
     }
 
     /// 映像の大きさを、ウインドウの大きさ（ポイント）に合わせる。変わらなければ hello だけ送り直す。
-    pub(super) fn refit(self: &Arc<Self>, w: f64, h: f64) {
-        let generation = self.generation.load(Ordering::SeqCst);
+    pub(super) fn refit(self: &Arc<Self>, generation: u64, w: f64, h: f64) {
+        if self.generation() != generation {
+            return;
+        }
         let scale = f64::from_bits(self.scale.load(Ordering::SeqCst));
         let fit = wire::fit_size((w * scale).max(0.0) as u32, (h * scale).max(0.0) as u32);
         if self.encoder_size().is_some_and(|c| c != fit) {
@@ -544,6 +552,10 @@ impl Inner {
         } else {
             self.hub.hello_again();
         }
+    }
+
+    pub(super) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
     }
 
     fn encoder_size(&self) -> Option<(u32, u32)> {
@@ -626,8 +638,9 @@ impl Inner {
                     continue;
                 };
                 // Mission Control の間は `kCGWindowBounds` が縮小表示の大きさになるので、引ければ AX の大きさを使う
-                let (w, h) = super::ax::size(pid, id).unwrap_or((rect.w, rect.h));
-                inner.hub.note_window_size(&inner, (w, h));
+                let (w, h) = inner
+                    .hub
+                    .sample_window_size(&inner, (id, pid), (rect.w, rect.h));
                 if let Some(held) = inner.hub.held_size(&inner) {
                     if wire::revert_due(held, previous_points, (w, h)) {
                         inner.hub.revert_window_size(&inner);

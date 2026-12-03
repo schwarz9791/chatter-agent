@@ -201,7 +201,8 @@ namespace ChatterMascot.Xr
 
         /// <summary>
         /// 辺の拡縮。<paramref name="side"/> の向きの軸だけを、つまんだ点と今の点の中心からの距離の比で変える（中心は固定）。
-        /// 下限と、ホストの上限に対応する大きさで止まり、もう一方の軸は変わらない。
+        /// 下限は <see cref="MinLongSide"/>（つまんだときにそれより短ければ、その大きさ。つまんだだけで跳ねないように）、
+        /// 上限はホストの上限に対応する大きさで、もう一方の軸は変わらない。
         /// </summary>
         public static Vector2 ResizedSideSize(
             Vector2 sizeAtGrab, Vector2 side, Vector3 center, Quaternion rotation, Vector3 grabPoint, Vector3 point)
@@ -218,7 +219,7 @@ namespace ChatterMascot.Xr
         private static float ResizedAxis(float size, float grab, float now, int maxPoints)
         {
             var ratio = Mathf.Abs(grab) < Epsilon ? 1f : now / grab;
-            return Mathf.Clamp(size * ratio, MinLongSide, maxPoints / PointsPerMeter);
+            return Mathf.Clamp(size * ratio, Mathf.Min(size, MinLongSide), maxPoints / PointsPerMeter);
         }
 
         /// <summary>板の大きさ（m）に対応するウインドウの大きさ（ポイント）。丸めて、1〜上限に収める。</summary>

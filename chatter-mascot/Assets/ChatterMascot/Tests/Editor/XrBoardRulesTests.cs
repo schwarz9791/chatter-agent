@@ -584,6 +584,24 @@ namespace ChatterMascot.Tests
         }
 
         [Test]
+        public void ResizedSideSizeNeverJumpsOnAnAxisBelowTheMinimum()
+        {
+            var thin = new Vector2(1.2f, 0.2f);
+            var top = Center + new Vector3(0f, 0.1f, 0f);
+            var up = new Vector2(0f, 1f);
+            var same = XrBoardRules.ResizedSideSize(thin, up, Center, Facing, top, top);
+            Assert.That(same.y, Is.EqualTo(thin.y).Within(Tolerance));
+            Assert.That(same.x, Is.EqualTo(thin.x).Within(Tolerance));
+
+            var smaller = XrBoardRules.ResizedSideSize(thin, up, Center, Facing, top, Center + new Vector3(0f, 0.05f, 0f));
+            Assert.That(smaller.y, Is.EqualTo(thin.y).Within(Tolerance));
+
+            var larger = XrBoardRules.ResizedSideSize(thin, up, Center, Facing, top, Center + new Vector3(0f, 0.2f, 0f));
+            Assert.That(larger.y, Is.EqualTo(0.4f).Within(Tolerance));
+            Assert.That(larger.x, Is.EqualTo(thin.x).Within(Tolerance));
+        }
+
+        [Test]
         public void ParseWindowReadsTheFields()
         {
             var info = XrBoardRules.ParseWindow(

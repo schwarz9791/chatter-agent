@@ -121,15 +121,17 @@ pub fn avcc_to_annexb(
     Ok(out)
 }
 
-/// 拡大はせず、`MAX_PIXELS` 以下になるまで縦横比を保って縮める。寸法は偶数で最小 2。
+/// 拡大はせず、`MAX_PIXELS` 以下になるまで縦横比を保って縮める。寸法は 16 の倍数（切り下げ）で最小 16。
+/// ★ H.264 のマクロブロックに満たない寸法では、デコーダーが詰め物ごと出す。切り落としを効かせない受け手
+///   （XR の板）は詰め物まで映し、右と下に緑の線が出る。縦横比が合わない分は、取得が黒い余白にする。
 pub fn fit_size(w: u32, h: u32) -> (u32, u32) {
-    let even = |v: f64| ((v as u32) & !1).max(2);
+    let align = |v: f64| ((v as u32) & !15).max(16);
     let (w, h) = (w as f64, h as f64);
     if w * h <= MAX_PIXELS as f64 {
-        return (even(w), even(h));
+        return (align(w), align(h));
     }
     let s = (MAX_PIXELS as f64 / (w * h)).sqrt();
-    (even(w * s), even(h * s))
+    (align(w * s), align(h * s))
 }
 
 /// 大きさが 2 回続けて同じ値で、今の大きさと違うときだけ作り直す。ウインドウの途中の大きさを追わないため。
@@ -326,11 +328,18 @@ mod tests {
     fn fit_size_never_upscales_and_keeps_limits() {
         assert_eq!(fit_size(1280, 720), (1280, 720));
         assert_eq!(fit_size(1281, 721), (1280, 720));
-        assert_eq!(fit_size(1, 1), (2, 2));
-        for (w, h) in [(3840, 4260), (7680, 4320), (5120, 1440), (100_000, 10)] {
+        assert_eq!(fit_size(1800, 1068), (1792, 1056));
+        assert_eq!(fit_size(1, 1), (16, 16));
+        for (w, h) in [
+            (3840, 4260),
+            (7680, 4320),
+            (5120, 1440),
+            (3456, 2234),
+            (100_000, 10),
+        ] {
             let (a, b) = fit_size(w, h);
             assert!(a as u64 * b as u64 <= MAX_PIXELS, "{w}x{h}");
-            assert!(a % 2 == 0 && b % 2 == 0 && a >= 2 && b >= 2);
+            assert!(a % 16 == 0 && b % 16 == 0 && a >= 16 && b >= 16, "{w}x{h}");
             let ratio = (w as f64 / h as f64) / (a as f64 / b as f64);
             if w.min(h) > 1000 {
                 assert!((0.98..1.02).contains(&ratio), "{w}x{h}");

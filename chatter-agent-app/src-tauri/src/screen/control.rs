@@ -129,35 +129,46 @@ fn number(v: &Value, key: &str) -> Option<f64> {
     v.get(key)?.as_f64().filter(|n| n.is_finite())
 }
 
-/// 壊れた本文・数でない値のフレームは `None`（捨てる）。知らないキーとボタンのビットは無視する。
-pub fn parse(kind: u8, body: &[u8]) -> Option<Input> {
-    if kind == wire::LEAVE {
-        return Some(Input::Leave);
-    }
+/// 送り先の映像の番号と操作。壊れた本文・数でない値・番号の無いフレームは `None`（捨てる）。
+/// 知らないキーとボタンのビットは無視する。キーの解放だけは番号を見ない（押されたまま残さないため）。
+pub fn parse(kind: u8, body: &[u8]) -> Option<(u32, Input)> {
     let v: Value = serde_json::from_slice(body).ok()?;
+    let stream = wire::stream_of(&v);
     let at = |key| number(&v, key).map(|n| n.clamp(0.0, 1.0));
     let delta = |key| number(&v, key).map(|n| n.clamp(-1.0, 1.0));
     match kind {
-        wire::POINTER => Some(Input::Pointer(Pointer {
-            x: at("x")?,
-            y: at("y")?,
-            buttons: (v.get("buttons")?.as_u64()? & u64::from(LEFT | RIGHT)) as u8,
-        })),
-        wire::SCROLL => Some(Input::Scroll(Scroll {
-            x: at("x")?,
-            y: at("y")?,
-            dx: delta("dx")?,
-            dy: delta("dy")?,
-        })),
+        wire::LEAVE => Some((stream?, Input::Leave)),
+        wire::POINTER => Some((
+            stream?,
+            Input::Pointer(Pointer {
+                x: at("x")?,
+                y: at("y")?,
+                buttons: (v.get("buttons")?.as_u64()? & u64::from(LEFT | RIGHT)) as u8,
+            }),
+        )),
+        wire::SCROLL => Some((
+            stream?,
+            Input::Scroll(Scroll {
+                x: at("x")?,
+                y: at("y")?,
+                dx: delta("dx")?,
+                dy: delta("dy")?,
+            }),
+        )),
         wire::KEY => {
             let code = v
                 .get("code")?
                 .as_u64()
                 .filter(|c| (1..=0x2FF).contains(c))?;
-            Some(Input::Key {
-                code: code as u16,
-                down: v.get("down")?.as_bool()?,
-            })
+            let down = v.get("down")?.as_bool()?;
+            let stream = if down { stream? } else { stream.unwrap_or(0) };
+            Some((
+                stream,
+                Input::Key {
+                    code: code as u16,
+                    down,
+                },
+            ))
         }
         _ => None,
     }
@@ -447,6 +458,8 @@ pub struct Session {
     inside: bool,
     clicks: Clicks,
     carry: (f64, f64),
+    /// ポインタが最後に居た映像の番号。
+    stream: Option<u32>,
     /// 押されているキー（入力イベントのコード）。押した順。
     keys: Vec<u16>,
 }
@@ -456,6 +469,25 @@ const BUTTONS: [(u8, Button); 2] = [(LEFT, Button::Left), (RIGHT, Button::Right)
 impl Session {
     pub fn leave(&mut self) {
         self.inside = false;
+    }
+
+    /// `stream` から離れた。今ポインタが居る番号でなければ、既に離れているので何もしない。
+    pub fn leave_stream(&mut self, stream: u32) {
+        if self.stream == Some(stream) {
+            self.leave();
+        }
+    }
+
+    /// `stream` のポインタが届いた。前のポインタと違う番号なら、前の番号からは離れた扱いにして、
+    /// 押されたままのボタンを前の最後の点で離す（最後の点と、入れるイベント）。
+    pub fn enter(&mut self, stream: u32) -> Option<(Point, Vec<Action>)> {
+        let previous = self.stream.replace(stream);
+        if previous.is_none_or(|p| p == stream) {
+            return None;
+        }
+        self.leave();
+        self.carry = (0.0, 0.0);
+        self.release()
     }
 
     /// カーソルが動くときの移動。押している間はドラッグになる。
@@ -856,7 +888,7 @@ pub(super) struct Control {
 impl Hub {
     /// 端末から届いた操作。受け付ける条件が揃わなければ捨てる。
     pub(super) fn control_input(&self, generation: u64, kind: u8, body: &[u8]) {
-        let Some(input) = parse(kind, body) else {
+        let Some((stream, input)) = parse(kind, body) else {
             return;
         };
         // 視聴者の入れ替えと後始末が同じロックの下で行われるので、古い視聴者の操作は入らない
@@ -876,7 +908,7 @@ impl Hub {
             return;
         };
         if input == Input::Leave {
-            session.leave();
+            session.leave_stream(stream);
             return;
         }
         // キーは差分なので、解放を捨てると Mac で押されたまま残る。ゲートに依らず通す。
@@ -891,8 +923,10 @@ impl Hub {
         if !self.screen_control.load(Ordering::SeqCst) {
             return;
         }
-        let Some((target, video)) = lock(&self.share)
-            .as_ref()
+        // 今の共有に無い番号の操作は捨てる
+        let Some((target, video)) = lock(&self.shares)
+            .iter()
+            .find(|s| s.stream == stream)
             .and_then(|s| Some((s.target, s.size?)))
         else {
             return;
@@ -943,6 +977,14 @@ impl Hub {
             return;
         };
         let flags = session.flags();
+        // 別の板へ移ったら、前の板で押されたままのボタンを離してから、新しい板の最初のポインタとして扱う
+        if matches!(input, Input::Pointer(_) | Input::Scroll(_)) {
+            if let Some((at, actions)) = session.enter(stream) {
+                for action in actions {
+                    post_action(action, at, flags);
+                }
+            }
+        }
         match input {
             Input::Pointer(p) => {
                 let Some(at) = to_global(rect, video, p.x, p.y) else {
@@ -1062,7 +1104,7 @@ mod tests {
     }
 
     fn pointer(body: &str) -> Option<Input> {
-        parse(wire::POINTER, body.as_bytes())
+        parse(wire::POINTER, body.as_bytes()).map(|(_, i)| i)
     }
 
     #[test]
@@ -1079,7 +1121,7 @@ mod tests {
     #[test]
     fn parse_pointer() {
         assert_eq!(
-            pointer(r#"{"x":0.25,"y":0.5,"buttons":1,"extra":true}"#),
+            pointer(r#"{"stream":1,"x":0.25,"y":0.5,"buttons":1,"extra":true}"#),
             Some(Input::Pointer(Pointer {
                 x: 0.25,
                 y: 0.5,
@@ -1087,40 +1129,108 @@ mod tests {
             }))
         );
         // 知らないビットは落とす
-        let Some(Input::Pointer(p)) = pointer(r#"{"x":0,"y":0,"buttons":15}"#) else {
+        let Some(Input::Pointer(p)) = pointer(r#"{"stream":1,"x":0,"y":0,"buttons":15}"#) else {
             panic!("parse failed");
         };
         assert_eq!(p.buttons, 3);
     }
 
     #[test]
+    fn parse_requires_a_numeric_stream() {
+        let body = |stream: &str| format!(r#"{{{stream}"x":0.5,"y":0.5,"buttons":0}}"#);
+        let p = |stream: &str| parse(wire::POINTER, body(stream).as_bytes());
+        assert_eq!(p(r#""stream":7,"#).map(|(s, _)| s), Some(7));
+        assert_eq!(p(""), None);
+        assert_eq!(p(r#""stream":"7","#), None);
+        assert_eq!(p(r#""stream":null,"#), None);
+        assert_eq!(p(r#""stream":-1,"#), None);
+        assert_eq!(p(r#""stream":1.5,"#), None);
+        assert_eq!(p(r#""stream":4294967296,"#), None);
+        assert_eq!(
+            parse(wire::SCROLL, br#"{"x":0.5,"y":0.5,"dx":0,"dy":0}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn key_release_ignores_the_stream() {
+        let k = |body: &str| parse(wire::KEY, body.as_bytes());
+        assert_eq!(
+            k(r#"{"stream":3,"code":30,"down":true}"#).map(|(s, _)| s),
+            Some(3)
+        );
+        assert_eq!(k(r#"{"code":30,"down":true}"#), None);
+        assert_eq!(k(r#"{"stream":"x","code":30,"down":true}"#), None);
+        assert_eq!(
+            k(r#"{"code":30,"down":false}"#),
+            Some((
+                0,
+                Input::Key {
+                    code: 30,
+                    down: false
+                }
+            ))
+        );
+        assert_eq!(
+            k(r#"{"stream":9,"code":30,"down":false}"#).map(|(s, _)| s),
+            Some(9)
+        );
+    }
+
+    #[test]
     fn parse_clamps_and_discards() {
-        let Some(Input::Pointer(p)) = pointer(r#"{"x":-3,"y":9,"buttons":0}"#) else {
+        let Some(Input::Pointer(p)) = pointer(r#"{"stream":1,"x":-3,"y":9,"buttons":0}"#) else {
             panic!("parse failed");
         };
         assert_eq!((p.x, p.y), (0.0, 1.0));
         assert_eq!(pointer("not json"), None);
-        assert_eq!(pointer(r#"{"x":0.5,"buttons":0}"#), None);
-        assert_eq!(pointer(r#"{"x":null,"y":0.5,"buttons":0}"#), None);
-        assert_eq!(pointer(r#"{"x":"0.5","y":0.5,"buttons":0}"#), None);
-        assert_eq!(pointer(r#"{"x":1e999,"y":0.5,"buttons":0}"#), None);
-        assert_eq!(pointer(r#"{"x":0.5,"y":0.5,"buttons":-1}"#), None);
+        assert_eq!(pointer(r#"{"stream":1,"x":0.5,"buttons":0}"#), None);
+        assert_eq!(
+            pointer(r#"{"stream":1,"x":null,"y":0.5,"buttons":0}"#),
+            None
+        );
+        assert_eq!(
+            pointer(r#"{"stream":1,"x":"0.5","y":0.5,"buttons":0}"#),
+            None
+        );
+        assert_eq!(
+            pointer(r#"{"stream":1,"x":1e999,"y":0.5,"buttons":0}"#),
+            None
+        );
+        assert_eq!(
+            pointer(r#"{"stream":1,"x":0.5,"y":0.5,"buttons":-1}"#),
+            None
+        );
         assert_eq!(parse(99, b"{}"), None);
     }
 
     #[test]
     fn parse_scroll_and_leave() {
         assert_eq!(
-            parse(wire::SCROLL, br#"{"x":0.5,"y":0.5,"dx":-40,"dy":0.1}"#),
-            Some(Input::Scroll(Scroll {
-                x: 0.5,
-                y: 0.5,
-                dx: -1.0,
-                dy: 0.1
-            }))
+            parse(
+                wire::SCROLL,
+                br#"{"stream":1,"x":0.5,"y":0.5,"dx":-40,"dy":0.1}"#
+            ),
+            Some((
+                1,
+                Input::Scroll(Scroll {
+                    x: 0.5,
+                    y: 0.5,
+                    dx: -1.0,
+                    dy: 0.1
+                })
+            ))
         );
-        assert_eq!(parse(wire::SCROLL, br#"{"x":0.5,"y":0.5,"dx":0}"#), None);
-        assert_eq!(parse(wire::LEAVE, b""), Some(Input::Leave));
+        assert_eq!(
+            parse(wire::SCROLL, br#"{"stream":1,"x":0.5,"y":0.5,"dx":0}"#),
+            None
+        );
+        assert_eq!(
+            parse(wire::LEAVE, br#"{"stream":4}"#),
+            Some((4, Input::Leave))
+        );
+        assert_eq!(parse(wire::LEAVE, b""), None);
+        assert_eq!(parse(wire::LEAVE, b"{}"), None);
     }
 
     #[test]
@@ -1282,6 +1392,35 @@ mod tests {
     }
 
     #[test]
+    fn switching_stream_releases_the_old_one_and_activates_the_new_one() {
+        let now = Instant::now();
+        let mut s = Session::default();
+        assert_eq!(s.enter(1), None);
+        s.pointer(1, at(7.0), now, INTERVAL);
+        assert_eq!(s.enter(1), None);
+        let (point, actions) = s.enter(2).unwrap();
+        assert_eq!(point, at(7.0));
+        assert_eq!(actions, vec![Action::Up(Button::Left, 1)]);
+        assert!(s.pointer(0, at(1.0), now, INTERVAL).activate);
+        // 押されていなければ離すものは無いが、新しい番号は最初のポインタ扱い
+        s.pointer(0, at(2.0), now, INTERVAL);
+        assert_eq!(s.enter(3), None);
+        assert!(s.pointer(0, at(3.0), now, INTERVAL).activate);
+    }
+
+    #[test]
+    fn leave_applies_only_to_the_current_stream() {
+        let now = Instant::now();
+        let mut s = Session::default();
+        s.enter(1);
+        s.pointer(0, at(1.0), now, INTERVAL);
+        s.leave_stream(2);
+        assert!(!s.pointer(0, at(2.0), now, INTERVAL).activate);
+        s.leave_stream(1);
+        assert!(s.pointer(0, at(3.0), now, INTERVAL).activate);
+    }
+
+    #[test]
     fn release_held_buttons_once() {
         let now = Instant::now();
         let mut s = Session::default();
@@ -1311,33 +1450,33 @@ mod tests {
     }
 
     fn key(body: &str) -> Option<Input> {
-        parse(wire::KEY, body.as_bytes())
+        parse(wire::KEY, body.as_bytes()).map(|(_, i)| i)
     }
 
     #[test]
     fn parse_key() {
         assert_eq!(
-            key(r#"{"code":30,"down":true}"#),
+            key(r#"{"stream":1,"code":30,"down":true}"#),
             Some(Input::Key {
                 code: 30,
                 down: true
             })
         );
         assert_eq!(
-            key(r#"{"code":767,"down":false}"#),
+            key(r#"{"stream":1,"code":767,"down":false}"#),
             Some(Input::Key {
                 code: 767,
                 down: false
             })
         );
-        assert_eq!(key(r#"{"code":0,"down":true}"#), None);
-        assert_eq!(key(r#"{"code":768,"down":true}"#), None);
-        assert_eq!(key(r#"{"code":-1,"down":true}"#), None);
-        assert_eq!(key(r#"{"code":"30","down":true}"#), None);
-        assert_eq!(key(r#"{"code":30.5,"down":true}"#), None);
-        assert_eq!(key(r#"{"down":true}"#), None);
-        assert_eq!(key(r#"{"code":30}"#), None);
-        assert_eq!(key(r#"{"code":30,"down":1}"#), None);
+        assert_eq!(key(r#"{"stream":1,"code":0,"down":true}"#), None);
+        assert_eq!(key(r#"{"stream":1,"code":768,"down":true}"#), None);
+        assert_eq!(key(r#"{"stream":1,"code":-1,"down":true}"#), None);
+        assert_eq!(key(r#"{"stream":1,"code":"30","down":true}"#), None);
+        assert_eq!(key(r#"{"stream":1,"code":30.5,"down":true}"#), None);
+        assert_eq!(key(r#"{"stream":1,"down":true}"#), None);
+        assert_eq!(key(r#"{"stream":1,"code":30}"#), None);
+        assert_eq!(key(r#"{"stream":1,"code":30,"down":1}"#), None);
     }
 
     #[test]

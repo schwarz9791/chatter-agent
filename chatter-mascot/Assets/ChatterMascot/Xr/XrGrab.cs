@@ -13,7 +13,7 @@ namespace ChatterMascot.Xr
     /// <summary>
     /// 手でつまんで動かし、離したら平面へ置き直す。すぐ離したつまみはタップとして、歯車と歩行範囲を
     /// 出すだけにする。掴む対象はモデル本体・歩行範囲の円のハンドル（<see cref="XrWalk"/>）・
-    /// Mac の画面の板（<see cref="XrScreenBoard"/>）のフチと角の3つ —— aim レイ・pinchValue のヒステリシス・
+    /// Mac の画面の板（<see cref="XrScreenBoard"/>。映像ごとに 1 枚、集まりは <see cref="XrScreenLink"/>）のフチと角の3つ —— aim レイ・pinchValue のヒステリシス・
     /// 掴みの排他はここに一本化したまま、先に設定パネル・歯車、次にハンドル、最後にモデルと板の
     /// うち手前のものを見る。板の中身より奥の歯車とハンドルは見えないので飛ばす。
     /// 板の中身への操作（指す・つまむ・マウスのボタンとホイール）は、Mac の操作として板が送る。
@@ -62,7 +62,7 @@ namespace ChatterMascot.Xr
         private VrmStage _stage;
         private XrWalk _walk;
         private XrSettingsBridge _settings;
-        private XrScreenBoard _board;
+        private XrScreenLink _screens;
         private XrCursorView _cursor;
 
         private bool _scenePermissionGranted;
@@ -110,6 +110,12 @@ namespace ChatterMascot.Xr
 
         /// <summary>板を掴んでいるとき、どの部分か。</summary>
         private BoardPart _grabbedBoardPart;
+
+        /// <summary>掴んでいる板（<see cref="Grabbed.Board"/> と <see cref="Grabbed.BoardBody"/>）。掴んだ板に固定する。</summary>
+        private XrScreenBoard _heldBoard;
+
+        /// <summary>Mac に「中身を指している」と送ってある板。</summary>
+        private XrScreenBoard _pointerBoard;
 
         /// <summary>掴んだモデルや板をドラッグとして動かしているか。<see cref="TapMaxSeconds"/> が経つまでは false。</summary>
         private bool _dragging;
@@ -165,13 +171,13 @@ namespace ChatterMascot.Xr
         private Vector3 _initialAnchorPosition;
         private Quaternion _initialAnchorRotation;
 
-        public void Begin(XROrigin origin, VrmStage stage, XrWalk walk, XrSettingsBridge settings, XrScreenBoard board)
+        public void Begin(XROrigin origin, VrmStage stage, XrWalk walk, XrSettingsBridge settings, XrScreenLink screens)
         {
             _origin = origin;
             _stage = stage;
             _walk = walk;
             _settings = settings;
-            _board = board;
+            _screens = screens;
             _cursor = new GameObject("Aim Cursor").AddComponent<XrCursorView>();
             // ★ ここまで ModelAnchor を動かすものは無い（起動時の配置は XR Origin 側を動かすだけ）
             //   ので、いまの位置・向きがそのまま「起動時の位置」になる
@@ -190,7 +196,7 @@ namespace ChatterMascot.Xr
             {
                 // ★ 掴んでいた対象に応じて外す。歩行範囲のハンドルを外し損ねると、
                 //   「掴んでいる間は円を消さない」判定が真のまま残ってしまう。板は歩行に関わらない
-                if (_grabbed == Grabbed.Board) _board.EndDrag();
+                if (_grabbed == Grabbed.Board) _heldBoard?.EndDrag();
                 else if (_grabbed == Grabbed.BoardBody) CancelBoardBody();
                 else if (_grabbed == Grabbed.WalkHandle) _walk?.ReleaseHandle();
                 else _walk?.SetModelGrabbed(false);
@@ -346,7 +352,8 @@ namespace ChatterMascot.Xr
             // ★ 板の光とハンドルは、カーソルが板を指している間と掴んでいる間だけ。手ごとではなく
             //   カーソルのレイで、1 フレーム 1 回だけ呼ぶ
             var holdingBoard = _grabbedHand != null && _grabbed == Grabbed.Board;
-            if (_board != null && (aim.Target == AimTarget.Board || holdingBoard)) _board.Hover(ray);
+            var hoverBoard = holdingBoard ? _heldBoard : aim.Target == AimTarget.Board ? aim.Board : null;
+            if (hoverBoard != null) hoverBoard.Hover(ray);
 
             var camera = _origin.Camera.transform.position;
             if (aim.Target == AimTarget.None)
@@ -371,16 +378,18 @@ namespace ChatterMascot.Xr
         /// </summary>
         private void UpdateBoardHover(Hand hand, Ray ray, AimHit aim)
         {
-            if (_board == null) return;
+            if (_screens == null) return;
             if (aim.Target != AimTarget.Board || aim.BoardPart != BoardPart.Body || !MayControlScreen(hand) ||
-                !_board.TryPointUv(ray, out var uv))
+                !aim.Board.TryPointUv(ray, out var uv))
             {
                 LeaveBoard();
                 return;
             }
 
-            if (!_boardPointing || uv != _lastPointerUv) SendBoard(BoardPointerEvent.Pointer(uv, 0));
-            ForwardWheel(hand, uv);
+            // 指す板が替わったら、前の板には離れたを送る
+            if (_boardPointing && _pointerBoard != aim.Board) LeaveBoard();
+            if (!_boardPointing || uv != _lastPointerUv) SendBoard(aim.Board, BoardPointerEvent.Pointer(uv, 0));
+            ForwardWheel(aim.Board, hand, uv);
         }
 
         /// <summary>設定で手での操作を切っていても、マウスは Mac を操作できる。</summary>
@@ -391,25 +400,28 @@ namespace ChatterMascot.Xr
             return host == null || host.Current.XrHandControl;
         }
 
-        private void SendBoard(BoardPointerEvent e)
+        private void SendBoard(XrScreenBoard board, BoardPointerEvent e)
         {
-            if (_board == null) return;
+            if (board == null) return;
+            // ★ ポインタの状態は 1 つなので、別の板へ送る前に前の板を離す
+            if (_boardPointing && _pointerBoard != board) LeaveBoard();
             if (e.Kind == BoardPointerEvent.Type.Scroll)
             {
-                _board.SendScroll(e.Uv, e.Delta);
+                board.SendScroll(e.Uv, e.Delta);
             }
             else
             {
-                _board.SendPointer(e.Uv, e.Buttons);
+                board.SendPointer(e.Uv, e.Buttons);
                 _lastPointerUv = e.Uv;
             }
 
             _boardPointing = true;
+            _pointerBoard = board;
         }
 
-        private void FlushBoardEvents()
+        private void FlushBoardEvents(XrScreenBoard board)
         {
-            foreach (var e in _boardEvents) SendBoard(e);
+            foreach (var e in _boardEvents) SendBoard(board, e);
             _boardEvents.Clear();
         }
 
@@ -417,15 +429,17 @@ namespace ChatterMascot.Xr
         {
             if (!_boardPointing) return;
             _boardPointing = false;
-            if (_board != null) _board.SendLeave();
+            var board = _pointerBoard;
+            _pointerBoard = null;
+            if (board != null) board.SendLeave();
         }
 
         /// <summary>マウスのホイールを、位置 <paramref name="uv"/> でのスクロールとして送る。</summary>
-        private void ForwardWheel(Hand hand, Vector2 uv)
+        private void ForwardWheel(XrScreenBoard board, Hand hand, Vector2 uv)
         {
-            if (hand.Scroll == null || _board == null) return;
+            if (hand.Scroll == null || board == null) return;
             var notches = hand.Scroll.ReadValue<Vector2>();
-            if (notches != Vector2.zero) _board.SendWheel(uv, notches);
+            if (notches != Vector2.zero) board.SendWheel(uv, notches);
         }
 
         private void EnsurePlaneManager()
@@ -515,6 +529,9 @@ namespace ChatterMascot.Xr
 
             public XrSettingsBridge.Target SettingsTarget;
             public BoardPart BoardPart;
+
+            /// <summary>当たった板。<see cref="AimTarget.Board"/> のとき。</summary>
+            public XrScreenBoard Board;
             public RaycastHit ModelHit;
 
             /// <summary>モデルの足元を指していて、掴まずに行き先の指示として扱う。</summary>
@@ -538,11 +555,23 @@ namespace ChatterMascot.Xr
         {
             var aim = new AimHit();
 
+            // ★ 板が複数あれば、手前のものを 1 枚だけ見る（→ XrBoardPick）
+            XrScreenBoard board = null;
             var boardPart = BoardPart.None;
             var boardDistance = 0f;
-            if (_board != null) boardPart = _board.Pick(ray, out boardDistance);
+            if (_screens != null)
+            {
+                foreach (var candidate in _screens.Boards)
+                {
+                    var part = candidate.Pick(ray, out var distance);
+                    if (!XrBoardPick.IsFront(part, distance, boardPart, boardDistance)) continue;
+                    board = candidate;
+                    boardPart = part;
+                    boardDistance = distance;
+                }
+            }
             // ★ 外周の帯は普段は見えない当たり判定なので、奥のものを隠さない
-            var hidesBehind = boardPart == BoardPart.Body || boardPart == BoardPart.Corner || boardPart == BoardPart.Side;
+            var hidesBehind = XrBoardPick.HidesBehind(boardPart);
             var visibleReach = hidesBehind ? boardDistance : float.PositiveInfinity;
 
             if (_settings != null)
@@ -573,6 +602,7 @@ namespace ChatterMascot.Xr
             {
                 aim.Target = AimTarget.Board;
                 aim.BoardPart = boardPart;
+                aim.Board = board;
                 aim.Point = ray.GetPoint(boardDistance);
                 return aim;
             }
@@ -634,9 +664,11 @@ namespace ChatterMascot.Xr
                     if (aim.BoardPart == BoardPart.Body)
                     {
                         if (!MayControlScreen(hand)) return;
-                        BeginBoardBody(hand, ray);
+                        BeginBoardBody(hand, ray, aim.Board);
                         return;
                     }
+                    aim.Board.Operate();
+                    _heldBoard = aim.Board;
                     _grabbedHand = hand;
                     _grabbed = Grabbed.Board;
                     _grabbedBoardPart = aim.BoardPart;
@@ -721,7 +753,7 @@ namespace ChatterMascot.Xr
 
             if (_grabbed == Grabbed.Board)
             {
-                if (_board == null || !_board.Shown)
+                if (_heldBoard == null || !_heldBoard.Shown)
                 {
                     // 共有が止まって板が消えた。掴み続けても動かすものが無い
                     _grabbedHand = null;
@@ -732,9 +764,9 @@ namespace ChatterMascot.Xr
                 {
                     if (Time.unscaledTime - _grabbedAt < TapMaxSeconds) return;
                     _dragging = true;
-                    _board.BeginDrag(_grabbedBoardPart);
+                    _heldBoard.BeginDrag(_grabbedBoardPart);
                 }
-                _board.Drag(ray);
+                _heldBoard.Drag(ray);
                 return;
             }
 
@@ -787,16 +819,18 @@ namespace ChatterMascot.Xr
                 1f - Mathf.Exp(-HeldFollowRate * Time.unscaledDeltaTime));
         }
 
-        private void BeginBoardBody(Hand hand, Ray ray)
+        private void BeginBoardBody(Hand hand, Ray ray, XrScreenBoard board)
         {
-            if (!_board.TryPointUv(ray, out _boardUv)) return;
+            if (!board.TryPointUv(ray, out _boardUv)) return;
 
+            board.Operate();
+            _heldBoard = board;
             _grabbedHand = hand;
             _grabbed = Grabbed.BoardBody;
             if (hand == Mouse)
             {
                 _boardButtons = hand.Buttons;
-                SendBoard(BoardPointerEvent.Pointer(_boardUv, _boardButtons));
+                SendBoard(board, BoardPointerEvent.Pointer(_boardUv, _boardButtons));
             }
             else
             {
@@ -809,7 +843,8 @@ namespace ChatterMascot.Xr
         private void UpdateBoardBody(Ray ray)
         {
             var hand = _grabbedHand;
-            if (_board == null || !_board.Shown)
+            var board = _heldBoard;
+            if (board == null || !board.Shown)
             {
                 // 共有が止まって板が消えた。送る先が無い
                 CancelBoardBody(hand);
@@ -818,30 +853,30 @@ namespace ChatterMascot.Xr
             }
 
             // ★ 板の平面と交わらないフレームは最後の位置を保つ
-            if (_board.TryPointUv(ray, out var uv)) _boardUv = uv;
+            if (board.TryPointUv(ray, out var uv)) _boardUv = uv;
 
             if (hand == Mouse)
             {
                 var buttons = hand.Buttons;
                 if (buttons != _boardButtons || _boardUv != _lastPointerUv)
                 {
-                    SendBoard(BoardPointerEvent.Pointer(_boardUv, buttons));
+                    SendBoard(board, BoardPointerEvent.Pointer(_boardUv, buttons));
                     _boardButtons = buttons;
                 }
 
-                ForwardWheel(hand, _boardUv);
+                ForwardWheel(board, hand, _boardUv);
                 return;
             }
 
             _boardPinch.Step(_boardUv, ray.direction, true, Time.unscaledTime, _boardEvents);
-            FlushBoardEvents();
+            FlushBoardEvents(board);
         }
 
         private void EndBoardBody(Hand hand)
         {
-            if (hand == Mouse) SendBoard(BoardPointerEvent.Pointer(_boardUv, 0));
+            if (hand == Mouse) SendBoard(_heldBoard, BoardPointerEvent.Pointer(_boardUv, 0));
             else _boardPinch.Step(_boardUv, Vector3.zero, false, Time.unscaledTime, _boardEvents);
-            FlushBoardEvents();
+            FlushBoardEvents(_heldBoard);
             Debug.Log($"[Mascot] XR grab: ended the screen operation hand={hand.Name}");
         }
 
@@ -849,9 +884,9 @@ namespace ChatterMascot.Xr
         private void CancelBoardBody(Hand hand = null)
         {
             hand ??= _grabbedHand;
-            if (hand == Mouse) SendBoard(BoardPointerEvent.Pointer(_boardUv, 0));
+            if (hand == Mouse) SendBoard(_heldBoard, BoardPointerEvent.Pointer(_boardUv, 0));
             else _boardPinch.Cancel(_boardUv, _boardEvents);
-            FlushBoardEvents();
+            FlushBoardEvents(_heldBoard);
         }
 
         private static Ray ReadAimRay(Hand hand, Transform offset)
@@ -883,7 +918,7 @@ namespace ChatterMascot.Xr
 
             if (_grabbed == Grabbed.Board)
             {
-                _board.EndDrag();
+                _heldBoard?.EndDrag();
                 _dragging = false;
                 Debug.Log("[Mascot] XR grab: released the screen board");
                 return;

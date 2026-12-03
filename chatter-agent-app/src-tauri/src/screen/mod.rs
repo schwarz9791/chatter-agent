@@ -12,12 +12,12 @@ mod tls;
 mod windows;
 mod wire;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::net::{IpAddr, Shutdown, TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -35,7 +35,7 @@ use crate::{text, update_settings, ScreenAudio, ScreenPeer, Settings};
 use capture::Capture;
 use control::{Control, Rect, Target};
 use tls::{Decision, Reader, Writer};
-use wire::{Frame, FrameReader, Outgoing, SendQueue};
+use wire::{Frame, FrameReader, Outgoing, SendQueue, StopShare};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -50,8 +50,12 @@ const STANDBY_POLL: Duration = Duration::from_secs(5);
 /// 詰まりをカーネルに隠さず、送信待ちの上限で受けるための小さな送信バッファ。
 const SEND_BUFFER: libc::c_int = 256 * 1024;
 
+/// 同時に持てる共有の数。上限に達したときに共有を始めると、今の共有を置き換える。
+const MAX_SHARES: usize = 1;
+
 /// メニューに映す状態。
 pub struct View {
+    /// 共有が 1 つでもあれば真。
     pub sharing: bool,
     pub viewer: Option<IpAddr>,
 }
@@ -83,8 +87,9 @@ struct Listener {
     denied_ips: HashSet<IpAddr>,
 }
 
-/// 取得とエンコード。
+/// 取得とエンコード。映像の番号は共有ごとに 1 つで、共有が続く間（ピッカーの選び直しを含む）変わらない。
 struct Share {
+    stream: u32,
     capture: Arc<Capture>,
     size: Option<(u32, u32)>,
     shared: mic::Shared,
@@ -100,8 +105,8 @@ struct Share {
 /// マイクを求めている状態。
 #[derive(Default)]
 struct MicState {
-    /// 端末へ最後に伝えた `(on, indicator)`。接続の始まりは off。
-    sent: (bool, bool),
+    /// 端末へ最後に伝えた `(on, 印を出す板の番号)`。接続の始まりは off。
+    sent: (bool, Vec<u32>),
     /// 鳴らしている BlackHole。
     device: Option<u32>,
 }
@@ -111,7 +116,9 @@ pub struct Hub {
     settings_path: PathBuf,
     tls: Arc<ServerConfig>,
     on_change: Box<dyn Fn(&View) + Send + Sync>,
-    share: Mutex<Option<Share>>,
+    shares: Mutex<Vec<Share>>,
+    /// 映像の番号の採番。起動の間は増える一方で、使い回さない。
+    next_stream: AtomicU32,
     listener: Mutex<Option<Listener>>,
     viewer: Mutex<Option<Viewer>>,
     has_viewer: AtomicBool,
@@ -134,8 +141,8 @@ pub struct Hub {
     share_seq: AtomicU64,
     /// ウインドウの位置・大きさを AX で書くものを直列にする。`share` より先に取る。
     sizing: Mutex<()>,
-    /// 種別 16 を受けるたびに進める。最後の 1 つだけが適用される。
-    sizing_seq: AtomicU64,
+    /// 種別 16 を受けるたびに、その番号の分を進める。番号ごとに、最後の 1 つだけが適用される。
+    sizing_seq: Mutex<HashMap<u32, u64>>,
     /// 現在の視聴者（世代）に最後に送った一覧のアプリ。
     listed: Mutex<(u64, windows::Listed)>,
     /// 設定の値。イベントのたびにファイルを読まない。
@@ -174,7 +181,8 @@ impl Screen {
             settings_path,
             tls,
             on_change: Box::new(on_change),
-            share: Mutex::new(None),
+            shares: Mutex::new(Vec::new()),
+            next_stream: AtomicU32::new(0),
             listener: Mutex::new(None),
             viewer: Mutex::new(None),
             has_viewer: AtomicBool::new(false),
@@ -191,7 +199,7 @@ impl Screen {
             windows_seq: AtomicU64::new(0),
             share_seq: AtomicU64::new(0),
             sizing: Mutex::new(()),
-            sizing_seq: AtomicU64::new(0),
+            sizing_seq: Mutex::new(HashMap::new()),
             listed: Mutex::new((0, Default::default())),
             screen_control: AtomicBool::new(settings.screen_control),
             standby: AtomicBool::new(settings.screen_standby),
@@ -211,8 +219,8 @@ impl Screen {
 
     pub fn toggle(&self) {
         let hub = &self.0;
-        if lock(&hub.share).is_some() {
-            hub.stop_sharing();
+        if !lock(&hub.shares).is_empty() {
+            hub.stop_all_shares();
             return;
         }
         let t = text::current();
@@ -251,20 +259,18 @@ impl Screen {
         }
     }
 
-    /// 終了のときに呼ぶ。共有があれば止め、大きさを変えたウインドウを元の位置と大きさへ戻す。
+    /// 終了のときに呼ぶ。共有を全部止め、大きさを変えたウインドウを元の位置と大きさへ戻す。
     /// 共有を止めるのは、続けると視聴者の応答でウインドウの大きさがまた変わるため。
     pub fn stop_for_exit(&self) {
         let hub = &self.0;
         hub.share_seq.fetch_add(1, Ordering::SeqCst);
-        if lock(&hub.share).is_some() {
-            hub.stop_sharing();
-        }
+        hub.stop_all_shares();
     }
 
     /// 設定が変わったときに、取得を合わせる。
     pub fn audio_changed(&self, from: ScreenAudio, to: ScreenAudio) {
         let hub = &self.0;
-        let present = lock(&hub.share).is_some() || hub.standby.load(Ordering::SeqCst);
+        let present = !lock(&hub.shares).is_empty() || hub.standby.load(Ordering::SeqCst);
         if from == ScreenAudio::Off && to != ScreenAudio::Off && present {
             hub.ask_audio_access();
         }
@@ -335,13 +341,14 @@ impl Hub {
 
     fn changed(&self) {
         let view = View {
-            sharing: lock(&self.share).is_some(),
+            sharing: !lock(&self.shares).is_empty(),
             viewer: lock(&self.viewer).as_ref().map(|v| v.ip),
         };
         (self.on_change)(&view);
     }
 
-    /// 共有の記録を置く。`replace` でなければ、既にあれば `Err`。置き換えたときは古い共有を返す。
+    /// 共有の記録を置く。上限に達していて `replace` でなければ `Err`。上限に達していて `replace` なら、
+    /// 最も古い共有を取り除いて返し、その番号を引き継ぐ。そうでなければ新しい番号を振る。
     /// `seq` を渡したときは、その後に別の要求が来ていれば `Err`（何も置かない）。
     fn install_share(
         &self,
@@ -349,8 +356,9 @@ impl Hub {
         replace: bool,
         seq: Option<u64>,
     ) -> Result<Option<Share>, ()> {
-        let mut share = lock(&self.share);
-        if share.is_some() && !replace {
+        let mut shares = lock(&self.shares);
+        let full = shares.len() >= MAX_SHARES;
+        if full && !replace {
             return Err(());
         }
         if seq.is_some_and(|s| self.share_seq.load(Ordering::SeqCst) != s) {
@@ -359,7 +367,14 @@ impl Hub {
         self.encode_failure_logged.store(false, Ordering::SeqCst);
         self.control_unknown_logged.store(false, Ordering::SeqCst);
         self.control_denied_logged.store(false, Ordering::SeqCst);
-        Ok(share.replace(Share {
+        let old = full.then(|| shares.remove(0));
+        let stream = old.as_ref().map_or_else(
+            || self.next_stream.fetch_add(1, Ordering::SeqCst) + 1,
+            |o| o.stream,
+        );
+        capture.set_stream(stream);
+        shares.push(Share {
+            stream,
             capture: capture.clone(),
             size: None,
             shared: mic::Shared::Display,
@@ -367,7 +382,8 @@ impl Hub {
             window: None,
             original: None,
             held: None,
-        }))
+        });
+        Ok(old)
     }
 
     /// 端末が一覧を求めた・やめた。求めている間は、変わったときだけ送る。
@@ -562,27 +578,39 @@ impl Hub {
 
     /// 端末がウインドウの大きさを決めた。ウインドウの共有の間だけ受け、必ず hello を返す。
     fn window_size_request(self: &Arc<Self>, generation: u64, body: &[u8]) {
-        let Some(size) = wire::parse_window_size(body) else {
+        let Some((stream, size)) = wire::parse_window_size(body) else {
             return;
         };
         if !self.is_viewer(generation) {
             return;
         }
-        let seq = self.sizing_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let seq = {
+            let mut latest = lock(&self.sizing_seq);
+            let seq = latest.entry(stream).or_default();
+            *seq += 1;
+            *seq
+        };
         // 読み取りスレッドを、AX の応答待ちで止めない
         let hub = self.clone();
-        thread::spawn(move || hub.apply_window_size(generation, seq, size));
+        thread::spawn(move || hub.apply_window_size(generation, stream, seq, size));
     }
 
-    fn apply_window_size(self: &Arc<Self>, generation: u64, seq: u64, (w, h): (f64, f64)) {
+    fn apply_window_size(
+        self: &Arc<Self>,
+        generation: u64,
+        stream: u32,
+        seq: u64,
+        (w, h): (f64, f64),
+    ) {
         // 画面はメインスレッドで取るので、メインスレッドが待ちうる鍵を取る前に済ませる
         let screens = sizing::screen_areas(&self.app);
-        let (capture, stream, actual) = {
+        let (capture, capture_generation, actual) = {
             let _sizing = lock(&self.sizing);
-            if self.sizing_seq.load(Ordering::SeqCst) != seq || !self.is_viewer(generation) {
+            let latest = lock(&self.sizing_seq).get(&stream) == Some(&seq);
+            if !latest || !self.is_viewer(generation) {
                 return;
             }
-            let (capture, id, pid) = match lock(&self.share).as_ref() {
+            let (capture, id, pid) = match lock(&self.shares).iter().find(|s| s.stream == stream) {
                 Some(Share {
                     capture,
                     target: Target::Window { id, pid },
@@ -590,7 +618,7 @@ impl Hub {
                 }) => (capture.clone(), *id, *pid),
                 _ => return,
             };
-            let stream = capture.generation();
+            let capture_generation = capture.generation();
             // 引けなかったとき（別の Space・AX の応答待ち）は、変えられるかを前の値のままにする
             let resizable = ax::resizable(pid, id);
             let before = (resizable == Some(true))
@@ -600,9 +628,10 @@ impl Hub {
                 Some(before) => {
                     // 共有が終わった後に、ウインドウを触らない
                     {
-                        let mut guard = lock(&self.share);
-                        let Some(share) =
-                            guard.as_mut().filter(|s| Arc::ptr_eq(&s.capture, &capture))
+                        let mut guard = lock(&self.shares);
+                        let Some(share) = guard
+                            .iter_mut()
+                            .find(|s| s.stream == stream && Arc::ptr_eq(&s.capture, &capture))
                         else {
                             return;
                         };
@@ -623,8 +652,11 @@ impl Hub {
                     .unwrap_or((w, h)),
             };
             let title = ax::title(pid, id);
-            let mut guard = lock(&self.share);
-            let Some(share) = guard.as_mut().filter(|s| Arc::ptr_eq(&s.capture, &capture)) else {
+            let mut guard = lock(&self.shares);
+            let Some(share) = guard
+                .iter_mut()
+                .find(|s| s.stream == stream && Arc::ptr_eq(&s.capture, &capture))
+            else {
                 return;
             };
             match (before.is_some(), resizable) {
@@ -646,43 +678,42 @@ impl Hub {
                     info.title = t;
                 }
             }
-            (capture.clone(), stream, actual)
+            (capture.clone(), capture_generation, actual)
         };
-        capture.refit(stream, actual.0, actual.1);
+        capture.refit(capture_generation, actual.0, actual.1);
     }
 
     /// Mac で決めた大きさから外れた共有中のウインドウを、決めた大きさへ戻す。戻せなければ、その大きさを受け入れて
     /// hello を送る。決めた大きさが無ければ何もしない。
     pub(super) fn revert_window_size(&self, owner: &Arc<capture::Inner>) {
-        let (stream, actual) = {
+        let (generation, actual) = {
             let _sizing = lock(&self.sizing);
-            let (held, id, pid) = match lock(&self.share).as_ref() {
+            let (held, id, pid) = match lock(&self.shares).iter().find(|s| s.capture.owns(owner)) {
                 Some(Share {
-                    capture,
                     target: Target::Window { id, pid },
                     held: Some(held),
                     ..
-                }) if capture.owns(owner) => (*held, *id, *pid),
+                }) => (*held, *id, *pid),
                 _ => return,
             };
-            let stream = owner.generation();
+            let generation = owner.generation();
             ax::set_size(pid, id, (held.0.round(), held.1.round()));
             let actual = ax::size(pid, id).unwrap_or(held);
             // 戻せたなら、映像も端末の板も今のままでよい
             if !wire::size_differs(held, actual) {
                 return;
             }
-            let mut guard = lock(&self.share);
-            let Some(share) = guard.as_mut().filter(|s| s.capture.owns(owner)) else {
+            let mut guard = lock(&self.shares);
+            let Some(share) = guard.iter_mut().find(|s| s.capture.owns(owner)) else {
                 return;
             };
             share.held = Some(actual);
             if let Some(info) = share.window.as_mut() {
                 (info.width, info.height) = (sizing::points(actual.0), sizing::points(actual.1));
             }
-            (stream, actual)
+            (generation, actual)
         };
-        owner.refit(stream, actual.0, actual.1);
+        owner.refit(generation, actual.0, actual.1);
     }
 
     /// 共有中のウインドウの大きさを読み、hello に載せる値へ反映して返す。`sizing` の下で読むので、
@@ -695,9 +726,9 @@ impl Hub {
     ) -> (f64, f64) {
         let _sizing = lock(&self.sizing);
         let (w, h) = ax::size(pid, id).unwrap_or(fallback);
-        if let Some(info) = lock(&self.share)
-            .as_mut()
-            .filter(|s| s.capture.owns(owner))
+        if let Some(info) = lock(&self.shares)
+            .iter_mut()
+            .find(|s| s.capture.owns(owner))
             .and_then(|s| s.window.as_mut())
         {
             (info.width, info.height) = (sizing::points(w), sizing::points(h));
@@ -707,9 +738,9 @@ impl Hub {
 
     /// 決めた大きさ。無ければ `None`。
     pub(super) fn held_size(&self, owner: &Arc<capture::Inner>) -> Option<(f64, f64)> {
-        lock(&self.share)
-            .as_ref()
-            .filter(|s| s.capture.owns(owner))
+        lock(&self.shares)
+            .iter()
+            .find(|s| s.capture.owns(owner))
             .and_then(|s| s.held)
     }
 
@@ -721,47 +752,72 @@ impl Hub {
         }
     }
 
-    /// 今の共有のウインドウを元へ戻し、映像を戻した大きさに合わせる。hello を送ったら `true`。
-    /// 戻すものが無ければ何もしない。
-    fn restore_current(&self) -> bool {
-        let (capture, stream) = {
+    /// 全部の共有のウインドウを元へ戻し、映像を戻した大きさに合わせる。hello を送った共有の番号を返す。
+    /// 戻すものが無い共有は何もしない。
+    fn restore_current(&self) -> Vec<u32> {
+        let restored = {
             let _sizing = lock(&self.sizing);
-            let mut guard = lock(&self.share);
-            let Some(share) = guard.as_mut() else {
-                return false;
-            };
-            let Some((target, rect)) = take_original(share) else {
-                return false;
-            };
-            if let Some(info) = share.window.as_mut() {
-                (info.width, info.height) = (sizing::points(rect.w), sizing::points(rect.h));
+            let mut guard = lock(&self.shares);
+            let mut restored = Vec::new();
+            for share in guard.iter_mut() {
+                let Some((target, rect)) = take_original(share) else {
+                    continue;
+                };
+                if let Some(info) = share.window.as_mut() {
+                    (info.width, info.height) = (sizing::points(rect.w), sizing::points(rect.h));
+                }
+                restored.push((share.stream, share.capture.clone(), target, rect));
             }
-            let capture = share.capture.clone();
             drop(guard);
-            restore_frame(target, rect);
-            let stream = capture.generation();
-            (capture, stream)
+            restored
+                .into_iter()
+                .map(|(stream, capture, target, rect)| {
+                    restore_frame(target, rect);
+                    let generation = capture.generation();
+                    (stream, capture, generation)
+                })
+                .collect::<Vec<_>>()
         };
-        // ★ `if let` の条件で鍵を取ると本体まで握り続け、`refit` が同じ鍵を取りにいって止まる
-        let size = lock(&self.share)
-            .as_ref()
-            .filter(|s| Arc::ptr_eq(&s.capture, &capture))
-            .and_then(|s| s.window.as_ref().map(|i| (i.width, i.height)));
-        let Some((w, h)) = size else {
-            return false;
-        };
-        capture.refit(stream, f64::from(w), f64::from(h));
-        true
+        let mut sent = Vec::new();
+        for (stream, capture, generation) in restored {
+            // ★ `if let` の条件で鍵を取ると本体まで握り続け、`refit` が同じ鍵を取りにいって止まる
+            let size = lock(&self.shares)
+                .iter()
+                .find(|s| s.stream == stream && Arc::ptr_eq(&s.capture, &capture))
+                .and_then(|s| s.window.as_ref().map(|i| (i.width, i.height)));
+            let Some((w, h)) = size else {
+                continue;
+            };
+            capture.refit(generation, f64::from(w), f64::from(h));
+            sent.push(stream);
+        }
+        sent
     }
 
-    /// 端末が共有をやめるよう求めた。
-    fn stop_share_request(self: &Arc<Self>, generation: u64) {
+    /// 端末が共有をやめるよう求めた。番号があればその共有だけ、無ければ全部。知らない番号は何もしない。
+    fn stop_share_request(self: &Arc<Self>, generation: u64, body: &[u8]) {
+        let Some(target) = wire::parse_stop_share(body) else {
+            return;
+        };
         if !self.is_viewer(generation) {
             return;
         }
-        self.share_seq.fetch_add(1, Ordering::SeqCst);
-        if lock(&self.share).is_some() {
-            self.stop_sharing();
+        match target {
+            StopShare::All => {
+                self.share_seq.fetch_add(1, Ordering::SeqCst);
+                self.stop_all_shares();
+            }
+            StopShare::One(stream) => {
+                let share = {
+                    let mut shares = lock(&self.shares);
+                    let at = shares.iter().position(|s| s.stream == stream);
+                    at.map(|i| shares.remove(i))
+                };
+                if let Some(share) = share {
+                    self.share_seq.fetch_add(1, Ordering::SeqCst);
+                    self.finish_stop(vec![share]);
+                }
+            }
         }
     }
 
@@ -801,11 +857,11 @@ impl Hub {
         if state.device.take().is_some() {
             self.log("Microphone forwarding stopped");
         }
-        state.sent = (false, false);
+        state.sent = (false, Vec::new());
     }
 
-    /// マイクを求める条件が揃っていれば、鳴らす先と、板に印を出すかどうか。
-    fn mic_wanted(&self) -> Option<(mic::Device, bool)> {
+    /// マイクを求める条件が揃っていれば、鳴らす先と、印を出す板の番号（小さい順）。
+    fn mic_wanted(&self) -> Option<(mic::Device, Vec<u32>)> {
         if !self.has_viewer() || !audio::available() {
             return None;
         }
@@ -815,9 +871,12 @@ impl Hub {
         let devices = mic::blackhole_devices();
         let users = mic::input_users(&devices, std::process::id() as i32)?;
         // 板が無ければ、印を付ける先が無い
-        let indicator = lock(&self.share).as_ref().is_some_and(|s| {
-            s.size.is_some() && s.shared.includes(&users.pids, mic::responsible_pid)
-        });
+        let mut indicator: Vec<u32> = lock(&self.shares)
+            .iter()
+            .filter(|s| s.size.is_some() && s.shared.includes(&users.pids, mic::responsible_pid))
+            .map(|s| s.stream)
+            .collect();
+        indicator.sort_unstable();
         Some((users.device, indicator))
     }
 
@@ -829,7 +888,7 @@ impl Hub {
             if state.device.take().is_some() {
                 self.log("Microphone forwarding stopped");
             }
-            self.mic_notify(&mut state, false, false);
+            self.mic_notify(&mut state, false, Vec::new());
             return;
         };
         if state.device != Some(device.id) {
@@ -843,7 +902,7 @@ impl Hub {
                 }
                 Err(e) => {
                     self.mic_failed(&e);
-                    self.mic_notify(&mut state, false, false);
+                    self.mic_notify(&mut state, false, Vec::new());
                     return;
                 }
             }
@@ -851,14 +910,14 @@ impl Hub {
         self.mic_notify(&mut state, true, indicator);
     }
 
-    fn mic_notify(&self, state: &mut MicState, on: bool, indicator: bool) {
-        let value = (on, on && indicator);
+    fn mic_notify(&self, state: &mut MicState, on: bool, indicator: Vec<u32>) {
+        let value = (on, if on { indicator } else { Vec::new() });
         if state.sent != value {
             self.log(&format!(
-                "Microphone requested from the viewer: on={}, indicator={}",
+                "Microphone requested from the viewer: on={}, indicator={:?}",
                 value.0, value.1
             ));
-            let body = format!("{{\"on\":{},\"indicator\":{}}}", value.0, value.1);
+            let body = wire::mic_json(value.0, &value.1);
             if let Some(v) = lock(&self.viewer).as_ref() {
                 lock(&v.queue.0).push_control(wire::MIC, body.into_bytes());
                 v.queue.1.notify_one();
@@ -958,9 +1017,9 @@ impl Hub {
         }
     }
 
-    pub(crate) fn push_frame(&self, frame: Frame) {
+    pub(crate) fn push_frame(&self, stream: u32, frame: Frame) {
         if let Some(v) = lock(&self.viewer).as_ref() {
-            lock(&v.queue.0).push(frame);
+            lock(&v.queue.0).push(stream, frame);
             v.queue.1.notify_one();
         }
     }
@@ -976,13 +1035,15 @@ impl Hub {
         target: Target,
         window: Option<wire::WindowInfo>,
     ) -> bool {
+        let stream;
         {
             let _sizing = lock(&self.sizing);
             let old = {
-                let mut guard = lock(&self.share);
-                let Some(share) = guard.as_mut().filter(|s| s.capture.owns(owner)) else {
+                let mut guard = lock(&self.shares);
+                let Some(share) = guard.iter_mut().find(|s| s.capture.owns(owner)) else {
                     return false;
                 };
+                stream = share.stream;
                 // 同じ対象の選び直しなら、決めた大きさもそのまま持つ
                 let old = (share.target != target)
                     .then(|| take_original(share))
@@ -1003,53 +1064,65 @@ impl Hub {
         }
         // 繋いだままの相手が押していた入力を、対象が変わる前に放す
         self.control_end();
-        self.announce_hello(width, height);
+        self.announce_hello(stream, width, height);
         true
     }
 
     /// 映している大きさが変わった。
-    pub(crate) fn resized(&self, width: u32, height: u32) {
-        if let Some(share) = lock(&self.share).as_mut() {
+    pub(crate) fn resized(&self, stream: u32, width: u32, height: u32) {
+        if let Some(share) = lock(&self.shares).iter_mut().find(|s| s.stream == stream) {
             share.size = Some((width, height));
         }
-        self.announce_hello(width, height);
+        self.announce_hello(stream, width, height);
     }
 
-    /// 繋いでいる相手の映像を切り替える。古い映像は捨て、次のキーフレームから出し直す。
-    fn announce(&self, kind: u8, body: Vec<u8>) {
+    /// 繋いでいる相手のその番号の映像を切り替える。古い映像は捨て、次のキーフレームから出し直す。
+    fn announce_hello(&self, stream: u32, width: u32, height: u32) {
+        let window = lock(&self.shares)
+            .iter()
+            .find(|s| s.stream == stream)
+            .and_then(|s| {
+                let mut w = s.window.clone()?;
+                w.held = s.held.is_some();
+                Some(w)
+            });
+        let hello = wire::hello_json(stream, width, height, window.as_ref());
         if let Some(v) = lock(&self.viewer).as_ref() {
             {
                 let mut q = lock(&v.queue.0);
-                q.reset_video();
-                q.push_control(kind, body);
+                q.reset_video(stream);
+                q.push_control(wire::HELLO, hello.into_bytes());
             }
             v.queue.1.notify_one();
         }
     }
 
-    fn announce_hello(&self, width: u32, height: u32) {
-        let window = lock(&self.share).as_ref().and_then(|s| {
-            let mut w = s.window.clone()?;
-            w.held = s.held.is_some();
-            Some(w)
-        });
-        let hello = wire::hello_json(width, height, window.as_ref());
-        self.announce(wire::HELLO, hello.into_bytes());
-    }
-
-    /// 映像の大きさはそのままで、hello を送り直す。
-    pub(super) fn hello_again(&self) {
-        let size = lock(&self.share).as_ref().and_then(|s| s.size);
-        if let Some((w, h)) = size {
-            self.announce_hello(w, h);
+    /// 繋いでいる相手に、その番号の映像の終わりを伝える。
+    fn announce_end(&self, stream: u32) {
+        if let Some(v) = lock(&self.viewer).as_ref() {
+            {
+                let mut q = lock(&v.queue.0);
+                q.remove_video(stream);
+                q.push_control(wire::VIDEO_END, wire::video_end_json(stream).into_bytes());
+            }
+            v.queue.1.notify_one();
         }
     }
 
-    /// `owner` が今の共有の取得か。
+    /// 映像の大きさはそのままで、その番号の hello を送り直す。
+    pub(super) fn hello_again(&self, stream: u32) {
+        let size = lock(&self.shares)
+            .iter()
+            .find(|s| s.stream == stream)
+            .and_then(|s| s.size);
+        if let Some((w, h)) = size {
+            self.announce_hello(stream, w, h);
+        }
+    }
+
+    /// `owner` が今ある共有の取得か。
     pub(super) fn is_current(&self, owner: &Arc<capture::Inner>) -> bool {
-        lock(&self.share)
-            .as_ref()
-            .is_some_and(|s| s.capture.owns(owner))
+        lock(&self.shares).iter().any(|s| s.capture.owns(owner))
     }
 
     /// 取得が終わった。置き換えられた古い取得からの知らせは無視する。
@@ -1059,31 +1132,39 @@ impl Hub {
         reason: Option<String>,
     ) {
         let share = {
-            let mut guard = lock(&self.share);
-            if !guard.as_ref().is_some_and(|s| s.capture.owns(owner)) {
+            let mut shares = lock(&self.shares);
+            let Some(at) = shares.iter().position(|s| s.capture.owns(owner)) else {
                 return;
-            }
-            guard.take()
+            };
+            shares.remove(at)
         };
-        self.finish_stop(share);
+        self.finish_stop(vec![share]);
         if let Some(r) = reason {
             self.log(&format!("Screen sharing ended: {r}"));
             self.notice(text::current().screen_failed.into());
         }
     }
 
-    fn stop_sharing(self: &Arc<Self>) {
-        let share = lock(&self.share).take();
-        self.finish_stop(share);
+    fn stop_all_shares(self: &Arc<Self>) {
+        let stopped = std::mem::take(&mut *lock(&self.shares));
+        self.finish_stop(stopped);
     }
 
-    fn finish_stop(self: &Arc<Self>, share: Option<Share>) {
-        if let Some(share) = share {
+    /// 取り外した共有を止める。待機の間と、ほかの共有が残る間は、映像の終わりを伝えて接続を残す。
+    fn finish_stop(self: &Arc<Self>, stopped: Vec<Share>) {
+        if stopped.is_empty() {
+            return;
+        }
+        let streams: Vec<u32> = stopped.iter().map(|s| s.stream).collect();
+        for share in stopped {
             share.capture.stop();
             self.restore_original(share);
         }
-        if self.standby.load(Ordering::SeqCst) {
-            self.announce(wire::VIDEO_END, Vec::new());
+        let remaining = !lock(&self.shares).is_empty();
+        if self.standby.load(Ordering::SeqCst) || remaining {
+            for stream in streams {
+                self.announce_end(stream);
+            }
         } else {
             self.release_listener_if_unused();
         }
@@ -1128,7 +1209,7 @@ impl Hub {
 
     /// 待機が切れていて共有も無ければ、待ち受けを閉じて繋いでいる相手を切る。
     fn release_listener_if_unused(&self) {
-        if self.standby.load(Ordering::SeqCst) || lock(&self.share).is_some() {
+        if self.standby.load(Ordering::SeqCst) || !lock(&self.shares).is_empty() {
             return;
         }
         self.close_listener();
@@ -1371,13 +1452,16 @@ impl Hub {
         self.control_end();
         self.mic_stop();
         // 前の相手が決めた大きさは、新しい相手に持ち越さない
-        // 戻したときの `refit` が hello を送るので、続けて送らない
-        if !self.restore_current() {
-            // 共有の最中に繋いだ相手には、今の映像の始まりを伝える
-            let size = lock(&self.share).as_ref().and_then(|s| s.size);
-            if let Some((w, h)) = size {
-                self.announce_hello(w, h);
-            }
+        // 戻したときの `refit` が hello を送るので、その共有には続けて送らない
+        let restored = self.restore_current();
+        // 共有の最中に繋いだ相手には、共有ごとに今の映像の始まりを伝える
+        let sizes: Vec<(u32, (u32, u32))> = lock(&self.shares)
+            .iter()
+            .filter(|s| !restored.contains(&s.stream))
+            .filter_map(|s| Some((s.stream, s.size?)))
+            .collect();
+        for (stream, (w, h)) in sizes {
+            self.announce_hello(stream, w, h);
         }
         self.changed();
         self.log(&format!("Screen viewer attached: {ip}"));
@@ -1395,7 +1479,7 @@ impl Hub {
                         }
                         wire::LIST_REQUEST => hub.windows_request(generation, body),
                         wire::SHARE_WINDOW => hub.share_window(generation, body),
-                        wire::STOP_SHARE => hub.stop_share_request(generation),
+                        wire::STOP_SHARE => hub.stop_share_request(generation, body),
                         wire::OPEN_APP => hub.open_app(generation, body),
                         wire::WINDOW_SIZE => hub.window_size_request(generation, body),
                         _ => {}
@@ -1432,10 +1516,13 @@ impl Hub {
         out: &mut impl Write,
         queue: &Queue,
     ) -> Result<(), String> {
-        let send = |out: &mut dyn Write, kind: u8, body: &[u8]| -> Result<(), String> {
-            out.write_all(&wire::frame(kind, body))
+        let put = |out: &mut dyn Write, bytes: &[u8]| -> Result<(), String> {
+            out.write_all(bytes)
                 .and_then(|_| out.flush())
                 .map_err(|e| e.to_string())
+        };
+        let send = |out: &mut dyn Write, kind: u8, body: &[u8]| -> Result<(), String> {
+            put(out, &wire::frame(kind, body))
         };
         let current = || {
             lock(&self.viewer)
@@ -1449,7 +1536,7 @@ impl Hub {
 
         let mut last_write = Instant::now();
         while current() {
-            let (next, need_key) = {
+            let (next, need_keys) = {
                 let (m, cv) = &**queue;
                 let mut q = lock(m);
                 let mut frame = q.pop();
@@ -1463,16 +1550,20 @@ impl Hub {
                 }
                 (frame, q.take_needs_keyframe())
             };
-            if need_key {
-                let capture = lock(&self.share).as_ref().map(|s| s.capture.clone());
-                if let Some(capture) = capture {
+            if !need_keys.is_empty() {
+                let captures: Vec<_> = lock(&self.shares)
+                    .iter()
+                    .filter(|s| need_keys.contains(&s.stream))
+                    .map(|s| s.capture.clone())
+                    .collect();
+                for capture in captures {
                     capture.request_keyframe();
                 }
             }
             match next {
                 Some(Outgoing::Control(kind, body)) => send(out, kind, &body)?,
                 Some(Outgoing::Audio(a)) => send(out, wire::AUDIO, &a)?,
-                Some(Outgoing::Video(f)) => send(out, wire::VIDEO, &f.data)?,
+                Some(Outgoing::Video(stream, f)) => put(out, &wire::video_frame(stream, &f.data))?,
                 None if last_write.elapsed() >= KEEPALIVE_AFTER => send(out, wire::KEEPALIVE, &[])?,
                 None => continue,
             }

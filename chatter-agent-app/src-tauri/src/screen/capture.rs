@@ -4,7 +4,7 @@
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::{null_mut, NonNull};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -141,10 +141,16 @@ impl Handler {
     }
 }
 
+/// 出力コールバックの refcon。どの映像のフレームかを持つ。
+struct Refcon {
+    hub: Arc<Hub>,
+    stream: u32,
+}
+
 struct Encoder {
     session: CFRetained<VTCompressionSession>,
-    /// コールバックの refcon。`Drop` で手放す。
-    hub: *const Hub,
+    /// コールバックの refcon。`session` を無効にした後の `Drop` で手放す。
+    refcon: *mut Refcon,
     width: usize,
     height: usize,
 }
@@ -152,8 +158,11 @@ struct Encoder {
 unsafe impl Send for Encoder {}
 
 impl Encoder {
-    fn new(hub: &Arc<Hub>, width: u32, height: u32) -> Result<Self, String> {
-        let refcon = Arc::into_raw(hub.clone());
+    fn new(hub: &Arc<Hub>, stream: u32, width: u32, height: u32) -> Result<Self, String> {
+        let refcon = Box::into_raw(Box::new(Refcon {
+            hub: hub.clone(),
+            stream,
+        }));
         let mut out: *mut VTCompressionSession = null_mut();
         let status = unsafe {
             VTCompressionSession::create(
@@ -170,12 +179,12 @@ impl Encoder {
             )
         };
         let Some(raw) = NonNull::new(out).filter(|_| status == 0) else {
-            drop(unsafe { Arc::from_raw(refcon) });
+            drop(unsafe { Box::from_raw(refcon) });
             return Err(format!("VTCompressionSessionCreate failed ({status})"));
         };
         let enc = Encoder {
             session: unsafe { CFRetained::from_raw(raw) },
-            hub: refcon,
+            refcon,
             width: width as usize,
             height: height as usize,
         };
@@ -249,8 +258,8 @@ impl Encoder {
                 &mut flags,
             );
             if status != 0 {
-                if let Some(hub) = self.hub.as_ref() {
-                    hub.encode_failed(status);
+                if let Some(refcon) = self.refcon.as_ref() {
+                    refcon.hub.encode_failed(status);
                 }
             }
         }
@@ -263,7 +272,8 @@ impl Drop for Encoder {
         unsafe {
             self.session.complete_frames(kCMTimeInvalid);
             self.session.invalidate();
-            drop(Arc::from_raw(self.hub));
+            // `invalidate` の後は出力コールバックが呼ばれないので、refcon を手放してよい
+            drop(Box::from_raw(self.refcon));
         }
     }
 }
@@ -277,9 +287,11 @@ unsafe extern "C-unwind" fn vt_output(
     sample: *mut CMSampleBuffer,
 ) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        let (Some(hub), Some(sample)) = (unsafe { (refcon as *const Hub).as_ref() }, unsafe {
-            sample.as_ref()
-        }) else {
+        let (Some(Refcon { hub, stream }), Some(sample)) =
+            (unsafe { (refcon as *const Refcon).as_ref() }, unsafe {
+                sample.as_ref()
+            })
+        else {
             return;
         };
         if status != 0 {
@@ -287,7 +299,7 @@ unsafe extern "C-unwind" fn vt_output(
             return;
         }
         match annexb_of(sample) {
-            Some(frame) => hub.push_frame(frame),
+            Some(frame) => hub.push_frame(*stream, frame),
             None => hub.log("Dropped an encoded frame that could not be converted"),
         }
     }));
@@ -372,6 +384,8 @@ pub(crate) struct Inner {
     hub: Arc<Hub>,
     objects: Mutex<Objects>,
     generation: AtomicU64,
+    /// 映像の番号。共有として置かれるときに決まり、選び直しでは変わらない。
+    stream: AtomicU32,
     encoder: Mutex<Option<Encoder>>,
     /// 窓を最小化した間などはフレームが来ないので、最後の1枚を持っておく。
     latest: Mutex<Option<Unsync<CFRetained<CVImageBuffer>>>>,
@@ -393,6 +407,7 @@ impl Capture {
                 hub,
                 objects: Mutex::new(Objects::default()),
                 generation: AtomicU64::new(0),
+                stream: AtomicU32::new(0),
                 encoder: Mutex::new(None),
                 latest: Mutex::new(None),
                 force_key: AtomicBool::new(false),
@@ -406,6 +421,11 @@ impl Capture {
     /// この取得が、`inner` を持つものか。
     pub(super) fn owns(&self, inner: &Arc<Inner>) -> bool {
         Arc::ptr_eq(&self.inner, inner)
+    }
+
+    /// 共有として置かれるときに、映像の番号を決める。取得を始める前に呼ぶ。
+    pub(super) fn set_stream(&self, stream: u32) {
+        self.inner.stream.store(stream, Ordering::SeqCst);
     }
 
     /// 今のストリームの世代。`refit` に渡して、その間に選び直されていたら何もしないようにする。
@@ -550,12 +570,16 @@ impl Inner {
         if self.encoder_size().is_some_and(|c| c != fit) {
             self.resize(generation, fit.0, fit.1);
         } else {
-            self.hub.hello_again();
+            self.hub.hello_again(self.stream());
         }
     }
 
     pub(super) fn generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
+    }
+
+    fn stream(&self) -> u32 {
+        self.stream.load(Ordering::SeqCst)
     }
 
     fn encoder_size(&self) -> Option<(u32, u32)> {
@@ -675,8 +699,8 @@ impl Inner {
         }
         // 古いエンコーダの残りを出し切ってから、新しい大きさの始まりを伝える
         *encoder = None;
-        self.hub.resized(w, h);
-        match Encoder::new(&self.hub, w, h) {
+        self.hub.resized(self.stream(), w, h);
+        match Encoder::new(&self.hub, self.stream(), w, h) {
             Ok(enc) => *encoder = Some(enc),
             Err(e) => {
                 drop(encoder);
@@ -709,7 +733,7 @@ impl Inner {
     }
 
     fn start(self: &Arc<Self>, filter: &SCContentFilter, w: u32, h: u32) -> Result<u64, String> {
-        *lock(&self.encoder) = Some(Encoder::new(&self.hub, w, h)?);
+        *lock(&self.encoder) = Some(Encoder::new(&self.hub, self.stream(), w, h)?);
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let handler = Handler::new(self.clone(), generation);
         let queue = DispatchQueue::new("chatter-agent.screen", None);

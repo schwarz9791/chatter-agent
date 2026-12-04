@@ -1351,9 +1351,17 @@ public final class ScreenReceiver {
                 }
                 if (st.configGen == gen && !st.closed) s = st.surface;
             }
-            if (timedOut) throw new IOException("no surface");
+            if (timedOut) {
+                failStream(st, "no surface");
+                return;
+            }
             if (s == null || stopped) return;
-            createCodec(st, s, w, h);
+            try {
+                createCodec(st, s, w, h);
+            } catch (Exception e) {
+                failStream(st, "decoder could not be created: " + e);
+                return;
+            }
             synchronized (st.lock) {
                 st.builtGen = gen;
                 st.backlog = st.queue.size();
@@ -1361,6 +1369,14 @@ public final class ScreenReceiver {
             synchronized (surfaceLock) {
                 st.awaitingSurface = false;
             }
+        }
+
+        // 作れなかった番号だけ、Mac にその共有をやめさせて畳む。接続とほかの番号は保つ
+        void failStream(Stream st, String reason) {
+            Log.w(TAG, LOG + "stream " + st.id + " failed: " + reason);
+            enqueueCommand(KIND_STOP_SHARE, "{\"stream\":" + st.id + "}");
+            st.closed = true;
+            wake(st);
         }
 
         void createCodec(final Stream st, Surface s, int w, int h) throws Exception {

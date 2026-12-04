@@ -84,9 +84,13 @@ namespace ChatterMascot.Xr
 
         private int _order;
 
+        // 置き場所をこの板の隣にする（姿勢が決まっていない新しい板だけ。最初に置くときに使う）
+        private XrScreenBoard _placeNextTo;
+
         internal XrScreenBoard(int stream, XROrigin origin, XrScreenLink owner, int order, float longSide,
-            bool hasPose, Vector3 position, Quaternion rotation)
+            bool hasPose, Vector3 position, Quaternion rotation, XrScreenBoard placeNextTo)
         {
+            _placeNextTo = placeNextTo;
             Stream = stream;
             _origin = origin;
             _owner = owner;
@@ -101,17 +105,31 @@ namespace ChatterMascot.Xr
         public int Stream { get; }
 
         /// <summary>レイヤーの重なり順。小さいほど奥。</summary>
-        public int Order
+        public int Order => _order;
+
+        /// <summary>
+        /// 重なり順を変える。レイヤーは、ほかのレイヤーが使っている値には変えられないので、
+        /// 呼び出し側は使ったことのない値を渡す。変わらなかったときは、実際の値を保つ。
+        /// </summary>
+        internal void TrySetOrder(int value)
         {
-            get => _order;
-            set
-            {
-                _order = value;
 #if UNITY_ANDROID && !UNITY_EDITOR
-                if (_layer != null) _layer.Order = value;
-#endif
+            if (_layer != null)
+            {
+                _layer.Order = value;
+                if (_layer.Order != value)
+                {
+                    Debug.LogWarning($"[Mascot] XR screen: layer order could not be changed stream={Stream} wanted={value} actual={_layer.Order}");
+                }
+                _order = _layer.Order;
+                return;
             }
+#endif
+            _order = value;
         }
+
+        /// <summary>板の大きさ（m）。</summary>
+        internal Vector2 BoardSize => Size;
 
         /// <summary>板の長辺（m）。</summary>
         public float LongSide => _longSide;
@@ -142,7 +160,13 @@ namespace ChatterMascot.Xr
         {
             distance = 0f;
             if (!Shown) return BoardPart.None;
-            return XrBoardRules.Pick(ray, _position, _rotation, Size, out distance, _windowBoard.HasValue);
+            var part = XrBoardRules.Pick(ray, _position, _rotation, Size, out distance, _windowBoard.HasValue);
+#if UNITY_ANDROID && !UNITY_EDITOR
+            // ツールバーは見えている間だけ当たる
+            if (part == BoardPart.None && _glow > 0f)
+                part = XrToolbarRules.Pick(ray, _position, _rotation, Size, ToolbarShowsApps, out distance);
+#endif
+            return part;
         }
 
         /// <summary>
@@ -271,6 +295,7 @@ namespace ChatterMascot.Xr
             if (_dragPart == BoardPart.None) return;
             _dragPart = BoardPart.None;
             LogPose("drag ended");
+            _owner.ArrangeLayers();
             if (!_resizingWindow) return;
             _resizingWindow = false;
             var points = XrBoardRules.PointsFromMeters(_windowBoard.Value);
@@ -281,22 +306,25 @@ namespace ChatterMascot.Xr
 #endif
         }
 
-        /// <summary>
-        /// 位置を今の視点の正面へ戻す。大きさは保つ。出ていなければ、次に出すときに決め直す。
-        /// </summary>
-        public void ResetPosition()
+        /// <summary>姿勢を忘れて、次に出すときに決め直す。大きさは保つ。</summary>
+        internal void ForgetPose()
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
             _dragPart = BoardPart.None;
             CancelResize();
-            if (!Shown || _origin.Camera == null)
-            {
-                _hasPose = false;
-                if (Shown) Apply();
-                return;
-            }
-            var camera = _origin.Camera.transform;
-            (_position, _rotation) = XrBoardRules.InitialPose(camera.position, camera.forward);
+            _hasPose = false;
+#endif
+        }
+
+        /// <summary>つまんでいても外して、決まった姿勢へ置く。大きさは保つ。</summary>
+        internal void PlaceAt(Vector3 position, Quaternion rotation)
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            _dragPart = BoardPart.None;
+            CancelResize();
+            _position = position;
+            _rotation = rotation;
+            _hasPose = true;
             Apply();
             LogPose("position reset");
 #endif
@@ -357,6 +385,11 @@ namespace ChatterMascot.Xr
         private Material _micMaterial;
         private Mesh _micMesh;
 
+        private XrBoardToolbar _toolbar;
+
+        // 板が上限に達していれば、アプリ一覧のボタンは出さない
+        private bool ToolbarShowsApps => _owner.Boards.Count < XrBoardLayout.MaxBoards;
+
         /// <summary>印は、マイクを使っているアプリがこの板の上にあるときだけ。</summary>
         internal void UpdateMic(bool micActive)
         {
@@ -400,7 +433,11 @@ namespace ChatterMascot.Xr
             if (_layer == null)
             {
                 // 作った直後は Surface がまだ無く、取りに行くとエラーログが出る
-                if (BuildBoard(width, height)) _nextSurfaceAt = Time.unscaledTime + SurfacePollSeconds;
+                if (BuildBoard(width, height))
+                {
+                    _nextSurfaceAt = Time.unscaledTime + SurfacePollSeconds;
+                    _owner.ArrangeLayers();
+                }
                 return;
             }
 
@@ -476,7 +513,10 @@ namespace ChatterMascot.Xr
             {
                 var camera = _origin.Camera;
                 if (camera == null) return false;
-                (_position, _rotation) = XrBoardRules.InitialPose(camera.transform.position, camera.transform.forward);
+                var next = _placeNextTo;
+                _placeNextTo = null;
+                if (next == null || !_owner.TryPlaceNextTo(next, this, Size, out _position, out _rotation))
+                    (_position, _rotation) = XrBoardRules.InitialPose(camera.transform.position, camera.transform.forward);
                 _hasPose = true;
             }
 
@@ -494,6 +534,8 @@ namespace ChatterMascot.Xr
             go.transform.SetPositionAndRotation(_position, _rotation);
             go.SetActive(true);
             _layer = layer;
+            // 有効にしたとき、使われている値なら別の値に振り直される
+            _order = layer.Order;
             _hasLayerId = false;
 
             _punch = GameObject.CreatePrimitive(PrimitiveType.Quad);
@@ -503,6 +545,7 @@ namespace ChatterMascot.Xr
 
             BuildFrame();
             BuildMicDot();
+            _toolbar = new XrBoardToolbar();
             Apply();
             Debug.Log($"[Mascot] XR screen: board shown stream={Stream} {width}x{height} order={_layer.Order}");
             LogPose("board placed");
@@ -654,8 +697,13 @@ namespace ChatterMascot.Xr
             }
 
             var step = Time.unscaledDeltaTime / GlowFadeSeconds;
+            // ツールバーを指している間は、板を指している扱いのまま（出たままにする）。角の L 字は出さない
+            var hovered = pointed ? XrToolbarRules.ButtonAt(_hoverLocal, Size, ToolbarShowsApps) : BoardPart.None;
+            if (hovered != BoardPart.None) near = false;
+
             _glow = Mathf.MoveTowards(_glow, pointed ? 1f : 0f, step);
             _handleStrength = Mathf.MoveTowards(_handleStrength, near ? 1f : 0f, step);
+            if (_toolbar != null) _toolbar.Update(_position, _rotation, Size, ToolbarShowsApps, _glow, hovered, step);
 
             if (_frame == null) return;
             var visible = _glow > 0f || _handleStrength > 0f;
@@ -715,6 +763,8 @@ namespace ChatterMascot.Xr
             if (_frame != null) Destroy(_frame);
             if (_frameMaterial != null) Destroy(_frameMaterial);
             if (_frameMesh != null) Destroy(_frameMesh);
+            if (_toolbar != null) _toolbar.Destroy();
+            _toolbar = null;
             if (_micDot != null) Destroy(_micDot);
             if (_micMaterial != null) Destroy(_micMaterial);
             if (_micMesh != null) Destroy(_micMesh);

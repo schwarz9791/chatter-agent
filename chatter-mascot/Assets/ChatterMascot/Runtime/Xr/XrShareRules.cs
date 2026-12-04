@@ -8,6 +8,9 @@ namespace ChatterMascot.Xr
     {
         public long id;
         public string title;
+
+        /// <summary>もう板になっている。選べない。</summary>
+        public bool shared;
     }
 
     [Serializable]

@@ -21,6 +21,17 @@ namespace ChatterMascot.Tests
         }
 
         [Test]
+        public void ParsesWhichWindowsAreAlreadyBoards()
+        {
+            var list = XrShareRules.Parse(
+                "{\"apps\":[{\"name\":\"Safari\",\"windows\":[{\"id\":1,\"title\":\"a\",\"shared\":true},{\"id\":2,\"title\":\"b\",\"shared\":false},{\"id\":3,\"title\":\"c\"}]}]}");
+
+            Assert.That(list.apps[0].windows[0].shared, Is.True);
+            Assert.That(list.apps[0].windows[1].shared, Is.False);
+            Assert.That(list.apps[0].windows[2].shared, Is.False);
+        }
+
+        [Test]
         public void ParsesDenied()
         {
             var list = XrShareRules.Parse("{\"denied\":true}");

@@ -50,8 +50,8 @@ const STANDBY_POLL: Duration = Duration::from_secs(5);
 /// 詰まりをカーネルに隠さず、送信待ちの上限で受けるための小さな送信バッファ。
 const SEND_BUFFER: libc::c_int = 256 * 1024;
 
-/// 同時に持てる共有の数。上限に達したときに共有を始めると、今の共有を置き換える。
-const MAX_SHARES: usize = 1;
+/// 同時に持てる共有の数。上限に達していると、端末からの共有の開始は何もしない。
+const MAX_SHARES: usize = 4;
 
 /// メニューに映す状態。
 pub struct View {
@@ -87,9 +87,27 @@ struct Listener {
     denied_ips: HashSet<IpAddr>,
 }
 
+/// 共有の始まり方。
+enum Origin {
+    /// メニューから。共有が 1 つも無いときだけ始める。
+    Menu,
+    /// 端末から。`seq` はその要求の番号、`window` は共有するウインドウ。
+    Device { seq: u64, window: u32 },
+}
+
+/// 共有の記録を置けなかった理由。
+enum Refused {
+    /// 共有が既にある（メニューから）、または後から別の要求が来ていた。
+    Superseded,
+    Full,
+    AlreadyShared,
+}
+
 /// 取得とエンコード。映像の番号は共有ごとに 1 つで、共有が続く間（ピッカーの選び直しを含む）変わらない。
 struct Share {
     stream: u32,
+    /// 共有しているウインドウ。取得が始まる前から分かるように、置く時点で持つ。
+    window_id: Option<u32>,
     capture: Arc<Capture>,
     size: Option<(u32, u32)>,
     shared: mic::Shared,
@@ -248,7 +266,7 @@ impl Screen {
         }
         let capture = Arc::new(Capture::new(hub.app.clone(), hub.clone()));
         // 応答を待つ間に別の操作が先に始めていたら、そちらに任せる
-        if hub.install_share(&capture, false, None).is_err() {
+        if hub.install_share(&capture, Origin::Menu).is_err() {
             return;
         }
         hub.changed();
@@ -347,34 +365,38 @@ impl Hub {
         (self.on_change)(&view);
     }
 
-    /// 共有の記録を置く。上限に達していて `replace` でなければ `Err`。上限に達していて `replace` なら、
-    /// 最も古い共有を取り除いて返し、その番号を引き継ぐ。そうでなければ新しい番号を振る。
-    /// `seq` を渡したときは、その後に別の要求が来ていれば `Err`（何も置かない）。
-    fn install_share(
-        &self,
-        capture: &Arc<Capture>,
-        replace: bool,
-        seq: Option<u64>,
-    ) -> Result<Option<Share>, ()> {
+    /// 共有の記録を置く。端末からのときは、その後に別の要求が来ていたり、上限に達していたり、
+    /// 同じウインドウを既に共有していたりすれば置かない。判断は鍵の中で行う。
+    fn install_share(&self, capture: &Arc<Capture>, origin: Origin) -> Result<(), Refused> {
         let mut shares = lock(&self.shares);
-        let full = shares.len() >= MAX_SHARES;
-        if full && !replace {
-            return Err(());
-        }
-        if seq.is_some_and(|s| self.share_seq.load(Ordering::SeqCst) != s) {
-            return Err(());
-        }
+        let window_id = match origin {
+            Origin::Menu => {
+                if !shares.is_empty() {
+                    return Err(Refused::Superseded);
+                }
+                None
+            }
+            Origin::Device { seq, window } => {
+                if self.share_seq.load(Ordering::SeqCst) != seq {
+                    return Err(Refused::Superseded);
+                }
+                if shares.len() >= MAX_SHARES {
+                    return Err(Refused::Full);
+                }
+                if shares.iter().any(|s| s.window_id == Some(window)) {
+                    return Err(Refused::AlreadyShared);
+                }
+                Some(window)
+            }
+        };
         self.encode_failure_logged.store(false, Ordering::SeqCst);
         self.control_unknown_logged.store(false, Ordering::SeqCst);
         self.control_denied_logged.store(false, Ordering::SeqCst);
-        let old = full.then(|| shares.remove(0));
-        let stream = old.as_ref().map_or_else(
-            || self.next_stream.fetch_add(1, Ordering::SeqCst) + 1,
-            |o| o.stream,
-        );
+        let stream = self.next_stream.fetch_add(1, Ordering::SeqCst) + 1;
         capture.set_stream(stream);
         shares.push(Share {
             stream,
+            window_id,
             capture: capture.clone(),
             size: None,
             shared: mic::Shared::Display,
@@ -383,7 +405,15 @@ impl Hub {
             original: None,
             held: None,
         });
-        Ok(old)
+        Ok(())
+    }
+
+    /// 共有しているウインドウの ID。
+    fn shared_windows(&self) -> HashSet<u32> {
+        lock(&self.shares)
+            .iter()
+            .filter_map(|s| s.window_id)
+            .collect()
     }
 
     /// 端末が一覧を求めた・やめた。求めている間は、変わったときだけ送る。
@@ -430,7 +460,7 @@ impl Hub {
     /// 送る一覧。許可が無ければ `denied`。取れなかったときは `None`。
     fn windows_body(&self) -> Option<(String, windows::Listed)> {
         if windows::permitted() {
-            return windows::snapshot_json();
+            return windows::snapshot_json(&self.shared_windows());
         }
         if !self.windows_denied_logged.swap(true, Ordering::SeqCst) {
             self.log("Window list was not sent: Screen Recording access is not allowed");
@@ -454,7 +484,7 @@ impl Hub {
         Some((windows::DENIED_JSON.into(), Default::default()))
     }
 
-    /// 端末が選んだウインドウの共有を始める。共有の最中なら置き換え、映像の終わりは挟まない。
+    /// 端末が選んだウインドウの共有を、新しい番号で足す。
     fn share_window(self: &Arc<Self>, generation: u64, body: &[u8]) {
         let Some(id) = serde_json::from_slice::<serde_json::Value>(body)
             .ok()
@@ -521,7 +551,7 @@ impl Hub {
                 {
                     return;
                 }
-                if let Some(window) = windows::find_app_window(&id) {
+                if let Some(window) = windows::find_app_window(&id, &hub.shared_windows()) {
                     hub.start_window_share(window, seq);
                     return;
                 }
@@ -549,13 +579,20 @@ impl Hub {
             return;
         };
         let capture = Arc::new(Capture::new(self.app.clone(), self.clone()));
-        // 後から別の要求が来ていたら、何も始めない
-        let Ok(old) = self.install_share(&capture, true, Some(seq)) else {
-            return;
-        };
-        if let Some(old) = old {
-            old.capture.stop();
-            self.restore_original(old);
+        // 後から別の要求が来ていたり、上限や重複に当たったりしたら、何も始めない
+        match self.install_share(&capture, Origin::Device { seq, window: id }) {
+            Ok(()) => {}
+            Err(Refused::Superseded) => return,
+            Err(Refused::Full) => {
+                self.log(
+                    "Window share requested by the device was ignored: the share limit is reached",
+                );
+                return;
+            }
+            Err(Refused::AlreadyShared) => {
+                self.log("Window share requested by the device was ignored: the window is already shared");
+                return;
+            }
         }
         self.changed();
         let app = unsafe { window.owningApplication() };
@@ -813,8 +850,8 @@ impl Hub {
                     let at = shares.iter().position(|s| s.stream == stream);
                     at.map(|i| shares.remove(i))
                 };
+                // 他の板を閉じただけで、アプリを開くのを待つ共有の開始を取り消さない
                 if let Some(share) = share {
-                    self.share_seq.fetch_add(1, Ordering::SeqCst);
                     self.finish_stop(vec![share]);
                 }
             }
@@ -1050,6 +1087,11 @@ impl Hub {
                     .flatten();
                 share.size = Some((width, height));
                 share.shared = shared;
+                match target {
+                    Target::Window { id, .. } => share.window_id = Some(id),
+                    Target::Display(_) => share.window_id = None,
+                    Target::Unknown => {}
+                }
                 share.target = target;
                 share.window = window;
                 old
@@ -1062,8 +1104,8 @@ impl Hub {
         if target == Target::Unknown && !self.control_unknown_logged.swap(true, Ordering::SeqCst) {
             self.log("Input from the device is unavailable: cannot identify the shared display or window");
         }
-        // 繋いだままの相手が押していた入力を、対象が変わる前に放す
-        self.control_end();
+        // 繋いだままの相手が押していたボタンを、対象が変わる前に放す
+        self.control_end_stream(stream);
         self.announce_hello(stream, width, height);
         true
     }
@@ -1125,7 +1167,7 @@ impl Hub {
         lock(&self.shares).iter().any(|s| s.capture.owns(owner))
     }
 
-    /// 取得が終わった。置き換えられた古い取得からの知らせは無視する。
+    /// 取得が終わった。既に取り除いた共有の取得からの知らせは無視する。
     pub(super) fn capture_ended(
         self: &Arc<Self>,
         owner: &Arc<capture::Inner>,
@@ -1162,13 +1204,15 @@ impl Hub {
         }
         let remaining = !lock(&self.shares).is_empty();
         if self.standby.load(Ordering::SeqCst) || remaining {
-            for stream in streams {
+            for &stream in &streams {
                 self.announce_end(stream);
             }
         } else {
             self.release_listener_if_unused();
         }
-        self.control_end();
+        for stream in streams {
+            self.control_end_stream(stream);
+        }
         self.sync_audio();
         self.changed();
     }

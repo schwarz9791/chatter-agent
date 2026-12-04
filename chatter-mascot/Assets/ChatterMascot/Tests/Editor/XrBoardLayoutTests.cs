@@ -11,127 +11,225 @@ namespace ChatterMascot.Tests
         private static readonly Vector2 Size = new Vector2(1.2f, 0.8f);
         private static readonly List<BoardFootprint> None = new List<BoardFootprint>();
 
-        [Test]
-        public void NewBoardGoesToTheRightOfTheSourceWithAGap()
+        private static readonly Vector3 Viewer = new Vector3(0.5f, 1.4f, -1f);
+
+        private static BoardFootprint Front(Vector2 size, float distance = 1.5f, float yawDegrees = 0f, float height = 1.4f)
         {
-            var rotation = Quaternion.LookRotation(Vector3.forward);
-            var source = new BoardFootprint(new Vector3(0f, 1.5f, 1.5f), rotation, Size);
-            var size = new Vector2(0.6f, 0.9f);
+            var direction = Quaternion.Euler(0f, yawDegrees, 0f) * Vector3.forward;
+            var position = new Vector3(Viewer.x, height, Viewer.z) + direction * distance;
+            return new BoardFootprint(position, Quaternion.LookRotation(direction, Vector3.up), size);
+        }
 
-            var position = XrBoardLayout.NextTo(source, size, new List<BoardFootprint> { source });
+        private static float YawOf(Vector3 position)
+        {
+            var d = position - Viewer;
+            return Mathf.Atan2(d.x, d.z);
+        }
 
-            var expected = Size.x * 0.5f + XrBoardLayout.BoardGap + size.x * 0.5f;
-            Assert.That(position.x - source.Position.x, Is.EqualTo(expected).Within(1e-4f));
-            Assert.That(position.y, Is.EqualTo(source.Position.y).Within(1e-4f));
-            Assert.That(position.z, Is.EqualTo(source.Position.z).Within(1e-4f));
+        private static float FlatDistance(Vector3 position)
+        {
+            var d = position - Viewer;
+            return new Vector2(d.x, d.z).magnitude;
         }
 
         [Test]
-        public void FollowsTheSourceRotation()
+        public void NewBoardKeepsTheSourceDistanceAndHeight()
         {
-            var rotation = Quaternion.Euler(0f, 90f, 0f);
-            var source = new BoardFootprint(Vector3.zero, rotation, Size);
+            var source = Front(Size, distance: 2.2f, yawDegrees: 30f, height: 1.7f);
 
-            var position = XrBoardLayout.NextTo(source, Size, None);
+            var (position, _) = XrBoardLayout.NextTo(Viewer, source, new Vector2(0.6f, 0.9f), new List<BoardFootprint> { source });
 
-            Assert.That(Vector3.Dot(position, rotation * Vector3.right), Is.GreaterThan(1f));
-            Assert.That(Vector3.Dot(position, rotation * Vector3.forward), Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(FlatDistance(position), Is.EqualTo(2.2f).Within(1e-3f));
+            Assert.That(position.y, Is.EqualTo(1.7f).Within(1e-4f));
+        }
+
+        [Test]
+        public void NewBoardFacesTheViewerLevel()
+        {
+            var source = Front(Size, yawDegrees: -20f);
+
+            var (position, rotation) = XrBoardLayout.NextTo(Viewer, source, Size, None);
+
+            var forward = rotation * Vector3.forward;
+            var away = new Vector3(position.x - Viewer.x, 0f, position.z - Viewer.z).normalized;
+            Assert.That(forward.y, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(Vector3.Dot(forward, away), Is.GreaterThan(0.9999f));
+        }
+
+        [Test]
+        public void NewBoardIsToTheRightWithAGap()
+        {
+            var source = Front(Size, yawDegrees: 15f);
+            var size = new Vector2(0.6f, 0.9f);
+
+            var (position, _) = XrBoardLayout.NextTo(Viewer, source, size, new List<BoardFootprint> { source });
+
+            var distance = 1.5f;
+            var expected = Mathf.Atan(Size.x * 0.5f / distance) + Mathf.Atan(XrBoardLayout.BoardGap / distance)
+                           + Mathf.Atan(size.x * 0.5f / distance);
+            Assert.That(YawOf(position) - YawOf(source.Position), Is.EqualTo(expected).Within(1e-3f));
         }
 
         [Test]
         public void SlidesFurtherRightPastBoardsInTheWay()
         {
-            var rotation = Quaternion.identity;
-            var source = new BoardFootprint(Vector3.zero, rotation, Size);
-            var firstSlot = Size.x + XrBoardLayout.BoardGap;
-            var blocker = new BoardFootprint(new Vector3(firstSlot, 0f, 0f), rotation, Size);
+            var source = Front(Size);
+            var (first, _) = XrBoardLayout.NextTo(Viewer, source, Size, None);
+            var blocker = new BoardFootprint(first, Quaternion.identity, Size);
 
-            var position = XrBoardLayout.NextTo(source, Size, new List<BoardFootprint> { source, blocker });
+            var (position, _) = XrBoardLayout.NextTo(Viewer, source, Size, new List<BoardFootprint> { source, blocker });
 
-            Assert.That(position.x, Is.EqualTo(firstSlot + Size.x + XrBoardLayout.BoardGap).Within(1e-4f));
+            var distance = 1.5f;
+            var expected = YawOf(first) + Mathf.Atan(Size.x * 0.5f / distance) * 2f + Mathf.Atan(XrBoardLayout.BoardGap / distance);
+            Assert.That(YawOf(position), Is.EqualTo(expected).Within(1e-3f));
         }
 
         [Test]
         public void SlidesPastSeveralBoardsInARow()
         {
-            var rotation = Quaternion.identity;
-            var source = new BoardFootprint(Vector3.zero, rotation, Size);
-            var pitch = Size.x + XrBoardLayout.BoardGap;
-            var others = new List<BoardFootprint>
+            var source = Front(Size);
+            var others = new List<BoardFootprint> { source };
+            var last = Vector3.zero;
+            for (var i = 0; i < 3; i++)
             {
-                source,
-                new BoardFootprint(new Vector3(pitch, 0f, 0f), rotation, Size),
-                new BoardFootprint(new Vector3(pitch * 2f, 0f, 0f), rotation, Size),
-            };
-
-            var position = XrBoardLayout.NextTo(source, Size, others);
-
-            Assert.That(position.x, Is.EqualTo(pitch * 3f).Within(1e-4f));
+                var (p, r) = XrBoardLayout.NextTo(Viewer, source, Size, others);
+                Assert.That(YawOf(p), Is.GreaterThan(i == 0 ? YawOf(source.Position) : YawOf(last)));
+                others.Add(new BoardFootprint(p, r, Size));
+                last = p;
+            }
         }
 
         [Test]
         public void BoardsAboveOrBelowDoNotBlock()
         {
-            var rotation = Quaternion.identity;
-            var source = new BoardFootprint(Vector3.zero, rotation, Size);
-            var above = new BoardFootprint(new Vector3(Size.x + XrBoardLayout.BoardGap, Size.y + 0.1f, 0f), rotation, Size);
+            var source = Front(Size);
+            var (free, _) = XrBoardLayout.NextTo(Viewer, source, Size, None);
+            var above = new BoardFootprint(free + Vector3.up * (Size.y + 0.1f), Quaternion.identity, Size);
 
-            var position = XrBoardLayout.NextTo(source, Size, new List<BoardFootprint> { source, above });
+            var (position, _) = XrBoardLayout.NextTo(Viewer, source, Size, new List<BoardFootprint> { source, above });
 
-            Assert.That(position.x, Is.EqualTo(Size.x + XrBoardLayout.BoardGap).Within(1e-4f));
+            Assert.That(Vector3.Distance(position, free), Is.LessThan(1e-4f));
+        }
+
+        private static float ElevationOf(Vector3 position)
+        {
+            var d = position - Viewer;
+            return Mathf.Atan2(d.y, new Vector2(d.x, d.z).magnitude);
+        }
+
+        private static BoardFootprint At((Vector3 position, Quaternion rotation) pose, Vector2 size) =>
+            new BoardFootprint(pose.position, pose.rotation, size);
+
+        // 中心の板を足した直後（ほかに板が無い）の次の板
+        private static (Vector3 position, Quaternion rotation) NextAround(
+            BoardFootprint center, Vector2 size, params BoardFootprint[] others)
+        {
+            var all = new List<BoardFootprint> { center };
+            all.AddRange(others);
+            return XrBoardLayout.Around(Viewer, center, size, all);
         }
 
         [Test]
-        public void RowIsCenteredInFrontOfTheViewerAtEyeHeight()
+        public void SecondBoardGoesLeftThirdRightFourthAbove()
         {
-            var viewer = new Vector3(1f, 1.4f, 2f);
-            var sizes = new List<Vector2> { Size, new Vector2(0.6f, 0.9f), Size };
-            var positions = new List<Vector3> { Vector3.zero, Vector3.one, Vector3.one * 2f };
+            var center = Front(Size, yawDegrees: 25f);
+            var second = NextAround(center, Size);
+            var third = NextAround(center, Size, At(second, Size));
+            var fourth = NextAround(center, Size, At(second, Size), At(third, Size));
 
-            var row = XrBoardLayout.Row(viewer, Vector3.forward, positions, sizes);
+            Assert.That(YawOf(second.position), Is.LessThan(YawOf(center.Position)));
+            Assert.That(YawOf(third.position), Is.GreaterThan(YawOf(center.Position)));
+            Assert.That(YawOf(fourth.position), Is.EqualTo(YawOf(center.Position)).Within(1e-3f));
+            Assert.That(ElevationOf(fourth.position), Is.GreaterThan(ElevationOf(center.Position)));
+        }
 
-            var total = Size.x * 2f + 0.6f + XrBoardLayout.BoardGap * 2f;
-            var lowest = float.MaxValue;
-            var highest = float.MinValue;
-            for (var i = 0; i < row.Length; i++)
+        [Test]
+        public void AroundKeepsTheCenterDistanceAndFacesTheViewer()
+        {
+            var center = Front(Size, distance: 2.4f, yawDegrees: -40f, height: 1.9f);
+            var offset = center.Position - Viewer;
+
+            var pose = NextAround(center, new Vector2(0.6f, 0.9f));
+
+            Assert.That(Vector3.Distance(pose.position, Viewer), Is.EqualTo(offset.magnitude).Within(1e-3f));
+            Assert.That(Vector3.Dot(pose.rotation * Vector3.forward, (pose.position - Viewer).normalized), Is.GreaterThan(0.9999f));
+        }
+
+        [Test]
+        public void AroundFollowsTheCenterAndNotTheGaze()
+        {
+            var center = Front(Size, yawDegrees: 70f);
+
+            var pose = NextAround(center, Size);
+
+            var distance = DistanceOf(center);
+            var expected = Mathf.Atan(Size.x * 0.5f / distance) * 2f + Mathf.Atan(XrBoardLayout.BoardGap / distance);
+            Assert.That(YawOf(center.Position) - YawOf(pose.position), Is.EqualTo(expected).Within(1e-3f));
+        }
+
+        private static float DistanceOf(BoardFootprint board) => (board.Position - Viewer).magnitude;
+
+        [Test]
+        public void AroundSkipsAnOccupiedSlot()
+        {
+            var center = Front(Size);
+            var left = NextAround(center, Size);
+
+            var pose = NextAround(center, Size, At(left, Size));
+
+            Assert.That(YawOf(pose.position), Is.GreaterThan(YawOf(center.Position)));
+            Assert.That(Vector3.Distance(pose.position, left.position), Is.GreaterThan(Size.x * 0.5f));
+        }
+
+        [Test]
+        public void AroundIgnoresASlotTakenOnlyAtAnotherHeight()
+        {
+            var center = Front(Size);
+            var left = NextAround(center, Size);
+            var far = new BoardFootprint(left.position + Vector3.up * 3f, Quaternion.identity, Size);
+
+            var pose = NextAround(center, Size, far);
+
+            Assert.That(Vector3.Distance(pose.position, left.position), Is.LessThan(1e-3f));
+        }
+
+        [Test]
+        public void AroundFallsBackToTheRightOfTheCenterWhenEverySlotIsTaken()
+        {
+            var center = Front(Size);
+            var second = At(NextAround(center, Size), Size);
+            var third = At(NextAround(center, Size, second), Size);
+            var fourth = At(NextAround(center, Size, second, third), Size);
+
+            var pose = NextAround(center, Size, second, third, fourth);
+
+            var taken = new[] { center, second, third, fourth };
+            foreach (var board in taken)
             {
-                Assert.That(row[i].position.y, Is.EqualTo(viewer.y).Within(1e-4f));
-                Assert.That(row[i].position.z, Is.EqualTo(viewer.z + XrBoardRules.DefaultDistance).Within(1e-4f));
-                lowest = Mathf.Min(lowest, row[i].position.x - sizes[i].x * 0.5f);
-                highest = Mathf.Max(highest, row[i].position.x + sizes[i].x * 0.5f);
+                Assert.That(Vector3.Distance(pose.position, board.Position), Is.GreaterThan(0.5f));
             }
-            Assert.That(highest - lowest, Is.EqualTo(total).Within(1e-3f));
-            Assert.That((highest + lowest) * 0.5f, Is.EqualTo(viewer.x).Within(1e-3f));
+            Assert.That(YawOf(pose.position), Is.GreaterThan(YawOf(third.Position)));
         }
 
         [Test]
-        public void RowKeepsTheLeftToRightOrderAndLeavesAGap()
+        public void AroundPutsTheTopSlotAboveAnElevatedCenter()
         {
-            var sizes = new List<Vector2> { Size, Size, Size };
-            // 入力の並びと左右の並びを一致させない
-            var positions = new List<Vector3> { new Vector3(2f, 0f, 1.5f), new Vector3(-2f, 0f, 1.5f), new Vector3(0f, 0f, 1.5f) };
+            var center = Front(Size, height: 2.2f);
 
-            var row = XrBoardLayout.Row(Vector3.zero, Vector3.forward, positions, sizes);
+            var fourthPose = NextAround(center, Size, At(NextAround(center, Size), Size),
+                At(NextAround(center, Size, At(NextAround(center, Size), Size)), Size));
 
-            Assert.That(row[1].position.x, Is.LessThan(row[2].position.x));
-            Assert.That(row[2].position.x, Is.LessThan(row[0].position.x));
-            Assert.That(row[2].position.x - row[1].position.x, Is.EqualTo(Size.x + XrBoardLayout.BoardGap).Within(1e-4f));
+            Assert.That(ElevationOf(fourthPose.position), Is.GreaterThan(ElevationOf(center.Position) + Mathf.Atan(Size.y * 0.5f / 1.5f)));
         }
 
         [Test]
-        public void RowBoardsFaceTheViewerLevel()
+        public void SlotZeroIsTheCenter()
         {
-            var sizes = new List<Vector2> { Size, Size };
-            var positions = new List<Vector3> { Vector3.zero, Vector3.one };
+            var (position, _) = XrBoardLayout.Slot(Viewer, 0.3f, 0.2f, 2f, 0, new[] { Size });
 
-            var row = XrBoardLayout.Row(Vector3.zero, Vector3.forward, positions, sizes);
-
-            foreach (var (position, rotation) in row)
-            {
-                var forward = rotation * Vector3.forward;
-                Assert.That(forward.y, Is.EqualTo(0f).Within(1e-4f));
-                Assert.That(Vector3.Dot(forward, position.normalized), Is.GreaterThan(0.999f));
-            }
+            Assert.That(YawOf(position), Is.EqualTo(0.3f).Within(1e-4f));
+            Assert.That(ElevationOf(position), Is.EqualTo(0.2f).Within(1e-4f));
+            Assert.That(Vector3.Distance(position, Viewer), Is.EqualTo(2f).Within(1e-4f));
         }
 
         [Test]
@@ -140,7 +238,7 @@ namespace ChatterMascot.Tests
             var viewer = new Vector3(0.5f, 1.3f, -1f);
             var forward = new Vector3(1f, 0.2f, 1f);
 
-            var row = XrBoardLayout.Row(viewer, forward, new List<Vector3> { Vector3.zero }, new List<Vector2> { Size });
+            var row = XrBoardLayout.Row(viewer, forward, new List<Vector2> { Size });
             var (position, rotation) = XrBoardRules.InitialPose(viewer, forward);
 
             Assert.That(Vector3.Distance(row[0].position, position), Is.LessThan(1e-4f));
@@ -150,7 +248,84 @@ namespace ChatterMascot.Tests
         [Test]
         public void EmptyRowIsEmpty()
         {
-            Assert.That(XrBoardLayout.Row(Vector3.zero, Vector3.forward, new List<Vector3>(), new List<Vector2>()), Is.Empty);
+            Assert.That(XrBoardLayout.Row(Vector3.zero, Vector3.forward, new List<Vector2>()), Is.Empty);
+        }
+
+        private static List<Vector2> FourSizes() =>
+            new List<Vector2> { Size, new Vector2(0.6f, 0.9f), new Vector2(1.0f, 0.5f), new Vector2(0.9f, 1.1f) };
+
+        [Test]
+        public void EveryRowBoardIsAtTheSameDistanceAndFacesTheViewer()
+        {
+            var viewer = new Vector3(1f, 1.4f, 2f);
+            var row = XrBoardLayout.Row(viewer, new Vector3(1f, 0f, 1f), FourSizes());
+
+            Assert.That(row.Length, Is.EqualTo(4));
+            foreach (var (position, rotation) in row)
+            {
+                Assert.That(Vector3.Distance(viewer, position), Is.EqualTo(XrBoardRules.DefaultDistance).Within(1e-3f));
+                Assert.That(Vector3.Dot(rotation * Vector3.forward, (position - viewer).normalized), Is.GreaterThan(0.9999f));
+            }
+        }
+
+        [Test]
+        public void RowPutsSecondOnTheLeftThirdOnTheRightAndFourthAbove()
+        {
+            var viewer = new Vector3(0f, 1.4f, 0f);
+            var sizes = FourSizes();
+            var row = XrBoardLayout.Row(viewer, Vector3.forward, sizes);
+
+            Assert.That(row[0].position.x, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(row[0].position.y, Is.EqualTo(viewer.y).Within(1e-4f));
+            Assert.That(row[1].position.x, Is.LessThan(row[0].position.x));
+            Assert.That(row[2].position.x, Is.GreaterThan(row[0].position.x));
+            Assert.That(row[3].position.x, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(row[3].position.y, Is.GreaterThan(viewer.y));
+
+            // 4 枚目の下端は、横に並んだ板の上端より上（仰角で見て重ならない）
+            var distance = XrBoardRules.DefaultDistance;
+            var fourthBottom = Mathf.Asin((row[3].position.y - viewer.y) / distance) - Mathf.Atan(sizes[3].y * 0.5f / distance);
+            for (var i = 0; i < 3; i++)
+            {
+                Assert.That(fourthBottom, Is.GreaterThan(Mathf.Atan(sizes[i].y * 0.5f / distance)));
+            }
+        }
+
+        [Test]
+        public void RowSideBoardsLeaveAGapAngle()
+        {
+            var viewer = Vector3.zero;
+            var distance = XrBoardRules.DefaultDistance;
+            var row = XrBoardLayout.Row(viewer, Vector3.forward, FourSizes());
+
+            var expected = Mathf.Atan(Size.x * 0.5f / distance) + Mathf.Atan(XrBoardLayout.BoardGap / distance)
+                           + Mathf.Atan(0.6f * 0.5f / distance);
+            Assert.That(-Mathf.Atan2(row[1].position.x, row[1].position.z), Is.EqualTo(expected).Within(1e-3f));
+        }
+
+        [Test]
+        public void RowOfTwoAndThreeUseTheFirstSlots()
+        {
+            var four = XrBoardLayout.Row(Vector3.zero, Vector3.forward, FourSizes());
+            var two = XrBoardLayout.Row(Vector3.zero, Vector3.forward, FourSizes().GetRange(0, 2));
+            var three = XrBoardLayout.Row(Vector3.zero, Vector3.forward, FourSizes().GetRange(0, 3));
+
+            Assert.That(two.Length, Is.EqualTo(2));
+            Assert.That(three.Length, Is.EqualTo(3));
+            for (var i = 0; i < 3; i++)
+            {
+                Assert.That(Vector3.Distance(three[i].position, four[i].position), Is.LessThan(1e-4f));
+            }
+            Assert.That(Vector3.Distance(two[1].position, four[1].position), Is.LessThan(1e-4f));
+        }
+
+        [Test]
+        public void RowReturnsOnlyUpToTheMaximum()
+        {
+            var sizes = FourSizes();
+            sizes.Add(Size);
+
+            Assert.That(XrBoardLayout.Row(Vector3.zero, Vector3.forward, sizes).Length, Is.EqualTo(XrBoardLayout.MaxBoards));
         }
 
         [Test]

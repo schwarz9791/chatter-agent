@@ -84,13 +84,9 @@ namespace ChatterMascot.Xr
 
         private int _order;
 
-        // 置き場所をこの板の隣にする（姿勢が決まっていない新しい板だけ。最初に置くときに使う）
-        private XrScreenBoard _placeNextTo;
-
         internal XrScreenBoard(int stream, XROrigin origin, XrScreenLink owner, int order, float longSide,
-            bool hasPose, Vector3 position, Quaternion rotation, XrScreenBoard placeNextTo)
+            bool hasPose, Vector3 position, Quaternion rotation)
         {
-            _placeNextTo = placeNextTo;
             Stream = stream;
             _origin = origin;
             _owner = owner;
@@ -164,7 +160,7 @@ namespace ChatterMascot.Xr
 #if UNITY_ANDROID && !UNITY_EDITOR
             // ツールバーは見えている間だけ当たる
             if (part == BoardPart.None && _glow > 0f)
-                part = XrToolbarRules.Pick(ray, _position, _rotation, Size, ToolbarShowsApps, out distance);
+                part = XrToolbarRules.Pick(ray, _position, _rotation, Size, ToolbarShowsApps, ToolbarShowsArrange, out distance);
 #endif
             return part;
         }
@@ -390,6 +386,9 @@ namespace ChatterMascot.Xr
         // 板が上限に達していれば、アプリ一覧のボタンは出さない
         private bool ToolbarShowsApps => _owner.Boards.Count < XrBoardLayout.MaxBoards;
 
+        // 板が 1 枚だけなら、整列のボタンは出さない
+        private bool ToolbarShowsArrange => _owner.Boards.Count > 1;
+
         /// <summary>印は、マイクを使っているアプリがこの板の上にあるときだけ。</summary>
         internal void UpdateMic(bool micActive)
         {
@@ -513,9 +512,7 @@ namespace ChatterMascot.Xr
             {
                 var camera = _origin.Camera;
                 if (camera == null) return false;
-                var next = _placeNextTo;
-                _placeNextTo = null;
-                if (next == null || !_owner.TryPlaceNextTo(next, this, Size, out _position, out _rotation))
+                if (!_owner.TryPlaceAround(this, Size, out _position, out _rotation))
                     (_position, _rotation) = XrBoardRules.InitialPose(camera.transform.position, camera.transform.forward);
                 _hasPose = true;
             }
@@ -698,12 +695,12 @@ namespace ChatterMascot.Xr
 
             var step = Time.unscaledDeltaTime / GlowFadeSeconds;
             // ツールバーを指している間は、板を指している扱いのまま（出たままにする）。角の L 字は出さない
-            var hovered = pointed ? XrToolbarRules.ButtonAt(_hoverLocal, Size, ToolbarShowsApps) : BoardPart.None;
+            var hovered = pointed ? XrToolbarRules.ButtonAt(_hoverLocal, Size, ToolbarShowsApps, ToolbarShowsArrange) : BoardPart.None;
             if (hovered != BoardPart.None) near = false;
 
             _glow = Mathf.MoveTowards(_glow, pointed ? 1f : 0f, step);
             _handleStrength = Mathf.MoveTowards(_handleStrength, near ? 1f : 0f, step);
-            if (_toolbar != null) _toolbar.Update(_position, _rotation, Size, ToolbarShowsApps, _glow, hovered, step);
+            if (_toolbar != null) _toolbar.Update(_position, _rotation, Size, ToolbarShowsApps, ToolbarShowsArrange, _glow, hovered, step);
 
             if (_frame == null) return;
             var visible = _glow > 0f || _handleStrength > 0f;

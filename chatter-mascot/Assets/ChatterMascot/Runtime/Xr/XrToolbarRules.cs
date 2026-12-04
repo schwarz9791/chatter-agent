@@ -3,7 +3,7 @@ using UnityEngine;
 namespace ChatterMascot.Xr
 {
     /// <summary>
-    /// 板の下のツールバー（アプリ一覧・閉じる）の配置と当たり判定。板と同じ向きで、下の辺の帯のさらに外側の
+    /// 板の下のツールバー（アプリ一覧・整列・閉じる）の配置と当たり判定。板と同じ向きで、下の辺の帯のさらに外側の
     /// 真ん中に置く。座標は板のローカル（m）。<b>純粋関数。</b>
     /// </summary>
     public static class XrToolbarRules
@@ -16,35 +16,57 @@ namespace ChatterMascot.Xr
 
         private const float Tile = ButtonSize + ButtonGap;
 
-        public static bool IsToolbar(BoardPart part) => part == BoardPart.ToolbarApps || part == BoardPart.ToolbarClose;
+        private static readonly BoardPart[] Order = { BoardPart.ToolbarApps, BoardPart.ToolbarArrange, BoardPart.ToolbarClose };
+
+        public static bool IsToolbar(BoardPart part) =>
+            part == BoardPart.ToolbarApps || part == BoardPart.ToolbarArrange || part == BoardPart.ToolbarClose;
 
         /// <summary>
-        /// ボタンの中心。<paramref name="showApps"/> が false なら「閉じる」だけが真ん中に来る。
-        /// ボタンでない部位なら原点。
+        /// ボタンの中心。出すボタンだけが左から「アプリ一覧」「整列」「閉じる」の順に、真ん中に寄って並ぶ
+        /// （「閉じる」は常に出す）。出さないボタン・ボタンでない部位なら原点。
         /// </summary>
-        public static Vector2 ButtonCenter(Vector2 boardSize, BoardPart button, bool showApps)
+        public static Vector2 ButtonCenter(Vector2 boardSize, BoardPart button, bool showApps, bool showArrange)
         {
+            var index = 0;
+            var count = 0;
+            var found = false;
+            foreach (var part in Order)
+            {
+                if (part == BoardPart.ToolbarApps && !showApps) continue;
+                if (part == BoardPart.ToolbarArrange && !showArrange) continue;
+                if (part == button)
+                {
+                    index = count;
+                    found = true;
+                }
+                count++;
+            }
+            if (!found) return Vector2.zero;
+
             var y = -(boardSize.y * 0.5f + XrBoardRules.BandWidth + Tile * 0.5f);
-            if (!showApps) return button == BoardPart.ToolbarClose ? new Vector2(0f, y) : Vector2.zero;
-            if (button == BoardPart.ToolbarApps) return new Vector2(-Tile * 0.5f, y);
-            return button == BoardPart.ToolbarClose ? new Vector2(Tile * 0.5f, y) : Vector2.zero;
+            return new Vector2((index - (count - 1) * 0.5f) * Tile, y);
         }
 
         /// <summary>板のローカル座標の点が、どのボタンの区画か。区画は帯のすぐ外側から始まる。</summary>
-        public static BoardPart ButtonAt(Vector2 local, Vector2 boardSize, bool showApps)
+        public static BoardPart ButtonAt(Vector2 local, Vector2 boardSize, bool showApps, bool showArrange)
         {
-            if (showApps && InTile(local, ButtonCenter(boardSize, BoardPart.ToolbarApps, true))) return BoardPart.ToolbarApps;
-            return InTile(local, ButtonCenter(boardSize, BoardPart.ToolbarClose, showApps)) ? BoardPart.ToolbarClose : BoardPart.None;
+            foreach (var part in Order)
+            {
+                if (part == BoardPart.ToolbarApps && !showApps) continue;
+                if (part == BoardPart.ToolbarArrange && !showArrange) continue;
+                if (InTile(local, ButtonCenter(boardSize, part, showApps, showArrange))) return part;
+            }
+            return BoardPart.None;
         }
 
         /// <summary>レイが板の平面のどのボタンに当たるか。ボタンでなければ <see cref="BoardPart.None"/>。</summary>
         public static BoardPart Pick(
-            Ray ray, Vector3 center, Quaternion rotation, Vector2 boardSize, bool showApps, out float distance)
+            Ray ray, Vector3 center, Quaternion rotation, Vector2 boardSize, bool showApps, bool showArrange, out float distance)
         {
             distance = 0f;
             if (!XrBoardRules.TryPlanePoint(ray, center, rotation, out var point)) return BoardPart.None;
             var local = Quaternion.Inverse(rotation) * (point - center);
-            var part = ButtonAt(new Vector2(local.x, local.y), boardSize, showApps);
+            var part = ButtonAt(new Vector2(local.x, local.y), boardSize, showApps, showArrange);
             if (part != BoardPart.None) distance = Vector3.Distance(ray.origin, point);
             return part;
         }

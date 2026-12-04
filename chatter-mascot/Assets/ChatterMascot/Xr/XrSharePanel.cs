@@ -81,9 +81,6 @@ namespace ChatterMascot.Xr
 
         public event Action Closed;
 
-        /// <summary>ウインドウを選ばず・アプリも開かないまま終わった（閉じた・戻った・開くのを待ち切れなかった）。</summary>
-        public event Action SelectionAbandoned;
-
         /// <summary>開くのを待っている間に「戻る」を押した。ホストの待ちを取り消すために、一覧を求め直す。</summary>
         public event Action OpenCancelled;
 
@@ -111,8 +108,6 @@ namespace ChatterMascot.Xr
 
         private bool _openFailed;
 
-        // 選んだ・開くのが始まった。Close で SelectionAbandoned を出すかの判定
-        private bool _selectionKept;
         private int _helloAtOpen;
         private float _openStartedAt;
         private int _helloNow;
@@ -134,7 +129,6 @@ namespace ChatterMascot.Xr
             _text = text;
             _link = ShareLink.Disconnected;
             _version = -1;
-            _selectionKept = false;
 
             IsOpen = true;
             gameObject.SetActive(true);
@@ -157,14 +151,12 @@ namespace ChatterMascot.Xr
                 var outcome = XrShareRules.OpenProgress(_helloAtOpen, helloCount, now - _openStartedAt, OpenTimeoutSeconds);
                 if (outcome == XrShareRules.OpenOutcome.Started)
                 {
-                    _selectionKept = true;
                     Close();
                     return;
                 }
                 if (outcome == XrShareRules.OpenOutcome.TimedOut)
                 {
                     _openFailed = true;
-                    if (SelectionAbandoned != null) SelectionAbandoned();
                     Rebuild();
                 }
             }
@@ -191,7 +183,6 @@ namespace ChatterMascot.Xr
             _openName = null;
             gameObject.SetActive(false);
 
-            if (!_selectionKept && SelectionAbandoned != null) SelectionAbandoned();
             if (Closed != null) Closed();
         }
 
@@ -304,7 +295,6 @@ namespace ChatterMascot.Xr
 
         private void Choose(long id)
         {
-            _selectionKept = true;
             if (WindowChosen != null) WindowChosen(id);
             Close();
         }
@@ -439,7 +429,6 @@ namespace ChatterMascot.Xr
             _openName = null;
             Rebuild();
             if (!cancelOpen) return;
-            if (SelectionAbandoned != null) SelectionAbandoned();
             if (OpenCancelled != null) OpenCancelled();
         }
 

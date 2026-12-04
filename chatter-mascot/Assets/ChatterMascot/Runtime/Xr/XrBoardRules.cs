@@ -24,6 +24,9 @@ namespace ChatterMascot.Xr
         /// <summary>板の下のツールバーの「アプリ一覧」。</summary>
         ToolbarApps,
 
+        /// <summary>板の下のツールバーの「整列」。</summary>
+        ToolbarArrange,
+
         /// <summary>板の下のツールバーの「閉じる」。</summary>
         ToolbarClose,
     }

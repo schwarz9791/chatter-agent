@@ -4,7 +4,7 @@ using UnityEngine.UI;
 namespace ChatterMascot.Xr
 {
     /// <summary>
-    /// 板の下のツールバーの見た目（アプリ一覧・閉じる）。板が出ている間、板ごとに 1 つ持つ。
+    /// 板の下のツールバーの見た目（アプリ一覧・整列・閉じる）。板が出ている間、板ごとに 1 つ持つ。
     /// 配置と当たり判定は <see cref="XrToolbarRules"/>。絵はテクスチャを持たず、角丸の矩形だけで描く。
     /// 色は白だけで、強さで見せる（グラスの加算表示で暗い色は消える）。
     /// </summary>
@@ -20,6 +20,11 @@ namespace ChatterMascot.Xr
 
         private const float AppsSquarePixels = 15f;
         private const float AppsSquareGapPixels = 6f;
+        private const float ArrangeCenterWidthPixels = 20f;
+        private const float ArrangeCenterHeightPixels = 22f;
+        private const float ArrangeBarWidthPixels = 5f;
+        private const float ArrangeBarHeightPixels = 38f;
+        private const float ArrangeBarOffsetPixels = 22f;
         private const float CloseBarLengthPixels = 38f;
         private const float CloseBarThicknessPixels = 6f;
 
@@ -33,6 +38,7 @@ namespace ChatterMascot.Xr
         private readonly GameObject _root;
         private readonly CanvasGroup _group;
         private readonly ButtonView _apps;
+        private readonly ButtonView _arrange;
         private readonly ButtonView _close;
         private readonly Texture2D _texture;
         private readonly Sprite _sprite;
@@ -60,6 +66,14 @@ namespace ChatterMascot.Xr
                 square.rectTransform.anchoredPosition = new Vector2((i & 1) == 0 ? -offset : offset, (i & 2) == 0 ? -offset : offset);
             }
 
+            _arrange = BuildButton("Arrange");
+            BuildPart(_arrange.Rect, new Vector2(ArrangeCenterWidthPixels, ArrangeCenterHeightPixels));
+            foreach (var sign in new[] { -1f, 1f })
+            {
+                var bar = BuildPart(_arrange.Rect, new Vector2(ArrangeBarWidthPixels, ArrangeBarHeightPixels));
+                bar.rectTransform.anchoredPosition = new Vector2(sign * ArrangeBarOffsetPixels, 0f);
+            }
+
             _close = BuildButton("Close");
             foreach (var angle in new[] { 45f, -45f })
             {
@@ -75,13 +89,14 @@ namespace ChatterMascot.Xr
         /// <paramref name="step"/> は強調の 1 フレームぶんの変化量（0..1）。
         /// </summary>
         public void Update(
-            Vector3 position, Quaternion rotation, Vector2 boardSize, bool showApps, float visibility, BoardPart hovered, float step)
+            Vector3 position, Quaternion rotation, Vector2 boardSize, bool showApps, bool showArrange, float visibility, BoardPart hovered, float step)
         {
             var visible = visibility > 0f;
             if (visible != _root.activeSelf) _root.SetActive(visible);
             if (!visible)
             {
                 _apps.Strength = 0f;
+                _arrange.Strength = 0f;
                 _close.Strength = 0f;
                 return;
             }
@@ -90,8 +105,10 @@ namespace ChatterMascot.Xr
             _root.transform.SetPositionAndRotation(position, rotation);
 
             _apps.Rect.gameObject.SetActive(showApps);
-            Place(_apps, boardSize, BoardPart.ToolbarApps, showApps, hovered, step);
-            Place(_close, boardSize, BoardPart.ToolbarClose, showApps, hovered, step);
+            _arrange.Rect.gameObject.SetActive(showArrange);
+            Place(_apps, boardSize, BoardPart.ToolbarApps, showApps, showArrange, hovered, step);
+            Place(_arrange, boardSize, BoardPart.ToolbarArrange, showApps, showArrange, hovered, step);
+            Place(_close, boardSize, BoardPart.ToolbarClose, showApps, showArrange, hovered, step);
         }
 
         public void Destroy()
@@ -101,10 +118,11 @@ namespace ChatterMascot.Xr
             Object.Destroy(_texture);
         }
 
-        private static void Place(ButtonView button, Vector2 boardSize, BoardPart part, bool showApps, BoardPart hovered, float step)
+        private static void Place(
+            ButtonView button, Vector2 boardSize, BoardPart part, bool showApps, bool showArrange, BoardPart hovered, float step)
         {
             button.Strength = Mathf.MoveTowards(button.Strength, hovered == part ? 1f : 0f, step);
-            button.Rect.anchoredPosition = XrToolbarRules.ButtonCenter(boardSize, part, showApps) / PixelMeters;
+            button.Rect.anchoredPosition = XrToolbarRules.ButtonCenter(boardSize, part, showApps, showArrange) / PixelMeters;
             button.Background.color = new Color(1f, 1f, 1f, Mathf.Lerp(BackgroundRest, BackgroundHover, button.Strength));
         }
 

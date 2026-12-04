@@ -59,9 +59,6 @@ namespace ChatterMascot.Xr
         private Sprite _stopShareIcon;
         private ShareLink _palmShareLink;
 
-        /// <summary>共有パネルを開いた板。手のひらから開いたときは null。選んだウインドウの板をその隣に出すために覚える。</summary>
-        private XrScreenBoard _openedFrom;
-
         /// <summary>関節姿勢を読む唯一の場所（<see cref="XrHandTracking"/> の doc 参照）。</summary>
         private readonly XrHandTracking _hands = new XrHandTracking();
 
@@ -113,17 +110,8 @@ namespace ChatterMascot.Xr
             var shareGo = new GameObject("XR Share Panel");
             shareGo.SetActive(false);
             _sharePanel = shareGo.AddComponent<XrSharePanel>();
-            _sharePanel.WindowChosen += id =>
-            {
-                _screens.SetPlacementSource(_openedFrom);
-                _screens.ShareWindow(id);
-            };
-            _sharePanel.AppOpenRequested += app =>
-            {
-                _screens.SetPlacementSource(_openedFrom);
-                _screens.OpenApp(app);
-            };
-            _sharePanel.SelectionAbandoned += _screens.ClearPlacementSource;
+            _sharePanel.WindowChosen += _screens.ShareWindow;
+            _sharePanel.AppOpenRequested += _screens.OpenApp;
             _sharePanel.Closed += OnSharePanelClosed;
             _sharePanel.OpenCancelled += () => _screens.RequestWindowList(true);
 
@@ -359,8 +347,16 @@ namespace ChatterMascot.Xr
                     OpenPanel();
                     break;
                 case Target.PalmShareButton:
-                    if (_screens.Link == ShareLink.Sharing) _screens.StopAllShares();
-                    else OpenSharePanel();
+                    if (_screens.Link == ShareLink.Sharing)
+                    {
+                        Debug.Log("[Mascot] XR: palm share button stopped all shares");
+                        _screens.StopAllShares();
+                    }
+                    else
+                    {
+                        Debug.Log("[Mascot] XR: palm share button opened the share panel");
+                        OpenSharePanel();
+                    }
                     break;
             }
         }
@@ -398,10 +394,9 @@ namespace ChatterMascot.Xr
 
         // ── パネルの開閉 ───────────────────────────────────────
 
-        /// <summary>共有パネルを開く。<paramref name="from"/> は、ツールバーから開いたときのその板。</summary>
-        internal void OpenSharePanel(XrScreenBoard from = null)
+        /// <summary>共有パネルを開く。</summary>
+        internal void OpenSharePanel()
         {
-            _openedFrom = from;
             _panel.Close();
             _screens.RequestWindowList(true);
             _sharePanel.Open(_origin.Camera.transform, _context.Text);
@@ -409,7 +404,6 @@ namespace ChatterMascot.Xr
 
         private void OnSharePanelClosed()
         {
-            _openedFrom = null;
             _screens.RequestWindowList(false);
         }
 

@@ -841,10 +841,14 @@ impl Hub {
         }
         match target {
             StopShare::All => {
+                self.log("Screen share stop requested by the device: all shares");
                 self.share_seq.fetch_add(1, Ordering::SeqCst);
                 self.stop_all_shares();
             }
             StopShare::One(stream) => {
+                self.log(&format!(
+                    "Screen share stop requested by the device: stream {stream}"
+                ));
                 let share = {
                     let mut shares = lock(&self.shares);
                     let at = shares.iter().position(|s| s.stream == stream);

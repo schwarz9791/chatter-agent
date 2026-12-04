@@ -737,7 +737,8 @@ namespace ChatterMascot.Xr
 
         private void PressToolbar(XrScreenBoard board, BoardPart part)
         {
-            if (part == BoardPart.ToolbarApps) _settings?.OpenSharePanel(board);
+            if (part == BoardPart.ToolbarApps) _settings?.OpenSharePanel();
+            else if (part == BoardPart.ToolbarArrange) _screens?.BringToCenter(board);
             else _screens?.StopShare(board.Stream);
             Debug.Log($"[Mascot] XR grab: pressed the screen toolbar button={part} stream={board.Stream}");
         }

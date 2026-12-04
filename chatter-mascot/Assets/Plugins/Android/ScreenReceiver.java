@@ -139,7 +139,6 @@ public final class ScreenReceiver {
     private static volatile boolean listWanted;
     // 一覧の版。接続をまたいでも重ならないよう、全体で数える
     private static final AtomicInteger listVersions = new AtomicInteger();
-    private static final AtomicInteger helloCounter = new AtomicInteger();
 
     private ScreenReceiver() {}
 
@@ -258,11 +257,6 @@ public final class ScreenReceiver {
     public static void openApp(String app) {
         Session s = current;
         if (s != null) s.enqueueCommand(KIND_OPEN_APP, "{\"app\":" + JSONObject.quote(app) + "}");
-    }
-
-    /** どの番号でも、種別 0 を受けるたびに増える。セッションを跨いでも戻らない。 */
-    public static int helloCount() {
-        return helloCounter.get();
     }
 
     // その番号の hello の数。無い番号は 0
@@ -1205,7 +1199,6 @@ public final class ScreenReceiver {
                 }
             }
             st.helloCount++;
-            helloCounter.incrementAndGet();
         }
 
         // 先頭 4 バイトが番号。入力待ちの列に積むだけで、デコーダーも Surface も待たない

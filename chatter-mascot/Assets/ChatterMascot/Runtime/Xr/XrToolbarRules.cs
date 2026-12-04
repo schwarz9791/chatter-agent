@@ -16,6 +16,9 @@ namespace ChatterMascot.Xr
 
         private const float Tile = ButtonSize + ButtonGap;
 
+        /// <summary>板の下端からツールバーの下端までの張り出し（m）。帯とボタンの区画の分。</summary>
+        public const float Overhang = XrBoardRules.BandWidth + Tile;
+
         private static readonly BoardPart[] Order = { BoardPart.ToolbarApps, BoardPart.ToolbarArrange, BoardPart.ToolbarClose };
 
         public static bool IsToolbar(BoardPart part) =>

@@ -108,9 +108,9 @@ namespace ChatterMascot.Xr
 
         private bool _openFailed;
 
-        private int _helloAtOpen;
+        private int _appearedAtOpen;
         private float _openStartedAt;
-        private int _helloNow;
+        private int _appearedNow;
         private float _timeNow;
 
         private readonly List<GameObject> _parts = new List<GameObject>();
@@ -140,15 +140,15 @@ namespace ChatterMascot.Xr
         /// ホストとの繋がりと一覧の版を渡す。毎フレーム呼んでよい（変わったときだけ組み直す）。
         /// <paramref name="readList"/> は版が変わったときだけ呼ぶ。
         /// </summary>
-        public void Refresh(ShareLink link, int version, int helloCount, float now, Func<string> readList)
+        public void Refresh(ShareLink link, int version, int boardsAppeared, float now, Func<string> readList)
         {
             if (!IsOpen) return;
-            _helloNow = helloCount;
+            _appearedNow = boardsAppeared;
             _timeNow = now;
 
             if (_openName != null && !_openFailed)
             {
-                var outcome = XrShareRules.OpenProgress(_helloAtOpen, helloCount, now - _openStartedAt, OpenTimeoutSeconds);
+                var outcome = XrShareRules.OpenProgress(_appearedAtOpen, boardsAppeared, now - _openStartedAt, OpenTimeoutSeconds);
                 if (outcome == XrShareRules.OpenOutcome.Started)
                 {
                     Close();
@@ -275,7 +275,7 @@ namespace ChatterMascot.Xr
                 if (app.app.Length == 0) return;
                 _openName = app.name;
                 _openFailed = false;
-                _helloAtOpen = _helloNow;
+                _appearedAtOpen = _appearedNow;
                 _openStartedAt = _timeNow;
                 if (AppOpenRequested != null) AppOpenRequested(app.app);
                 Rebuild();

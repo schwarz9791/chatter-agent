@@ -1214,8 +1214,13 @@ impl Hub {
         } else {
             self.release_listener_if_unused();
         }
-        for stream in streams {
-            self.control_end_stream(stream);
+        if remaining {
+            for stream in streams {
+                self.control_end_stream(stream);
+            }
+        } else {
+            // 端末は映像が無い間はキーの解放を送らないので、最後の共有が終わるときにキーも離す
+            self.control_end();
         }
         self.sync_audio();
         self.changed();

@@ -149,7 +149,7 @@ namespace ChatterMascot.Xr
             WatchAssetSync();
             WatchKeyboard();
             if (_screens != null) _screens.SetTyping(_keyboard != null);
-            if (_sharePanel.IsOpen) _sharePanel.Refresh(_screens.Link, _screens.WindowListVersion, _screens.HelloCount, Time.unscaledTime, () => _screens.WindowList);
+            if (_sharePanel.IsOpen) _sharePanel.Refresh(_screens.Link, _screens.WindowListVersion, _screens.BoardsAppeared, Time.unscaledTime, () => _screens.WindowList);
         }
 
         private bool AnyPanelOpen => _panel.IsOpen || _sharePanel.IsOpen;

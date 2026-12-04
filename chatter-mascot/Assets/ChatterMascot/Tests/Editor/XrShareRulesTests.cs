@@ -59,7 +59,7 @@ namespace ChatterMascot.Tests
         [TestCase(5, 5, 20f, XrShareRules.OpenOutcome.TimedOut)]
         [TestCase(5, 6, 1f, XrShareRules.OpenOutcome.Started)]
         [TestCase(5, 6, 30f, XrShareRules.OpenOutcome.Started)]
-        public void OpenProgressFollowsHelloAndTime(int at, int now, float elapsed, XrShareRules.OpenOutcome expected)
+        public void OpenProgressFollowsAppearedBoardsAndTime(int at, int now, float elapsed, XrShareRules.OpenOutcome expected)
         {
             Assert.That(XrShareRules.OpenProgress(at, now, elapsed, 20f), Is.EqualTo(expected));
         }

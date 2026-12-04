@@ -61,6 +61,9 @@ namespace ChatterMascot.Xr
         // 共有が終わって畳んだ板は覚えない
         private readonly Dictionary<int, SavedBoard> _savedBoards = new Dictionary<int, SavedBoard>();
 
+        // 接続ごと畳む前の並びの順（番号）。繋ぎ直して板が戻ったとき、この順に並べ直す
+        private List<int> _savedOrder = new List<int>();
+
         private readonly struct SavedBoard
         {
             public readonly Vector3 Position;
@@ -188,7 +191,7 @@ namespace ChatterMascot.Xr
 #endif
         }
 
-        /// <summary>ホストにアプリを開かせ、現れたウインドウの共有を始めさせる。結果は <see cref="HelloCount"/> の変化で知る。</summary>
+        /// <summary>ホストにアプリを開かせ、現れたウインドウの共有を始めさせる。結果は <see cref="BoardsAppeared"/> の変化で知る。</summary>
         public void OpenApp(string app)
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
@@ -196,18 +199,8 @@ namespace ChatterMascot.Xr
 #endif
         }
 
-        /// <summary>映像の始まり（hello）を、どの番号でも受けるたびに増える。同じ大きさの共有を始め直しても変わる。</summary>
-        public int HelloCount
-        {
-            get
-            {
-#if UNITY_ANDROID && !UNITY_EDITOR
-                return XrScreenJava.Query<int>("helloCount");
-#else
-                return 0;
-#endif
-            }
-        }
+        /// <summary>新しく足した板の数。繋ぎ直しで戻った板は数えない。アプリを開いた結果はこの変化で知る。</summary>
+        public int BoardsAppeared { get; private set; }
 
         /// <summary>その番号の共有だけやめる。板は、ホストが映像を終えたときに畳まれる。</summary>
         public void StopShare(int stream)
@@ -241,6 +234,7 @@ namespace ChatterMascot.Xr
             {
                 _hasRememberedPose = false;
                 _savedBoards.Clear();
+                _savedOrder.Clear();
             }
 
             var camera = _origin.Camera;
@@ -292,7 +286,7 @@ namespace ChatterMascot.Xr
         }
 
         /// <summary>
-        /// 板のレイヤーの前後を、見ている人に近い板ほど手前になるよう並べ直す。順位が変わらなければ何もしない。
+        /// 板のレイヤーの前後を、見ている人に近い板ほど手前になるよう並べ直す。今の前後が距離の差と幅を超えて食い違うときだけ行う（<see cref="XrBoardLayout.NeedsRearrange"/>）。
         /// 並べ直しはここ 1 か所だけが行う。
         /// </summary>
         internal void ArrangeLayers()
@@ -314,13 +308,15 @@ namespace ChatterMascot.Xr
                 orders.Add(board.Order);
             }
 
-            var wanted = XrBoardLayout.DepthRanks(distances);
-            if (wanted.SequenceEqual(XrBoardLayout.RanksOf(orders))) return;
+            if (!XrBoardLayout.NeedsRearrange(distances, orders)) return;
 
             // 近い板から順に、使ったことのない値を割り当てる
+            var wanted = XrBoardLayout.DepthRanks(distances);
             var byRank = new XrScreenBoard[shown.Count];
             for (var i = 0; i < shown.Count; i++) byRank[wanted[i]] = shown[i];
             foreach (var board in byRank) board.TrySetOrder(_nextOrder--);
+            Debug.Log("[Mascot] XR screen: layers rearranged orders=" +
+                string.Join(",", shown.Select(board => $"{board.Stream}:{board.Order}")));
 #endif
         }
 
@@ -503,6 +499,15 @@ namespace ChatterMascot.Xr
             {
                 _discardSavedBoards = false;
                 _savedBoards.Clear();
+                // 覚えた並びに無い番号は今の順のまま後ろへ（安定な並べ替え）
+                var ordered = _boards.OrderBy(board =>
+                {
+                    var index = _savedOrder.IndexOf(board.Stream);
+                    return index < 0 ? int.MaxValue : index;
+                }).ToList();
+                _boards.Clear();
+                _boards.AddRange(ordered);
+                _savedOrder.Clear();
             }
         }
 
@@ -511,6 +516,7 @@ namespace ChatterMascot.Xr
             // 番号ごとに覚えた姿勢を最優先で使う。無ければ、出ている板が無いときだけ直前の板の姿勢を引き継ぐ
             var saved = _savedBoards.TryGetValue(stream, out var savedBoard);
             _savedBoards.Remove(stream);
+            if (!saved) BoardsAppeared++;
             var inherit = saved || (_boards.Count == 0 && _hasRememberedPose);
             var position = saved ? savedBoard.Position : _rememberedPosition;
             var rotation = saved ? savedBoard.Rotation : _rememberedRotation;
@@ -544,6 +550,7 @@ namespace ChatterMascot.Xr
 
         private void RemoveAllBoards()
         {
+            if (_boards.Count > 0) _savedOrder = _boards.ConvertAll(b => b.Stream);
             for (var i = _boards.Count - 1; i >= 0; i--) RemoveBoardAt(i, remember: true);
         }
 

@@ -92,21 +92,26 @@ namespace ChatterMascot.Xr
         /// 枠 <paramref name="slot"/> の姿勢。枠 0 が中心（水平の角度 <paramref name="yaw"/>・仰角 <paramref name="elevation"/>）、
         /// 枠 1 がその左隣、枠 2 が右隣、枠 3 が真上。どの板も見ている人から <paramref name="distance"/> の距離で、こちらを向く。
         /// <paramref name="sizes"/> は枠の順の板の大きさ。自分の枠と、隣り合う枠の分だけ読む（無い枠は 0 として扱う）。
-        /// 真上の枠は、枠 0〜2 の板の上端の仰角の最大に、隙間と自分の高さの半分を足した仰角に置く。
+        /// 真上の枠は、枠 0〜2 の板の上端の仰角の最大に、隙間とツールバーの張り出しと自分の高さの半分を足した仰角に置く。
+        /// 横の角度は、中心の仰角で縮んだ水平の距離で出す。
         /// </summary>
         public static (Vector3 position, Quaternion rotation) Slot(
             Vector3 viewer, float yaw, float elevation, float distance, int slot, IReadOnlyList<Vector2> sizes)
         {
-            var gap = Mathf.Atan(BoardGap / distance);
-            var side = Mathf.Atan(HalfOf(sizes, 0).x / distance);
-            var own = Mathf.Atan(HalfOf(sizes, slot).x / distance);
+            // 横は中心の仰角で縮んだ水平の円の上に並ぶので、水平の距離で角度を出す
+            var flat = Mathf.Max(distance * Mathf.Cos(elevation), Epsilon);
+            var gap = Mathf.Atan(BoardGap / flat);
+            var side = Mathf.Atan(HalfOf(sizes, 0).x / flat);
+            var own = Mathf.Atan(HalfOf(sizes, slot).x / flat);
             if (slot == 1) yaw -= side + gap + own;
             if (slot == 2) yaw += side + gap + own;
             if (slot == 3)
             {
                 var top = 0f;
                 for (var i = 0; i < 3; i++) top = Mathf.Max(top, Mathf.Atan(HalfOf(sizes, i).y / distance));
-                elevation += top + gap + Mathf.Atan(HalfOf(sizes, slot).y / distance);
+                // ツールバーが板の下へ張り出すぶんも隙間にする
+                var toolbarGap = Mathf.Atan((BoardGap + XrToolbarRules.Overhang) / distance);
+                elevation += top + toolbarGap + Mathf.Atan(HalfOf(sizes, slot).y / distance);
             }
 
             var direction = Quaternion.Euler(-elevation * Mathf.Rad2Deg, yaw * Mathf.Rad2Deg, 0f) * Vector3.forward;
@@ -147,19 +152,22 @@ namespace ChatterMascot.Xr
         {
             var offset = position - viewer;
             var distance = Mathf.Max(offset.magnitude, Epsilon);
+            var flat = Mathf.Max(Flat(offset).magnitude, Epsilon);
             var gap = Mathf.Atan(BoardGap / distance);
+            var yawGap = Mathf.Atan(BoardGap / flat);
             var yaw = YawOf(offset);
             var elevation = Mathf.Atan2(offset.y, Flat(offset).magnitude);
-            var halfWidth = Mathf.Atan(size.x * 0.5f / distance);
+            var halfWidth = Mathf.Atan(size.x * 0.5f / flat);
             var halfHeight = Mathf.Atan(size.y * 0.5f / distance);
 
             foreach (var other in others)
             {
                 var otherOffset = other.Position - viewer;
                 var otherDistance = Mathf.Max(otherOffset.magnitude, Epsilon);
+                var otherFlat = Mathf.Max(Flat(otherOffset).magnitude, Epsilon);
                 var dYaw = Mathf.Abs(Mathf.DeltaAngle(yaw * Mathf.Rad2Deg, YawOf(otherOffset) * Mathf.Rad2Deg)) * Mathf.Deg2Rad;
                 var dElevation = Mathf.Abs(elevation - Mathf.Atan2(otherOffset.y, Flat(otherOffset).magnitude));
-                var apartInYaw = dYaw >= halfWidth + Mathf.Atan(other.Size.x * 0.5f / otherDistance) + gap - Epsilon;
+                var apartInYaw = dYaw >= halfWidth + Mathf.Atan(other.Size.x * 0.5f / otherFlat) + yawGap - Epsilon;
                 var apartInElevation = dElevation >= halfHeight + Mathf.Atan(other.Size.y * 0.5f / otherDistance) + gap - Epsilon;
                 if (!apartInYaw && !apartInElevation) return true;
             }
@@ -185,18 +193,23 @@ namespace ChatterMascot.Xr
             return ranks;
         }
 
-        /// <summary>レイヤーの <c>Order</c> が表す今の前後の順位（<c>Order</c> が最も大きい板が 0 = 最も手前）。</summary>
-        public static int[] RanksOf(IReadOnlyList<int> orders)
+        /// <summary>前後の入れ替えを起こす距離の差（m）。これ以内の差は同じ距離とみなす。既定値。</summary>
+        public const float DepthTolerance = 0.1f;
+
+        /// <summary>
+        /// 今の前後（<paramref name="orders"/> が大きい板が手前）が、距離の差と <paramref name="tolerance"/> を超えて食い違う組があるか。
+        /// 手前にある板の方が、奥の板より幅を超えて遠いとき食い違いとする。
+        /// </summary>
+        public static bool NeedsRearrange(IReadOnlyList<float> distances, IReadOnlyList<int> orders, float tolerance = DepthTolerance)
         {
-            var ranks = new int[orders.Count];
-            for (var i = 0; i < ranks.Length; i++)
+            for (var front = 0; front < distances.Count; front++)
             {
-                for (var j = 0; j < ranks.Length; j++)
+                for (var back = 0; back < distances.Count; back++)
                 {
-                    if (orders[j] > orders[i] || (orders[j] == orders[i] && j < i)) ranks[i]++;
+                    if (orders[front] > orders[back] && distances[front] > distances[back] + tolerance) return true;
                 }
             }
-            return ranks;
+            return false;
         }
     }
 }

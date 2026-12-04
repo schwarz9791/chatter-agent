@@ -341,18 +341,52 @@ namespace ChatterMascot.Tests
         }
 
         [Test]
-        public void HighestOrderIsTheFrontRank()
+        public void SmallDepthDifferenceDoesNotNeedRearranging()
         {
-            Assert.That(XrBoardLayout.RanksOf(new[] { -3, -1, -2 }), Is.EqualTo(new[] { 2, 0, 1 }));
+            Assert.That(XrBoardLayout.NeedsRearrange(new[] { 1f, 1f }, new[] { -1, -2 }), Is.False);
+            Assert.That(XrBoardLayout.NeedsRearrange(new[] { 1f, 1.05f }, new[] { -1, -2 }), Is.False);
+            Assert.That(XrBoardLayout.NeedsRearrange(new[] { 1.05f, 1f }, new[] { -1, -2 }), Is.False);
         }
 
         [Test]
-        public void RanksMatchWhenOrdersAlreadyFollowDistance()
+        public void DepthDifferenceBeyondToleranceAgainstTheOrderNeedsRearranging()
         {
-            var distances = new[] { 2f, 1f, 3f };
-            var orders = new[] { -5, -2, -9 };
+            // 手前（Order が大きい）の板の方が、幅を超えて遠い
+            Assert.That(XrBoardLayout.NeedsRearrange(new[] { 2f, 1f }, new[] { -1, -2 }), Is.True);
+        }
 
-            Assert.That(XrBoardLayout.RanksOf(orders), Is.EqualTo(XrBoardLayout.DepthRanks(distances)));
+        [Test]
+        public void DepthDifferenceFollowingTheOrderNeverNeedsRearranging()
+        {
+            Assert.That(XrBoardLayout.NeedsRearrange(new[] { 1f, 5f, 3f }, new[] { -1, -9, -4 }), Is.False);
+        }
+
+        [TestCase(30f)]
+        [TestCase(40f)]
+        public void SideSlotsLeaveAGapWhenTheCenterIsElevated(float elevationDegrees)
+        {
+            var flat = 1.5f;
+            var center = Front(Size, distance: flat, height: Viewer.y + Mathf.Tan(elevationDegrees * Mathf.Deg2Rad) * flat);
+
+            var left = NextAround(center, Size);
+            var right = NextAround(center, Size, At(left, Size));
+
+            var needed = 2f * Mathf.Atan(Size.x * 0.5f / flat);
+            Assert.That(YawOf(center.Position) - YawOf(left.position), Is.GreaterThan(needed));
+            Assert.That(YawOf(right.position) - YawOf(center.Position), Is.GreaterThan(needed));
+            Assert.That(FlatDistance(left.position), Is.EqualTo(flat).Within(1e-3f));
+        }
+
+        [Test]
+        public void TopSlotToolbarClearsTheBoardsBelow()
+        {
+            var viewer = Vector3.zero;
+            var sizes = new List<Vector2> { Size, Size, Size, Size };
+
+            var row = XrBoardLayout.Row(viewer, Vector3.forward, sizes);
+
+            var toolbarBottom = (row[3].position - row[3].rotation * Vector3.up * (Size.y * 0.5f + XrToolbarRules.Overhang)).y;
+            for (var i = 0; i < 3; i++) Assert.That(toolbarBottom, Is.GreaterThan(row[i].position.y + Size.y * 0.5f));
         }
     }
 }

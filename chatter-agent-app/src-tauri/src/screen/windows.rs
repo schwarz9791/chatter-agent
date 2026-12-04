@@ -169,7 +169,12 @@ pub fn group(
     out
 }
 
-pub fn list_json(groups: &[AppGroup], icon: impl Fn(&str) -> String) -> String {
+/// `shared` は、いま共有しているウインドウの ID。
+pub fn list_json(
+    groups: &[AppGroup],
+    shared: &HashSet<u32>,
+    icon: impl Fn(&str) -> String,
+) -> String {
     let apps: Vec<_> = groups
         .iter()
         .map(|g| {
@@ -177,7 +182,7 @@ pub fn list_json(groups: &[AppGroup], icon: impl Fn(&str) -> String) -> String {
                 "app": g.id,
                 "name": g.name,
                 "icon": icon(&g.key),
-                "windows": g.windows.iter().map(|(id, title)| json!({"id": id, "title": title})).collect::<Vec<_>>(),
+                "windows": g.windows.iter().map(|(id, title)| json!({"id": id, "title": title, "shared": shared.contains(id)})).collect::<Vec<_>>(),
             })
         })
         .collect();
@@ -332,7 +337,7 @@ fn dock_entries() -> Vec<DockEntry> {
 }
 
 /// 許可があるときの一覧の JSON と、送った一覧のアプリ。取れなければ `None`。
-pub fn snapshot_json() -> Option<(String, Listed)> {
+pub fn snapshot_json(shared: &HashSet<u32>) -> Option<(String, Listed)> {
     let content = shareable()?;
     autoreleasepool(|_| {
         let running = apps();
@@ -388,7 +393,9 @@ pub fn snapshot_json() -> Option<(String, Listed)> {
                 image.and_then(|i| icon_png_base64(&i)).unwrap_or_default()
             });
         }
-        let json = list_json(&groups, |key| cache.get(key).cloned().unwrap_or_default());
+        let json = list_json(&groups, shared, |key| {
+            cache.get(key).cloned().unwrap_or_default()
+        });
         let listed = Listed {
             windows: groups
                 .iter()
@@ -432,8 +439,8 @@ pub fn open_app(id: &str, dock_url: Option<&str>) -> bool {
     true
 }
 
-/// アプリの共有できるウインドウ。フォーカスのある窓があればそれ、無ければ先頭。
-pub fn find_app_window(id: &str) -> Option<u32> {
+/// アプリの共有できるウインドウ。`shared` に入っているものは選ばない。フォーカスのある窓があればそれ、無ければ先頭。
+pub fn find_app_window(id: &str, shared: &HashSet<u32>) -> Option<u32> {
     let content = shareable()?;
     autoreleasepool(|_| {
         let infos: Vec<AppInfo> = running_with_id(id)
@@ -454,6 +461,7 @@ pub fn find_app_window(id: &str) -> Option<u32> {
         let ids: Vec<u32> = found
             .iter()
             .flat_map(|g| g.windows.iter().map(|(w, _)| *w))
+            .filter(|w| !shared.contains(w))
             .collect();
         let focused = found
             .iter()
@@ -652,11 +660,32 @@ mod tests {
             &HashSet::new(),
             0,
         );
-        let v: serde_json::Value = serde_json::from_str(&list_json(&g, |_| String::new())).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&list_json(&g, &HashSet::new(), |_| String::new())).unwrap();
         assert_eq!(
             v["apps"][1],
-            serde_json::json!({"app":"a","name":"A","icon":"","windows":[{"id":7,"title":""}]})
+            serde_json::json!({"app":"a","name":"A","icon":"","windows":[{"id":7,"title":"","shared":false}]})
         );
+    }
+
+    #[test]
+    fn json_marks_shared_windows() {
+        let g = group(
+            &[],
+            &[app(1, "a", "A", true)],
+            &[win(7, Some(1), "x"), win(8, Some(1), "y")],
+            &HashSet::new(),
+            0,
+        );
+        let v: serde_json::Value =
+            serde_json::from_str(&list_json(&g, &HashSet::from([8]), |_| String::new())).unwrap();
+        let flags: Vec<_> = v["apps"][1]["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| (w["id"].as_u64().unwrap(), w["shared"].as_bool().unwrap()))
+            .collect();
+        assert_eq!(flags, [(7, false), (8, true)]);
     }
 
     #[test]

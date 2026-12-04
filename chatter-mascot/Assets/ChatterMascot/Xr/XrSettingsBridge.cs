@@ -149,7 +149,7 @@ namespace ChatterMascot.Xr
             WatchAssetSync();
             WatchKeyboard();
             if (_screens != null) _screens.SetTyping(_keyboard != null);
-            if (_sharePanel.IsOpen) _sharePanel.Refresh(_screens.Link, _screens.WindowListVersion, _screens.HelloCount, Time.unscaledTime, () => _screens.WindowList);
+            if (_sharePanel.IsOpen) _sharePanel.Refresh(_screens.Link, _screens.WindowListVersion, _screens.BoardsAppeared, Time.unscaledTime, () => _screens.WindowList);
         }
 
         private bool AnyPanelOpen => _panel.IsOpen || _sharePanel.IsOpen;
@@ -347,8 +347,16 @@ namespace ChatterMascot.Xr
                     OpenPanel();
                     break;
                 case Target.PalmShareButton:
-                    if (_screens.Link == ShareLink.Sharing) _screens.StopAllShares();
-                    else OpenSharePanel();
+                    if (_screens.Link == ShareLink.Sharing)
+                    {
+                        Debug.Log("[Mascot] XR: palm share button stopped all shares");
+                        _screens.StopAllShares();
+                    }
+                    else
+                    {
+                        Debug.Log("[Mascot] XR: palm share button opened the share panel");
+                        OpenSharePanel();
+                    }
                     break;
             }
         }
@@ -386,7 +394,8 @@ namespace ChatterMascot.Xr
 
         // ── パネルの開閉 ───────────────────────────────────────
 
-        private void OpenSharePanel()
+        /// <summary>共有パネルを開く。</summary>
+        internal void OpenSharePanel()
         {
             _panel.Close();
             _screens.RequestWindowList(true);

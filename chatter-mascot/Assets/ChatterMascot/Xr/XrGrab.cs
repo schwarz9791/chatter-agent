@@ -13,7 +13,8 @@ namespace ChatterMascot.Xr
     /// <summary>
     /// 手でつまんで動かし、離したら平面へ置き直す。すぐ離したつまみはタップとして、歯車と歩行範囲を
     /// 出すだけにする。掴む対象はモデル本体・歩行範囲の円のハンドル（<see cref="XrWalk"/>）・
-    /// Mac の画面の板（<see cref="XrScreenBoard"/>。映像ごとに 1 枚、集まりは <see cref="XrScreenLink"/>）のフチと角の3つ —— aim レイ・pinchValue のヒステリシス・
+    /// Mac の画面の板（<see cref="XrScreenBoard"/>。映像ごとに 1 枚、集まりは <see cref="XrScreenLink"/>）のフチと角の3つ
+    /// （板の下のツールバーのボタンは掴まず、押すだけ）—— aim レイ・pinchValue のヒステリシス・
     /// 掴みの排他はここに一本化したまま、先に設定パネル・歯車、次にハンドル、最後にモデルと板の
     /// うち手前のものを見る。板の中身より奥の歯車とハンドルは見えないので飛ばす。
     /// 板の中身への操作（指す・つまむ・マウスのボタンとホイール）は、Mac の操作として板が送る。
@@ -365,7 +366,9 @@ namespace ChatterMascot.Xr
                 return;
             }
 
-            var grabbable = (aim.Target == AimTarget.Board && aim.BoardPart != BoardPart.Body) ||
+            // ツールバーのボタンは押すだけで掴まない
+            var grabbable = (aim.Target == AimTarget.Board && aim.BoardPart != BoardPart.Body &&
+                             !XrToolbarRules.IsToolbar(aim.BoardPart)) ||
                             aim.Target == AimTarget.WalkHandle ||
                             (aim.Target == AimTarget.Model && !aim.WalksInstead);
             var look = armed ? XrCursorView.Look.Armed : grabbable ? XrCursorView.Look.Grab : XrCursorView.Look.Point;
@@ -660,6 +663,13 @@ namespace ChatterMascot.Xr
                     return;
 
                 case AimTarget.Board:
+                    // ツールバーのボタンは、設定のボタンと同じく入った瞬間に押すだけで、掴まない
+                    if (XrToolbarRules.IsToolbar(aim.BoardPart))
+                    {
+                        PressToolbar(aim.Board, aim.BoardPart);
+                        return;
+                    }
+
                     // 中身へのつまみは Mac の操作になる。奥のキャラや床の歩行へは進めない
                     if (aim.BoardPart == BoardPart.Body)
                     {
@@ -723,6 +733,14 @@ namespace ChatterMascot.Xr
             _anchorAtGrab = _stage.ModelAnchor.position;
             if (_settings != null) _settings.ShowGearForAWhile();
             Debug.Log($"[Mascot] XR grab: grabbed hand={hand.Name}");
+        }
+
+        private void PressToolbar(XrScreenBoard board, BoardPart part)
+        {
+            if (part == BoardPart.ToolbarApps) _settings?.OpenSharePanel();
+            else if (part == BoardPart.ToolbarArrange) _screens?.BringToCenter(board);
+            else _screens?.StopShare(board.Stream);
+            Debug.Log($"[Mascot] XR grab: pressed the screen toolbar button={part} stream={board.Stream}");
         }
 
         /// <summary>

@@ -8,6 +8,9 @@ namespace ChatterMascot.Xr
     {
         public long id;
         public string title;
+
+        /// <summary>もう板になっている。選べない。</summary>
+        public bool shared;
     }
 
     [Serializable]
@@ -97,11 +100,11 @@ namespace ChatterMascot.Xr
             TimedOut,
         }
 
-        /// <summary>依頼の時点から hello が増えていれば始まり、増えないまま <paramref name="timeout"/> 秒経てば時間切れ。</summary>
-        // ponytail: 依頼と結果を結びつける種別が無いので、待つ間に別の理由の hello（共有中のウインドウの大きさの変化・繋ぎ直し・ピッカーでの選び直し）が来ても「始まった」とみなす。きっちり分けるなら、プロトコルで依頼に応える
-        public static OpenOutcome OpenProgress(int helloAtRequest, int helloNow, float elapsed, float timeout)
+        /// <summary>依頼の時点から現れた板の数が増えていれば始まり、増えないまま <paramref name="timeout"/> 秒経てば時間切れ。</summary>
+        // ponytail: 依頼と結果を結びつける種別が無いので、待つ間に別の理由で板が現れても（ピッカーでの別の共有の開始など）「始まった」とみなす。きっちり分けるなら、プロトコルで依頼に応える
+        public static OpenOutcome OpenProgress(int appearedAtRequest, int appearedNow, float elapsed, float timeout)
         {
-            if (helloNow != helloAtRequest) return OpenOutcome.Started;
+            if (appearedNow != appearedAtRequest) return OpenOutcome.Started;
             return elapsed >= timeout ? OpenOutcome.TimedOut : OpenOutcome.Waiting;
         }
 

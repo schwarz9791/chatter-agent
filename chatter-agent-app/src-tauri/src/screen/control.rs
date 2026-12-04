@@ -478,6 +478,17 @@ impl Session {
         }
     }
 
+    /// `stream` の共有が終わる・選び直される。ポインタが居たのがその番号なら、押されたままのボタンを
+    /// 最後の点で離し、次のポインタで前面に出し直す。キーは共有でなく接続に付くので触らない。
+    pub fn end_stream(&mut self, stream: u32) -> Option<(Point, Vec<Action>)> {
+        if self.stream != Some(stream) {
+            return None;
+        }
+        self.leave();
+        self.carry = (0.0, 0.0);
+        self.release()
+    }
+
     /// `stream` のポインタが届いた。前のポインタと違う番号なら、前の番号からは離れた扱いにして、
     /// 押されたままのボタンを前の最後の点で離す（最後の点と、入れるイベント）。
     pub fn enter(&mut self, stream: u32) -> Option<(Point, Vec<Action>)> {
@@ -1034,6 +1045,25 @@ impl Hub {
         control.session = None;
     }
 
+    /// 1 つの共有が終わる・選び直されるとき、その番号で押されたままのボタンだけを離す。
+    /// ロック中や許可が無い間は入れない。セッションは残す。
+    pub(super) fn control_end_stream(&self, stream: u32) {
+        let mut control = lock(&self.control);
+        let Some((_, session)) = control.session.as_mut() else {
+            return;
+        };
+        let flags = session.flags();
+        let Some((at, actions)) = session.end_stream(stream) else {
+            return;
+        };
+        let gate = Gate::now();
+        if gate.allowed && !gate.locked {
+            for action in actions {
+                post_action(action, at, flags);
+            }
+        }
+    }
+
     fn release_held(control: &mut Control) {
         let Some((_, session)) = control.session.as_mut() else {
             return;
@@ -1418,6 +1448,31 @@ mod tests {
         assert!(!s.pointer(0, at(2.0), now, INTERVAL).activate);
         s.leave_stream(1);
         assert!(s.pointer(0, at(3.0), now, INTERVAL).activate);
+    }
+
+    #[test]
+    fn end_stream_releases_buttons_only_on_that_stream() {
+        let now = Instant::now();
+        let mut s = Session::default();
+        assert_eq!(s.end_stream(1), None);
+        s.enter(1);
+        s.pointer(1, at(7.0), now, INTERVAL);
+        assert_eq!(s.end_stream(2), None);
+        let (point, actions) = s.end_stream(1).unwrap();
+        assert_eq!(point, at(7.0));
+        assert_eq!(actions, vec![Action::Up(Button::Left, 1)]);
+        assert_eq!(s.end_stream(1), None);
+        // 離れた扱いなので、次のポインタで前面に出し直す
+        assert!(s.pointer(0, at(8.0), now, INTERVAL).activate);
+    }
+
+    #[test]
+    fn end_stream_keeps_keys() {
+        let mut s = Session::default();
+        s.enter(1);
+        s.key(30, true);
+        s.end_stream(1);
+        assert_eq!(s.release_keys().len(), 1);
     }
 
     #[test]

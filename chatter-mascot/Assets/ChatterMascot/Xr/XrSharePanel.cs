@@ -107,9 +107,10 @@ namespace ChatterMascot.Xr
         private string _openName;
 
         private bool _openFailed;
-        private int _helloAtOpen;
+
+        private int _appearedAtOpen;
         private float _openStartedAt;
-        private int _helloNow;
+        private int _appearedNow;
         private float _timeNow;
 
         private readonly List<GameObject> _parts = new List<GameObject>();
@@ -139,15 +140,15 @@ namespace ChatterMascot.Xr
         /// ホストとの繋がりと一覧の版を渡す。毎フレーム呼んでよい（変わったときだけ組み直す）。
         /// <paramref name="readList"/> は版が変わったときだけ呼ぶ。
         /// </summary>
-        public void Refresh(ShareLink link, int version, int helloCount, float now, Func<string> readList)
+        public void Refresh(ShareLink link, int version, int boardsAppeared, float now, Func<string> readList)
         {
             if (!IsOpen) return;
-            _helloNow = helloCount;
+            _appearedNow = boardsAppeared;
             _timeNow = now;
 
             if (_openName != null && !_openFailed)
             {
-                var outcome = XrShareRules.OpenProgress(_helloAtOpen, helloCount, now - _openStartedAt, OpenTimeoutSeconds);
+                var outcome = XrShareRules.OpenProgress(_appearedAtOpen, boardsAppeared, now - _openStartedAt, OpenTimeoutSeconds);
                 if (outcome == XrShareRules.OpenOutcome.Started)
                 {
                     Close();
@@ -274,23 +275,28 @@ namespace ChatterMascot.Xr
                 if (app.app.Length == 0) return;
                 _openName = app.name;
                 _openFailed = false;
-                _helloAtOpen = _helloNow;
+                _appearedAtOpen = _appearedNow;
                 _openStartedAt = _timeNow;
                 if (AppOpenRequested != null) AppOpenRequested(app.app);
                 Rebuild();
                 return;
             }
-            if (app.windows.Length == 1)
+            // 1 つだけでも、もう板になっていれば選べないので、その行の一覧を見せる
+            if (app.windows.Length == 1 && !app.windows[0].shared)
             {
-                var id = app.windows[0].id;
-                if (WindowChosen != null) WindowChosen(id);
-                Close();
+                Choose(app.windows[0].id);
                 return;
             }
 
             _selectedApp = index;
             _selectedName = app.name;
             Rebuild();
+        }
+
+        private void Choose(long id)
+        {
+            if (WindowChosen != null) WindowChosen(id);
+            Close();
         }
 
         // ── 一覧 ───────────────────────────────────────────────
@@ -422,7 +428,8 @@ namespace ChatterMascot.Xr
             _selectedApp = -1;
             _openName = null;
             Rebuild();
-            if (cancelOpen && OpenCancelled != null) OpenCancelled();
+            if (!cancelOpen) return;
+            if (OpenCancelled != null) OpenCancelled();
         }
 
         private string MessageFor(ShareApp[] apps)
@@ -499,29 +506,27 @@ namespace ChatterMascot.Xr
             {
                 var id = app.windows[i].id;
                 var label = XrShareRules.WindowLabel(app.name, app.windows[i].title, i);
-                y = BuildRow(label, y, RowColor, () =>
-                {
-                    if (WindowChosen != null) WindowChosen(id);
-                    Close();
-                }, TextAnchor.MiddleLeft);
+                y = BuildRow(label, y, RowColor, () => Choose(id), TextAnchor.MiddleLeft, !app.windows[i].shared);
             }
             return y;
         }
 
         /// <summary>押せる行を 1 つ足し、次の行の上端を返す。</summary>
-        private float BuildRow(string label, float y, Color normal, Action press, TextAnchor alignment = TextAnchor.MiddleCenter)
+        private float BuildRow(
+            string label, float y, Color normal, Action press, TextAnchor alignment = TextAnchor.MiddleCenter, bool enabled = true)
         {
             var width = WidthPixels - SidePaddingPixels * 2f;
             var rect = Child(SidePaddingPixels, y, width, RowHeightPixels);
             var background = rect.gameObject.AddComponent<Image>();
             background.color = normal;
 
-            var text = Label(rect, label, LabelFontSize, LabelColor, alignment);
+            var text = Label(rect, label, LabelFontSize, enabled ? LabelColor : DimColor, alignment);
             text.rectTransform.offsetMin = new Vector2(SidePaddingPixels, 0f);
             text.rectTransform.offsetMax = new Vector2(-SidePaddingPixels, 0f);
             SetEllipsized(text, label, width - SidePaddingPixels * 2f);
 
-            _rows.Add(new Row
+            // 押せない行は当たりに含めない（ホバーの強調も出ない）
+            if (enabled) _rows.Add(new Row
             {
                 Area = new Rect(SidePaddingPixels, y, width, RowHeightPixels),
                 Background = background,

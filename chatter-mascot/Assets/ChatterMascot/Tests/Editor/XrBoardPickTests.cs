@@ -38,5 +38,14 @@ namespace ChatterMascot.Tests
             Assert.That(XrBoardPick.IsFront(BoardPart.Edge, 1f, BoardPart.Edge, 2f), Is.True);
             Assert.That(XrBoardPick.IsFront(BoardPart.Edge, 2f, BoardPart.Edge, 1f), Is.False);
         }
+
+        [Test]
+        public void ToolbarButtonsHideWhatIsBehindThem()
+        {
+            Assert.That(XrBoardPick.HidesBehind(BoardPart.ToolbarApps), Is.True);
+            Assert.That(XrBoardPick.HidesBehind(BoardPart.ToolbarArrange), Is.True);
+            Assert.That(XrBoardPick.HidesBehind(BoardPart.ToolbarClose), Is.True);
+            Assert.That(XrBoardPick.IsFront(BoardPart.ToolbarClose, 1f, BoardPart.Edge, 2f), Is.True);
+        }
     }
 }

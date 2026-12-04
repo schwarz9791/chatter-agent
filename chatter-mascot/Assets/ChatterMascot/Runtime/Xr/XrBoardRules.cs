@@ -20,6 +20,15 @@ namespace ChatterMascot.Xr
 
         /// <summary>帯のうち辺の中ほど。つまんで、その辺の向きの幅だけを変える（大きさを変えられる板だけ）。</summary>
         Side,
+
+        /// <summary>板の下のツールバーの「アプリ一覧」。</summary>
+        ToolbarApps,
+
+        /// <summary>板の下のツールバーの「整列」。</summary>
+        ToolbarArrange,
+
+        /// <summary>板の下のツールバーの「閉じる」。</summary>
+        ToolbarClose,
     }
 
     /// <summary>hello の <c>window</c>（→ docs/protocol.md「ウインドウの大きさ」）。大きさはポイント。</summary>

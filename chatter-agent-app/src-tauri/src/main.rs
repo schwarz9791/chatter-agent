@@ -48,6 +48,9 @@ struct Settings {
     /// 共有中、端末からの操作を Mac のマウスとして入れる。
     #[serde(default)]
     screen_control: bool,
+    /// 共有中、ホストのディスプレイを暗くする。
+    #[serde(default)]
+    screen_dim: bool,
     /// 共有していない間も `port + 1` で待ち受け、承認済みの端末と繋いだままにする。
     #[serde(default)]
     screen_standby: bool,
@@ -87,6 +90,7 @@ impl Default for Settings {
             screen_audio: ScreenAudio::default(),
             screen_mic: false,
             screen_control: false,
+            screen_dim: false,
             screen_standby: false,
         }
     }
@@ -258,6 +262,28 @@ async fn screen_control_set(app: tauri::AppHandle, enabled: bool) -> Result<(), 
         #[cfg(target_os = "macos")]
         if let Some(screen) = app.try_state::<screen::Screen>() {
             screen.control_changed(enabled);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn screen_dim(app: tauri::AppHandle) -> Result<bool, String> {
+    Ok(Settings::read(&settings_file(&app)?)
+        .map_err(|e| e.to_string())?
+        .screen_dim)
+}
+
+#[tauri::command]
+async fn screen_dim_set(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        update_settings(&settings_file(&app)?, |s| s.screen_dim = enabled)
+            .map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        if let Some(screen) = app.try_state::<screen::Screen>() {
+            screen.dim_changed(enabled);
         }
         Ok(())
     })
@@ -450,6 +476,8 @@ fn main() {
             screen_mic_set,
             screen_control,
             screen_control_set,
+            screen_dim,
+            screen_dim_set,
             screen_standby,
             screen_standby_set,
             open_blackhole_page,

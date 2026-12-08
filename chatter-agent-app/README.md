@@ -66,6 +66,8 @@ The device's microphone can also be used by a meeting app on your Mac (Zoom, Mee
 
 You can also control the Mac from the device (macOS 15.2 or later). Pointing at, pinching, or scrolling the shared screen on the device acts as the Mac's mouse, and typing on a physical keyboard connected to the device acts as the Mac's keyboard (the keys go to the frontmost app on the Mac). It is off by default. Turn on "Control the host from the device" under "Screen Sharing" in the settings window, and allow "Device Control and Data Access". Input from the device is discarded until it is allowed. On the XREAL Aura, the system takes the key where ⌘ sits, so the left ⌥ on the device's keyboard acts as the Mac's ⌘ (type ⌥ with the right ⌥). If the Mac goes to sleep, streaming and control stop; when you use it away from the Mac, keep it awake with something like Caffeine.
 
+You can also turn the Mac's displays completely black while sharing (off by default). Turn on "Darken the host's screen while sharing" under "Screen Sharing" in the settings window. The device still sees the screen as usual, and the Mac's keyboard and mouse keep working. The displays return to normal when sharing stops, the device disconnects, or ChatterAgent quits.
+
 ### Updates
 
 ChatterAgent asks GitHub for new releases at launch and every 6 hours (you can turn this off under "About Chatter Agent" in the settings window).

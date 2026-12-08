@@ -36,7 +36,7 @@ dispatch2 = "0.3"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication", "NSScreen", "NSWorkspace", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphics", "NSGraphicsContext", "block2"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "objc2", "CFArray", "CFBase", "CFDictionary", "CFNumber", "CFString", "CFData", "CFError", "CFPreferences", "CFPropertyList"] }
-objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGWindow", "CGEvent", "CGEventTypes", "CGDirectDisplay", "CGGeometry", "CGSession", "CGRemoteOperation"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGError", "CGWindow", "CGEvent", "CGEventTypes", "CGDirectDisplay", "CGGeometry", "CGSession", "CGRemoteOperation"] }
 objc2-core-media = { version = "0.3", default-features = false, features = ["std", "objc2", "objc2-core-video", "CMBase", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMSync", "CMTime"] }
 objc2-core-video = { version = "0.3", default-features = false, features = ["std", "objc2", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSValue", "NSUUID", "NSData", "NSDictionary", "NSGeometry", "NSURL"] }

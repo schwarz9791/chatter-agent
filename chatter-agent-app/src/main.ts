@@ -36,6 +36,8 @@ import {
   screenAudioSet,
   screenControl,
   screenControlSet,
+  screenDim,
+  screenDimSet,
   screenMic,
   screenMicSet,
   screenStandby,
@@ -76,6 +78,7 @@ let perms: Permissions | null = null;
 let audioMode: ScreenAudio = "remote";
 let micOn = false;
 let controlOn = false;
+let dimOn = false;
 let standbyOn = false;
 
 /** 行ごとの一時的な注記（失敗理由など）。成功すると消える */
@@ -335,6 +338,23 @@ async function setStandby(enabled: boolean): Promise<void> {
   render();
 }
 
+async function loadDim(): Promise<void> {
+  dimOn = await screenDim().catch(() => dimOn);
+}
+
+async function setDim(enabled: boolean): Promise<void> {
+  try {
+    await screenDimSet(enabled);
+    delete flash.screenDim;
+    warn.delete("screenDim");
+  } catch (e) {
+    flash.screenDim = String(e);
+    warn.add("screenDim");
+  }
+  await loadDim();
+  render();
+}
+
 async function loadControl(): Promise<void> {
   controlOn = await screenControl().catch(() => controlOn);
 }
@@ -368,6 +388,7 @@ async function reloadAll(): Promise<void> {
     loadAudioMode(),
     loadMic(),
     loadControl(),
+    loadDim(),
     loadStandby(),
   ]);
   render();
@@ -680,6 +701,9 @@ function build(): void {
   row(s, "screenControl", () => t.screenControlLabel, [controlCheck, controlOpen], {
     staticNote: () => t.screenControlNote + (controlNeedsPermission() ? ` ${t.screenControlNeedsPermission}` : ""),
   });
+  const dimCheck = checkbox((v) => void setDim(v));
+  ui.screenDim = dimCheck;
+  row(s, "screenDim", () => t.screenDimLabel, [dimCheck], { staticNote: () => t.screenDimNote });
 
   s = section(screen, () => t.sectionPeers);
   const peerList = el("div", "peers");
@@ -835,6 +859,7 @@ function render(): void {
   (ui.screenMic as HTMLInputElement).checked = micOn;
   (ui.screenStandby as HTMLInputElement).checked = standbyOn;
   (ui.screenControl as HTMLInputElement).checked = controlOn;
+  (ui.screenDim as HTMLInputElement).checked = dimOn;
   (ui.autoCheck as HTMLInputElement).checked = updates.auto;
   (ui.idle as HTMLInputElement).checked = mascotGet(mascot, "character.idleMotion");
   (ui.gaze as HTMLInputElement).checked = mascotGet(mascot, "character.cursorGaze");

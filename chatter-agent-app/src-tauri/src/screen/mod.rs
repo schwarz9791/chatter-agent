@@ -5,6 +5,7 @@ mod audio;
 mod ax;
 mod capture;
 mod control;
+mod dim;
 mod hal;
 mod mic;
 mod sizing;
@@ -165,6 +166,10 @@ pub struct Hub {
     listed: Mutex<(u64, windows::Listed)>,
     /// 設定の値。イベントのたびにファイルを読まない。
     screen_control: AtomicBool,
+    /// 共有中にホストの画面を暗くする設定の値。
+    screen_dim: AtomicBool,
+    /// 暗くしている間だけ置く。落とすと元へ戻る。
+    dimmer: Mutex<Option<dim::Dimmer>>,
     /// 共有していない間も待ち受けるか。
     standby: AtomicBool,
     /// 最新の待機の見張りだけが動く。
@@ -220,6 +225,8 @@ impl Screen {
             sizing_seq: Mutex::new(HashMap::new()),
             listed: Mutex::new((0, Default::default())),
             screen_control: AtomicBool::new(settings.screen_control),
+            screen_dim: AtomicBool::new(settings.screen_dim),
+            dimmer: Mutex::new(None),
             standby: AtomicBool::new(settings.screen_standby),
             standby_generation: AtomicU64::new(0),
             control: Mutex::new(Control::default()),
@@ -283,6 +290,8 @@ impl Screen {
         let hub = &self.0;
         hub.share_seq.fetch_add(1, Ordering::SeqCst);
         hub.stop_all_shares();
+        // 共有を止めても、暗くしたまま終わらせない
+        lock(&hub.dimmer).take();
     }
 
     /// 設定が変わったときに、取得を合わせる。
@@ -324,6 +333,12 @@ impl Screen {
         }
     }
 
+    /// 暗くする設定が変わったとき。
+    pub fn dim_changed(&self, enabled: bool) {
+        self.0.screen_dim.store(enabled, Ordering::SeqCst);
+        self.0.dim_sync();
+    }
+
     /// いま繋がっている端末の指紋。
     pub fn viewer_fingerprint(&self) -> Option<String> {
         lock(&self.0.viewer).as_ref().map(|v| v.fingerprint.clone())
@@ -363,6 +378,26 @@ impl Hub {
             viewer: lock(&self.viewer).as_ref().map(|v| v.ip),
         };
         (self.on_change)(&view);
+        self.dim_sync();
+    }
+
+    /// 設定が有効で、端末が繋がっていて、映像が始まった共有があるときだけ暗くする。
+    /// 映像の始まりを待つのは、選ぶ画面を出している間まで暗くしないため。
+    fn dim_sync(&self) {
+        let video = lock(&self.shares).iter().any(|s| s.size.is_some());
+        let attached = lock(&self.viewer).is_some();
+        let want = self.screen_dim.load(Ordering::SeqCst) && attached && video;
+        let mut dimmer = lock(&self.dimmer);
+        if !want {
+            dimmer.take();
+        } else if dimmer.is_none() {
+            let app = self.app.clone();
+            *dimmer = Some(dim::Dimmer::start(move |msg| {
+                if let Some(m) = app.try_state::<Manager>() {
+                    m.log(msg);
+                }
+            }));
+        }
     }
 
     /// 共有の記録を置く。端末からのときは、その後に別の要求が来ていたり、上限に達していたり、
@@ -1111,6 +1146,7 @@ impl Hub {
         // 繋いだままの相手が押していたボタンを、対象が変わる前に放す
         self.control_end_stream(stream);
         self.announce_hello(stream, width, height);
+        self.dim_sync();
         true
     }
 

@@ -27,6 +27,10 @@ pub const STOP_SHARE: u8 = 14;
 pub const OPEN_APP: u8 = 15;
 /// クライアント → ChatterAgent。共有しているウインドウの大きさ（ポイント）を決める。
 pub const WINDOW_SIZE: u8 = 16;
+/// ChatterAgent → クライアント。暗くする設定の現在値 `{"on":bool}`。繋いだ直後と、値が変わるたびに送る。
+pub const DIM: u8 = 17;
+/// クライアント → ChatterAgent。暗くする設定を変える `{"on":bool}`。保存したら `DIM` で答える。
+pub const DIM_SET: u8 = 18;
 /// クライアントから受ける 1 フレームの本文の上限。
 pub const MAX_INCOMING_BODY: usize = 64 * 1024;
 
@@ -221,6 +225,19 @@ pub fn video_end_json(stream: u32) -> String {
     serde_json::json!({ "stream": stream }).to_string()
 }
 
+/// 暗くする設定の本文。
+pub fn dim_json(on: bool) -> String {
+    serde_json::json!({ "on": on }).to_string()
+}
+
+/// `on` が真偽値の JSON オブジェクトだけを受ける。
+pub fn parse_dim(body: &[u8]) -> Option<bool> {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()?
+        .get("on")?
+        .as_bool()
+}
+
 /// マイクの本文。`indicator` は印を出す板の番号。
 pub fn mic_json(on: bool, indicator: &[u32]) -> String {
     serde_json::json!({ "on": on, "indicator": indicator }).to_string()
@@ -393,6 +410,16 @@ mod tests {
             data: vec![keyframe as u8],
             keyframe,
         }
+    }
+
+    #[test]
+    fn dim_body() {
+        assert_eq!(dim_json(true), r#"{"on":true}"#);
+        assert_eq!(parse_dim(br#"{"on":true}"#), Some(true));
+        assert_eq!(parse_dim(br#"{"on":false}"#), Some(false));
+        assert_eq!(parse_dim(b"{}"), None);
+        assert_eq!(parse_dim(br#"{"on":1}"#), None);
+        assert_eq!(parse_dim(b"on"), None);
     }
 
     #[test]

@@ -71,6 +71,8 @@ export const screenStandby = () => invoke<boolean>("screen_standby");
 export const screenStandbySet = (enabled: boolean) => invoke<void>("screen_standby_set", { enabled });
 export const screenControl = () => invoke<boolean>("screen_control");
 export const screenControlSet = (enabled: boolean) => invoke<void>("screen_control_set", { enabled });
+export const screenDim = () => invoke<boolean>("screen_dim");
+export const screenDimSet = (enabled: boolean) => invoke<void>("screen_dim_set", { enabled });
 export const openBlackholePage = () => invoke<void>("open_blackhole_page");
 export interface Permissions {
   screenCapture: boolean;

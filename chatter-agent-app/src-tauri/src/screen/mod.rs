@@ -5,6 +5,7 @@ mod audio;
 mod ax;
 mod capture;
 mod control;
+mod dim;
 mod hal;
 mod mic;
 mod sizing;
@@ -165,6 +166,10 @@ pub struct Hub {
     listed: Mutex<(u64, windows::Listed)>,
     /// 設定の値。イベントのたびにファイルを読まない。
     screen_control: AtomicBool,
+    /// 端末の接続中にホストの画面を暗くする設定の値。
+    screen_dim: AtomicBool,
+    /// 暗くしている間だけ置く。落とすと元へ戻る。
+    dimmer: Mutex<Option<dim::Dimmer>>,
     /// 共有していない間も待ち受けるか。
     standby: AtomicBool,
     /// 最新の待機の見張りだけが動く。
@@ -220,6 +225,8 @@ impl Screen {
             sizing_seq: Mutex::new(HashMap::new()),
             listed: Mutex::new((0, Default::default())),
             screen_control: AtomicBool::new(settings.screen_control),
+            screen_dim: AtomicBool::new(settings.screen_dim),
+            dimmer: Mutex::new(None),
             standby: AtomicBool::new(settings.screen_standby),
             standby_generation: AtomicU64::new(0),
             control: Mutex::new(Control::default()),
@@ -283,6 +290,8 @@ impl Screen {
         let hub = &self.0;
         hub.share_seq.fetch_add(1, Ordering::SeqCst);
         hub.stop_all_shares();
+        // 共有を止めても、暗くしたまま終わらせない
+        lock(&hub.dimmer).take();
     }
 
     /// 設定が変わったときに、取得を合わせる。
@@ -324,6 +333,11 @@ impl Screen {
         }
     }
 
+    /// 暗くする設定が変わったとき。
+    pub fn dim_changed(&self, enabled: bool) {
+        self.0.dim_set(enabled);
+    }
+
     /// いま繋がっている端末の指紋。
     pub fn viewer_fingerprint(&self) -> Option<String> {
         lock(&self.0.viewer).as_ref().map(|v| v.fingerprint.clone())
@@ -363,6 +377,29 @@ impl Hub {
             viewer: lock(&self.viewer).as_ref().map(|v| v.ip),
         };
         (self.on_change)(&view);
+        self.dim_sync();
+    }
+
+    /// 設定が有効で、端末が繋がっているあいだ暗くする。ただしホストのメニューから始めた共有が
+    /// 対象を選ぶ画面を出している間は、その画面が見えるよう暗くしない。
+    fn dim_sync(&self) {
+        // 判断と切り替えを同じ鍵の中で行い、切断の後始末と入れ違っても暗くし直さない
+        let mut dimmer = lock(&self.dimmer);
+        let picking = lock(&self.shares)
+            .iter()
+            .any(|s| s.size.is_none() && s.window_id.is_none());
+        let attached = lock(&self.viewer).is_some();
+        let want = self.screen_dim.load(Ordering::SeqCst) && attached && !picking;
+        if !want {
+            dimmer.take();
+        } else if dimmer.is_none() {
+            let app = self.app.clone();
+            *dimmer = Some(dim::Dimmer::start(move |msg| {
+                if let Some(m) = app.try_state::<Manager>() {
+                    m.log(msg);
+                }
+            }));
+        }
     }
 
     /// 共有の記録を置く。端末からのときは、その後に別の要求が来ていたり、上限に達していたり、
@@ -967,6 +1004,48 @@ impl Hub {
         state.sent = value;
     }
 
+    /// 暗くする設定の現在値を、繋がっている端末へ伝える。
+    fn dim_notify(&self) {
+        let body = wire::dim_json(self.screen_dim.load(Ordering::SeqCst));
+        if let Some(v) = lock(&self.viewer).as_ref() {
+            lock(&v.queue.0).push_control(wire::DIM, body.into_bytes());
+            v.queue.1.notify_one();
+        }
+    }
+
+    /// 暗くする設定の新しい値を、暗さと端末の表示に反映する。設定窓からも端末からもここを通る。
+    fn dim_set(&self, on: bool) {
+        self.screen_dim.store(on, Ordering::SeqCst);
+        self.dim_sync();
+        self.dim_notify();
+    }
+
+    /// 端末からの設定の切り替え。保存できたときだけ反映し、結果にかかわらず現在値を返す。
+    fn dim_set_request(&self, generation: u64, body: &[u8]) {
+        if !self.is_viewer(generation) {
+            return;
+        }
+        let Some(on) = wire::parse_dim(body) else {
+            return;
+        };
+        match update_settings(&self.settings_path, |s| s.screen_dim = on) {
+            Err(e) => {
+                self.log(&format!(
+                    "Cannot save the screen dim setting requested by the device: {e}"
+                ));
+                self.dim_notify();
+            }
+            Ok(()) => {
+                self.dim_set(on);
+                self.log(if on {
+                    "Screen dim turned on by the device"
+                } else {
+                    "Screen dim turned off by the device"
+                });
+            }
+        }
+    }
+
     /// 端末のマイクの音。求めていない間は捨てる。
     fn mic_input(&self, generation: u64, packet: &[u8]) {
         if !self.is_viewer(generation) {
@@ -1111,6 +1190,7 @@ impl Hub {
         // 繋いだままの相手が押していたボタンを、対象が変わる前に放す
         self.control_end_stream(stream);
         self.announce_hello(stream, width, height);
+        self.dim_sync();
         true
     }
 
@@ -1517,6 +1597,7 @@ impl Hub {
             self.announce_hello(stream, w, h);
         }
         self.changed();
+        self.dim_notify();
         self.log(&format!("Screen viewer attached: {ip}"));
 
         // 端末から届くのはマイクの音と操作。切れたら書き側も止める。
@@ -1535,6 +1616,7 @@ impl Hub {
                         wire::STOP_SHARE => hub.stop_share_request(generation, body),
                         wire::OPEN_APP => hub.open_app(generation, body),
                         wire::WINDOW_SIZE => hub.window_size_request(generation, body),
+                        wire::DIM_SET => hub.dim_set_request(generation, body),
                         _ => {}
                     })
                     .map_err(|_| "frame body too large".to_string())

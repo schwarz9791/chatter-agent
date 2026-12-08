@@ -51,6 +51,9 @@ namespace ChatterMascot.Ui
         public override string XrDimming => "減光";
         public override string XrShowPlanes => "検知した平面を表示";
         public override string XrHandControl => "画面操作に手を使用する";
+        public override string XrHostDim => "ホストの画面を暗くする";
+        public override string XrHostDimNote => "接続している間、ホストの画面を真っ黒にします";
+        public override string XrHostDimOfflineNote => "ホストと接続すると切り替えられます";
         public override string XrCursorGaze => "指している先を目で追う";
         public override string XrResetPosition => "キャラクターの位置をリセット";
         public override string XrResetScreenPosition => "画面の位置をリセット";

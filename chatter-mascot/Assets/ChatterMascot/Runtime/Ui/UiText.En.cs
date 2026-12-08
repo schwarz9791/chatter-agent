@@ -51,6 +51,9 @@ namespace ChatterMascot.Ui
         public override string XrDimming => "Room Dimming";
         public override string XrShowPlanes => "Show Detected Planes";
         public override string XrHandControl => "Use Hands to Control the Screen";
+        public override string XrHostDim => "Darken the Host's Screen";
+        public override string XrHostDimNote => "Turns the host's screen black while connected.";
+        public override string XrHostDimOfflineNote => "Available while connected to the host.";
         public override string XrCursorGaze => "Eyes follow pointer";
         public override string XrResetPosition => "Reset Character Position";
         public override string XrResetScreenPosition => "Reset Screen Position";

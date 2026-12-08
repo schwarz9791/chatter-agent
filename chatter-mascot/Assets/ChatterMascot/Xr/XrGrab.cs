@@ -157,14 +157,14 @@ namespace ChatterMascot.Xr
         /// <summary>掴んだ瞬間の、レイに沿ったヒット距離。つまんでいる間の距離の基準。</summary>
         private float _heldDistance;
 
-        /// <summary>モデルを掴んだ時点の <c>ModelAnchor</c> の位置。</summary>
-        private Vector3 _anchorAtGrab;
-
         /// <summary>つまんでいる間の <c>ModelAnchor</c> の行き先。アンカーはここへ寄せて追う。</summary>
         private Vector3 _heldTarget;
 
-        /// <summary>掴んだ瞬間の、レイ上の点から <c>ModelAnchor</c> へのオフセット。</summary>
+        /// <summary>ドラッグに入った瞬間の、レイ上の点から <c>ModelAnchor</c> へのオフセット。</summary>
         private Vector3 _grabOffset;
+
+        /// <summary>面が見つからないときに、運んでいる足元がこれより下へ行かない高さ。</summary>
+        private float _noPlaneFloorY;
 
         /// <summary>起動時に配置した直後の <c>ModelAnchor</c> の位置・向き。<see cref="ResetPosition"/> の行き先。</summary>
         private Vector3 _initialAnchorPosition;
@@ -712,11 +712,9 @@ namespace ChatterMascot.Xr
             _grabbed = Grabbed.Model;
             _heldDistance = hit.distance;
             _depthOffset = 0f;
-            _grabOffset = _stage.ModelAnchor.position - hit.point;
             _heldTarget = _stage.ModelAnchor.position;
             _dragging = false;
             _grabbedAt = Time.unscaledTime;
-            _anchorAtGrab = _stage.ModelAnchor.position;
             if (_settings != null) _settings.ShowGearForAWhile();
             Debug.Log($"[Mascot] XR grab: grabbed hand={hand.Name}");
         }
@@ -778,27 +776,43 @@ namespace ChatterMascot.Xr
 
             // ★ ドラッグと決まるまで歩行を止めない。SetModelGrabbed を呼ぶと、歩いている最中なら
             //   向き直りへ倒れて向きが変わる —— タップが位置・向き・歩行に触らないようにする。
-            //   歩き続けたぶんは掴んだ時点の基準に入っていないので、ここで足す（足さないと
-            //   ドラッグに入った瞬間に掴んだ時点の位置へ引き戻される）。
+            //   つまんだ瞬間の狙いのずれと、タップの間に歩いたぶんをドラッグへ持ち込まないよう、
+            //   オフセットはドラッグに入ったいまのレイで取り直す。
             if (!_dragging)
             {
                 if (Time.unscaledTime - _grabbedAt < TapMaxSeconds) return;
                 _dragging = true;
                 BeginDepth(ray);
                 _walk?.SetModelGrabbed(true);
-                var moved = _stage.ModelAnchor.position - _anchorAtGrab;
-                moved.y = 0f;
-                _grabOffset += moved;
+                _grabOffset = _stage.ModelAnchor.position - ray.GetPoint(_heldDistance);
+                // ★ 下限は、ドラッグに入ったときの高さと起動時の高さの低い方。検知できていない床の下へ
+                //   押し込めないようにしつつ、面の無い所で宙に残したキャラも、次に起動時の高さまで下ろせる。
+                _noPlaneFloorY = Mathf.Min(_stage.ModelAnchor.position.y, _initialAnchorPosition.y);
             }
 
             // ★ 手の前後の動きで決めた奥行きの点（マウスは奥行きの入力が無いので掴んだ距離）に浮かせて
             //   運ぶ。指した面へは吸わせず、面へ降りるのは離したとき。
             var anchor = _stage.ModelAnchor;
             var distance = XrGrabRules.HeldDistance(_heldDistance, UpdateDepth(ray));
+            var previousY = _heldTarget.y;
             _heldTarget = ray.GetPoint(distance) + _grabOffset;
 
+            // ★ 離したときに降りる面は行き先の xz で探す（離すと行き先へ置くため）。面より下へ潜った
+            //   行き先は面の高さまで持ち上げ、案内も行き先に引く。面が無ければ下限（_noPlaneFloorY）より下へ行かせない。
+            var collider = SyncedModelCollider();
+            if (collider != null &&
+                TryFindLanding(_heldTarget, collider.bounds.max.y - anchor.position.y, previousY, out var groundY))
+            {
+                if (_heldTarget.y < groundY) _heldTarget.y = groundY;
+                _landingGuide?.Show(_heldTarget, groundY, _origin.Camera.transform.position);
+            }
+            else
+            {
+                if (_heldTarget.y < _noPlaneFloorY) _heldTarget.y = _noPlaneFloorY;
+                _landingGuide?.Hide();
+            }
+
             // ★ 目標は面の持ち上げや手の跳びで跳ぶので、寄せて追う
-            UpdateLandingGuide(anchor);
             anchor.position = Vector3.Lerp(anchor.position, _heldTarget,
                 1f - Mathf.Exp(-HeldFollowRate * Time.unscaledDeltaTime));
         }
@@ -821,25 +835,6 @@ namespace ChatterMascot.Xr
             _reach = Mathf.Lerp(_reach, reach, 1f - Mathf.Exp(-ReachFollowRate * Time.unscaledDeltaTime));
             _depthOffset = XrGrabRules.DepthOffset(_reachAtDrag, _reach);
             return _depthOffset;
-        }
-
-        /// <summary>
-        /// 離したときに降りる面を探し、足元から真下へ線を引く。離したときと同じ探索（<see cref="TryFindLanding"/>）
-        /// を使うので、見えている先と実際の着地が食い違わない。
-        /// </summary>
-        /// <remarks>行き先が着地面より下なら、面の高さまで持ち上げる。足元が面より下へ潜ると、
-        /// 離したときに真下に面が無く、床の下に残るため。</remarks>
-        private void UpdateLandingGuide(Transform anchor)
-        {
-            var collider = SyncedModelCollider();
-            if (collider == null || !TryFindLanding(_heldTarget, collider.bounds.max.y - anchor.position.y, out var groundY))
-            {
-                _landingGuide?.Hide();
-                return;
-            }
-
-            if (_heldTarget.y < groundY) _heldTarget.y = groundY;
-            _landingGuide?.Show(anchor.position, groundY, _origin.Camera.transform.position);
         }
 
         private void BeginBoardBody(Hand hand, Ray ray, XrScreenBoard board)
@@ -966,7 +961,7 @@ namespace ChatterMascot.Xr
             var landed = "none";
             float? groundY = null;
             if (collider != null &&
-                TryFindLanding(anchor.position, collider.bounds.max.y - anchor.position.y, out var foundGroundY))
+                TryFindLanding(anchor.position, collider.bounds.max.y - anchor.position.y, anchor.position.y, out var foundGroundY))
             {
                 groundY = foundGroundY;
                 anchor.position = new Vector3(anchor.position.x, foundGroundY, anchor.position.z);
@@ -995,21 +990,27 @@ namespace ChatterMascot.Xr
                       $"depth={_depthOffset.ToString("+0.00;-0.00;+0.00")}");
         }
 
+        /// <summary>頭の高さの探索で、直前の足元が面の上にあったとみなす高さの許容（m）。面の高さの揺らぎ用。</summary>
+        private const float LandingPlaneTolerance = 0.03f;
+
         /// <summary>
         /// 足元 <paramref name="feet"/> から離したときに降りる面の高さ。つまんでいる間の案内と、離したときの
         /// 着地が同じ結果になるよう、探索はここ 1 か所に置く。
         ///
-        /// ★ まず体の上端から真下へ探す。無ければ頭の高さから探す —— 体が面の下へ潜り込んで
-        ///   全身が面より下にあるときだけ見つかり、その面の上へ持ち上げる（無いと床の下に残る）。
+        /// ★ まず体の上端から真下へ探す。無ければ頭の高さから探す —— 直前の足元が面の上にあったのに
+        ///   一度で体ごと面の下へ潜ったときだけ、その面の上へ持ち上げる（無いと床の下に残る）。
+        ///   面の上にいなかった足元（天板の下を運んでいる）は持ち上げない。
         /// </summary>
-        private bool TryFindLanding(Vector3 feet, float bodyHeight, out float groundY)
+        private bool TryFindLanding(Vector3 feet, float bodyHeight, float previousFeetY, out float groundY)
         {
             groundY = 0f;
             if (_planeManager == null) return false;
             var top = feet.y + bodyHeight;
             if (TryFindGroundHeight(feet, top, out groundY)) return true;
             var headY = _origin.Camera.transform.position.y;
-            return headY > top && TryFindGroundHeight(feet, headY, out groundY);
+            return headY > top
+                && TryFindGroundHeight(feet, headY, out groundY)
+                && previousFeetY >= groundY - LandingPlaneTolerance;
         }
 
         /// <summary>

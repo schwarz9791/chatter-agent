@@ -28,7 +28,7 @@ namespace ChatterMascot.Xr
         public const float MaxHeldDistance = 3f;
 
         /// <summary>手の前後の動き（m）に掛ける係数。手の可動域より遠くまで届かせる。</summary>
-        // ponytail: 端末で詰める値。掴む対象で分ける必要が出たら分ける
+        // ponytail: 掴む対象で分ける必要が出たら分ける
         public const float DepthGain = 3f;
 
         /// <summary>手の前後を測る起点を、頭から真下へ下げる量（m）。</summary>
@@ -53,10 +53,13 @@ namespace ChatterMascot.Xr
         /// <summary>
         /// つまんでいる間の、レイに沿った距離（手でもマウスでも）。範囲は掴んだ距離を含むよう広げるので、
         /// 範囲の外で掴んでも跳ばない。
+        ///
+        /// ★ 距離はレイの始点（手）から測るので、手が前後に動いたぶんは始点の移動として既に乗る。
+        ///   その分を引いておけば、掴んだ点は板と同じ <see cref="DepthGain"/> 倍で動く。
         /// </summary>
         public static float HeldDistance(float grabDistance, float depthOffset) =>
             Mathf.Clamp(
-                grabDistance + depthOffset,
+                grabDistance + depthOffset - depthOffset / DepthGain,
                 Mathf.Min(MinHeldDistance, grabDistance),
                 Mathf.Max(MaxHeldDistance, grabDistance));
 

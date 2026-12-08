@@ -103,7 +103,21 @@ namespace ChatterMascot.Tests
         {
             Assert.That(XrGrabRules.HeldDistance(1f, 100f), Is.EqualTo(XrGrabRules.MaxHeldDistance).Within(Tolerance));
             Assert.That(XrGrabRules.HeldDistance(1f, -100f), Is.EqualTo(XrGrabRules.MinHeldDistance).Within(Tolerance));
-            Assert.That(XrGrabRules.HeldDistance(1f, 0.5f), Is.EqualTo(1.5f).Within(Tolerance));
+            // 手が動いたぶんは始点の移動で乗るので、距離へ足すのは残りだけ
+            var expected = 1f + 0.5f * (XrGrabRules.DepthGain - 1f) / XrGrabRules.DepthGain;
+            Assert.That(XrGrabRules.HeldDistance(1f, 0.5f), Is.EqualTo(expected).Within(Tolerance));
+        }
+
+        [Test]
+        public void HandMovedAlongTheRayMovesTheHeldPointByTheDepthGain()
+        {
+            const float r0 = 0.5f;
+            const float delta = 0.1f;
+            const float grab = 1f;
+            var depthOffset = XrGrabRules.DepthOffset(r0, r0 + delta);
+            var originShift = delta;
+            var moved = originShift + XrGrabRules.HeldDistance(grab, depthOffset) - grab;
+            Assert.That(moved, Is.EqualTo(XrGrabRules.DepthGain * delta).Within(Tolerance));
         }
 
         [Test]

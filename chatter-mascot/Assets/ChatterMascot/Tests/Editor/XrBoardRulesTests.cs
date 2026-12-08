@@ -233,7 +233,7 @@ namespace ChatterMascot.Tests
         {
             var grab = Center + new Vector3(0.4f, 0.2f, 0f);
             var drag = Begin(grab, Center);
-            Assert.That(drag.TryMove(RayTo(grab), Head, out var position, out _), Is.True);
+            Assert.That(drag.TryMove(RayTo(grab), Head, 0f, out var position, out _), Is.True);
             Assert.That(Vector3.Distance(position, Center), Is.LessThan(1e-3f));
         }
 
@@ -241,7 +241,7 @@ namespace ChatterMascot.Tests
         public void DragKeepsTheDistance()
         {
             var drag = Begin(Center, Center);
-            Assert.That(drag.TryMove(RayTo(Center + new Vector3(1f, 0.3f, 0f)), Head, out var position, out _), Is.True);
+            Assert.That(drag.TryMove(RayTo(Center + new Vector3(1f, 0.3f, 0f)), Head, 0f, out var position, out _), Is.True);
             Assert.That(Vector3.Distance(position, Head), Is.EqualTo(1.1f).Within(1e-3f));
         }
 
@@ -250,7 +250,7 @@ namespace ChatterMascot.Tests
         {
             var edge = Center + new Vector3(0.55f, -0.3f, 0f);
             var drag = Begin(edge, Center);
-            drag.TryMove(RayTo(edge + new Vector3(0.1f, 0f, 0f)), Head, out var position, out _);
+            drag.TryMove(RayTo(edge + new Vector3(0.1f, 0f, 0f)), Head, 0f, out var position, out _);
             // 掴んだ点が動いたぶんだけ中心が動く（中心を指した位置へは飛ばない）
             Assert.That(position.x, Is.GreaterThan(0f));
             Assert.That(Vector3.Distance(position, edge), Is.GreaterThan(0.3f));
@@ -260,7 +260,7 @@ namespace ChatterMascot.Tests
         public void DragClampsElevation()
         {
             var drag = Begin(Center, Center);
-            Assert.That(drag.TryMove(RayTo(Head + new Vector3(0f, 2f, 1f)), Head, out var position, out _), Is.True);
+            Assert.That(drag.TryMove(RayTo(Head + new Vector3(0f, 2f, 1f)), Head, 0f, out var position, out _), Is.True);
             var elevation = Mathf.Asin((position.y - Head.y) / Vector3.Distance(position, Head)) * Mathf.Rad2Deg;
             Assert.That(elevation, Is.EqualTo(XrBoardRules.MaxElevationDegrees).Within(1e-2f));
         }
@@ -269,15 +269,15 @@ namespace ChatterMascot.Tests
         public void DragHoldsWhenPointingNearlyStraightUpOrDown()
         {
             var drag = Begin(Center, Center);
-            Assert.That(drag.TryMove(RayTo(Head + new Vector3(0f, 5f, 1f)), Head, out _, out _), Is.False);
-            Assert.That(drag.TryMove(RayTo(Head + new Vector3(0f, -5f, 1f)), Head, out _, out _), Is.False);
+            Assert.That(drag.TryMove(RayTo(Head + new Vector3(0f, 5f, 1f)), Head, 0f, out _, out _), Is.False);
+            Assert.That(drag.TryMove(RayTo(Head + new Vector3(0f, -5f, 1f)), Head, 0f, out _, out _), Is.False);
         }
 
         [Test]
         public void DragStillMovesJustBelowThePointLimit()
         {
             var drag = Begin(Center, Center);
-            Assert.That(drag.TryMove(RayTo(Head + new Vector3(0.2f, 3f, 1f)), Head, out var position, out _), Is.True);
+            Assert.That(drag.TryMove(RayTo(Head + new Vector3(0.2f, 3f, 1f)), Head, 0f, out var position, out _), Is.True);
             Assert.That(position.x, Is.GreaterThan(0f));
         }
 
@@ -285,7 +285,7 @@ namespace ChatterMascot.Tests
         public void DragFacesTheHeadWithoutRoll()
         {
             var drag = Begin(Center, Center);
-            drag.TryMove(RayTo(Head + new Vector3(1f, 0.5f, 1f)), Head, out var position, out var rotation);
+            drag.TryMove(RayTo(Head + new Vector3(1f, 0.5f, 1f)), Head, 0f, out var position, out var rotation);
             Assert.That(Vector3.Dot(rotation * Vector3.forward, (position - Head).normalized), Is.EqualTo(1f).Within(Tolerance));
             Assert.That(Vector3.Dot(rotation * Vector3.right, Vector3.up), Is.EqualTo(0f).Within(Tolerance));
         }
@@ -294,7 +294,7 @@ namespace ChatterMascot.Tests
         public void DragReturnsFalseWhenTheRayMissesTheSphere()
         {
             var drag = Begin(Center, Center);
-            Assert.That(drag.TryMove(new Ray(Head + new Vector3(10f, 0f, 0f), Vector3.forward), Head, out _, out _), Is.False);
+            Assert.That(drag.TryMove(new Ray(Head + new Vector3(10f, 0f, 0f), Vector3.forward), Head, 0f, out _, out _), Is.False);
         }
 
         [Test]
@@ -303,8 +303,97 @@ namespace ChatterMascot.Tests
             var drag = Begin(Center, Center);
             var moved = Head + new Vector3(0.3f, 0.1f, -0.2f);
             var ray = new Ray(moved, (Center - moved).normalized);
-            Assert.That(drag.TryMove(ray, moved, out var position, out _), Is.True);
+            Assert.That(drag.TryMove(ray, moved, 0f, out var position, out _), Is.True);
             Assert.That(Vector3.Distance(position, moved), Is.EqualTo(1.1f).Within(1e-3f));
+        }
+
+        [Test]
+        public void DragMovesTheDistanceByTheDepthOffset()
+        {
+            var drag = Begin(Center, Center);
+            var ray = RayTo(Center + new Vector3(0.5f, 0.2f, 0f));
+            Assert.That(drag.TryMove(ray, Head, 0.4f, out var far, out _), Is.True);
+            Assert.That(Vector3.Distance(far, Head), Is.EqualTo(1.5f).Within(1e-3f));
+            Assert.That(drag.TryMove(ray, Head, -0.3f, out var near, out _), Is.True);
+            Assert.That(Vector3.Distance(near, Head), Is.EqualTo(0.8f).Within(1e-3f));
+        }
+
+        [Test]
+        public void DragFacesTheHeadWithoutRollWhenTheDepthChanges()
+        {
+            var drag = Begin(Center, Center);
+            drag.TryMove(RayTo(Head + new Vector3(1f, 0.5f, 1f)), Head, 0.6f, out var position, out var rotation);
+            Assert.That(Vector3.Dot(rotation * Vector3.forward, (position - Head).normalized), Is.EqualTo(1f).Within(Tolerance));
+            Assert.That(Vector3.Dot(rotation * Vector3.right, Vector3.up), Is.EqualTo(0f).Within(Tolerance));
+        }
+
+        [Test]
+        public void DragClampsTheDistanceToTheDragRadiusRange()
+        {
+            var drag = Begin(Center, Center);
+            var ray = RayTo(Center);
+            Assert.That(drag.TryMove(ray, Head, 100f, out var far, out _), Is.True);
+            Assert.That(Vector3.Distance(far, Head), Is.EqualTo(XrBoardRules.MaxDragRadius).Within(1e-3f));
+            Assert.That(drag.TryMove(ray, Head, -100f, out var near, out _), Is.True);
+            Assert.That(Vector3.Distance(near, Head), Is.EqualTo(XrBoardRules.MinDragRadius).Within(1e-3f));
+        }
+
+        [Test]
+        public void DragFromCloserThanTheMinimumDoesNotJump()
+        {
+            var close = Head + new Vector3(0f, 0f, 0.4f);
+            var drag = Begin(close, close);
+            Assert.That(drag.TryMove(RayTo(close), Head, 0f, out var position, out _), Is.True);
+            Assert.That(Vector3.Distance(position, close), Is.LessThan(1e-3f));
+        }
+
+        // 板の局所座標（右・上）で見た、レイと板の面の交点
+        private static Vector2 LocalHit(Ray ray, Vector3 position, Quaternion rotation)
+        {
+            var normal = rotation * Vector3.forward;
+            var t = Vector3.Dot(position - ray.origin, normal) / Vector3.Dot(ray.direction, normal);
+            var d = ray.GetPoint(t) - position;
+            return new Vector2(Vector3.Dot(d, rotation * Vector3.right), Vector3.Dot(d, rotation * Vector3.up));
+        }
+
+        [TestCase(0.64f, 0f, 0f, 0.005f, 2.8f)]
+        [TestCase(0.64f, 0f, 0f, 0.005f, 0.7f)]
+        [TestCase(0f, 0.36f, 0f, 0.005f, 2.8f)]
+        [TestCase(0f, 0.36f, 0f, 0.005f, 0.7f)]
+        [TestCase(0.64f, 0.36f, 0f, 0.005f, 2.8f)]
+        [TestCase(0.64f, 0.36f, 0f, 0.005f, 0.7f)]
+        [TestCase(0.64f, 0f, 1f, 0.005f, 2.8f)]
+        [TestCase(0.64f, 0f, 1f, 0.005f, 0.7f)]
+        [TestCase(0f, 0.36f, 1f, 0.005f, 2.8f)]
+        [TestCase(0f, 0.36f, 1f, 0.005f, 0.7f)]
+        [TestCase(0.64f, 0.36f, 1f, 0.005f, 2.8f)]
+        [TestCase(0.64f, 0.36f, 1f, 0.005f, 0.7f)]
+        public void GrabbedPointStaysUnderTheRayWhenTheDistanceChanges(
+            float localX, float localY, float fromHand, float tolerance, float newRadius)
+        {
+            var center = Head + new Vector3(0f, 0f, 1.2f);
+            var origin = Head + fromHand * new Vector3(0.2f, -0.4f, 0.3f);
+            var grabPoint = center + new Vector3(localX, localY, 0f);
+            var ray = new Ray(origin, (grabPoint - origin).normalized);
+            Assert.That(BoardDrag.TryBegin(ray, Head, center, out var drag), Is.True);
+
+            var before = LocalHit(ray, center, Quaternion.LookRotation(Vector3.forward));
+            Assert.That(drag.TryMove(ray, Head, newRadius - 1.2f, out var position, out var rotation), Is.True);
+            var after = LocalHit(ray, position, rotation);
+
+            Assert.That(after.x, Is.EqualTo(before.x).Within(tolerance));
+            Assert.That(after.y, Is.EqualTo(before.y).Within(tolerance));
+        }
+
+        [Test]
+        public void MoveWithTheSameRayKeepsTheCenterWhenTheRayStartsAtTheHand()
+        {
+            var center = Head + new Vector3(0f, 0f, 1.2f);
+            var origin = Head + new Vector3(0.2f, -0.4f, 0.3f);
+            var ray = new Ray(origin, (center + new Vector3(0.64f, 0.36f, 0f) - origin).normalized);
+            Assert.That(BoardDrag.TryBegin(ray, Head, center, out var drag), Is.True);
+            Assert.That(drag.TryMove(ray, Head, 0f, out var position, out _), Is.True);
+            Assert.That(Vector3.Distance(position, center), Is.LessThan(1e-3f));
         }
 
         [Test]

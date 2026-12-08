@@ -61,6 +61,12 @@ namespace ChatterMascot.Xr
         /// <summary>真上・真下に近い点ではヨーが定まらず、少し動いただけで板が大きく飛ぶ。これより上下を指している間は動かさない。</summary>
         public const float MaxPointElevationDegrees = 75f;
 
+        /// <summary>手で動かすときの、頭から板までの距離の下限（m）。腕の届く距離より近いと、手が球の外に出て板が動かなくなる。</summary>
+        public const float MinDragRadius = 0.7f;
+
+        /// <summary>手で動かすときの、頭から板までの距離の上限（m）。掴み直しを重ねて遠くへ見失わないようにする。</summary>
+        public const float MaxDragRadius = 5f;
+
         /// <summary>帯の幅（m）。板の大きさによらず固定。</summary>
         public const float BandWidth = 0.08f;
 
@@ -278,6 +284,16 @@ namespace ChatterMascot.Xr
             return new Vector2(width, width * aspect);
         }
 
+        /// <summary>
+        /// 掴んだときの半径に手の前後の足し分を加えた半径。範囲は掴んだときの半径を含むよう広げるので、
+        /// 範囲の外で掴んでも跳ばない。
+        /// </summary>
+        public static float DragRadius(float radiusAtGrab, float depthOffset) =>
+            Mathf.Clamp(
+                radiusAtGrab + depthOffset,
+                Mathf.Min(MinDragRadius, radiusAtGrab),
+                Mathf.Max(MaxDragRadius, radiusAtGrab));
+
         /// <summary>レイが球を指す点への、頭からのベクトル。交わらないか、真上・真下に近ければ false。</summary>
         internal static bool TryDragPoint(Ray ray, Vector3 head, float radius, out Vector3 toPoint)
         {
@@ -340,20 +356,22 @@ namespace ChatterMascot.Xr
     }
 
     /// <summary>
-    /// 頭を中心にした球の上で板を動かす。つまんだ点と中心の角度のずれを覚えておき、
-    /// 動かしている間はレイと球の交点にそのずれを足した方角へ置く（距離は変わらず、頭へ向く）。
+    /// 頭を中心にした球の上で板を動かす。つまんだ点の板の上での位置（m）を覚えておき、
+    /// 動かしている間は、その点がレイの上に乗るように板を置く（頭へ向く）。
+    /// 球の半径は、掴んだときの半径に手の前後の足し分を加えたもの（足し分が 0 なら距離は変わらない）。
+    /// レイの始点が頭から離れていても、つまんだ点はレイの先に残る。
     /// </summary>
     public readonly struct BoardDrag
     {
         private readonly float _radius;
-        private readonly float _yawOffset;
-        private readonly float _elevationOffset;
+        private readonly float _x;
+        private readonly float _y;
 
-        private BoardDrag(float radius, float yawOffset, float elevationOffset)
+        private BoardDrag(float radius, float x, float y)
         {
             _radius = radius;
-            _yawOffset = yawOffset;
-            _elevationOffset = elevationOffset;
+            _x = x;
+            _y = y;
         }
 
         public static bool TryBegin(Ray ray, Vector3 head, Vector3 center, out BoardDrag drag)
@@ -362,28 +380,46 @@ namespace ChatterMascot.Xr
             var toCenter = center - head;
             var radius = toCenter.magnitude;
             if (radius < 1e-3f) return false;
-            if (!XrBoardRules.TryDragPoint(ray, head, radius, out var toGrab)) return false;
 
-            drag = new BoardDrag(
-                radius,
-                Mathf.DeltaAngle(XrBoardRules.Yaw(toGrab), XrBoardRules.Yaw(toCenter)),
-                XrBoardRules.Elevation(toCenter) - XrBoardRules.Elevation(toGrab));
+            var normal = toCenter / radius;
+            var facing = Vector3.Dot(ray.direction, normal);
+            if (facing < 1e-3f) return false;
+            var t = Vector3.Dot(center - ray.origin, normal) / facing;
+            if (t < 0f) return false;
+
+            var rotation = Quaternion.LookRotation(normal, Vector3.up);
+            var offset = ray.GetPoint(t) - center;
+            var x = Vector3.Dot(offset, rotation * Vector3.right);
+            var y = Vector3.Dot(offset, rotation * Vector3.up);
+            if (!XrBoardRules.TryDragPoint(ray, head, Mathf.Sqrt(radius * radius + x * x + y * y), out _)) return false;
+
+            drag = new BoardDrag(radius, x, y);
             return true;
         }
 
         /// <summary>交わらないか、真上・真下に近ければ false。呼び出し側は最後の姿勢を保つ。</summary>
-        public bool TryMove(Ray ray, Vector3 head, out Vector3 position, out Quaternion rotation)
+        /// <param name="depthOffset">掴んだときの半径に足す、手の前後の変化量（m）。</param>
+        public bool TryMove(Ray ray, Vector3 head, float depthOffset, out Vector3 position, out Quaternion rotation)
         {
             position = default;
             rotation = default;
-            if (!XrBoardRules.TryDragPoint(ray, head, _radius, out var toPoint)) return false;
+            var radius = XrBoardRules.DragRadius(_radius, depthOffset);
 
-            var yaw = XrBoardRules.Yaw(toPoint) + _yawOffset;
+            // ★ つまんだ点は板の中心から (x, y) の所にあるので、頭からの距離は R。
+            //   レイが R の球を指す方角から、中心の仰角と方位を閉じた形で解く。
+            var reach = Mathf.Sqrt(radius * radius + _x * _x + _y * _y);
+            if (!XrBoardRules.TryDragPoint(ray, head, reach, out var toPoint)) return false;
+
+            var elevationPoint = XrBoardRules.Elevation(toPoint) * Mathf.Deg2Rad;
+            var yawPoint = XrBoardRules.Yaw(toPoint) * Mathf.Deg2Rad;
+            var sinSum = reach * Mathf.Sin(elevationPoint) / Mathf.Sqrt(radius * radius + _y * _y);
             var elevation = Mathf.Clamp(
-                XrBoardRules.Elevation(toPoint) + _elevationOffset,
-                -XrBoardRules.MaxElevationDegrees, XrBoardRules.MaxElevationDegrees);
-            var direction = XrBoardRules.Direction(yaw, elevation);
-            position = head + direction * _radius;
+                Mathf.Asin(Mathf.Clamp(sinSum, -1f, 1f)) - Mathf.Atan2(_y, radius),
+                -XrBoardRules.MaxElevationDegrees * Mathf.Deg2Rad, XrBoardRules.MaxElevationDegrees * Mathf.Deg2Rad);
+            var yaw = yawPoint - Mathf.Atan2(_x, radius * Mathf.Cos(elevation) - _y * Mathf.Sin(elevation));
+
+            var direction = XrBoardRules.Direction(yaw * Mathf.Rad2Deg, elevation * Mathf.Rad2Deg);
+            position = head + direction * radius;
             rotation = Quaternion.LookRotation(direction, Vector3.up);
             return true;
         }

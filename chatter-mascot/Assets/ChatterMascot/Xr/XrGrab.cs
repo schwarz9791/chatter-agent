@@ -163,9 +163,6 @@ namespace ChatterMascot.Xr
         /// <summary>ドラッグに入った瞬間の、レイ上の点から <c>ModelAnchor</c> へのオフセット。</summary>
         private Vector3 _grabOffset;
 
-        /// <summary>面が見つからないときに、運んでいる足元がこれより下へ行かない高さ。</summary>
-        private float _noPlaneFloorY;
-
         /// <summary>起動時に配置した直後の <c>ModelAnchor</c> の位置・向き。<see cref="ResetPosition"/> の行き先。</summary>
         private Vector3 _initialAnchorPosition;
         private Quaternion _initialAnchorRotation;
@@ -785,9 +782,6 @@ namespace ChatterMascot.Xr
                 BeginDepth(ray);
                 _walk?.SetModelGrabbed(true);
                 _grabOffset = _stage.ModelAnchor.position - ray.GetPoint(_heldDistance);
-                // ★ 下限は、ドラッグに入ったときの高さと起動時の高さの低い方。検知できていない床の下へ
-                //   押し込めないようにしつつ、面の無い所で宙に残したキャラも、次に起動時の高さまで下ろせる。
-                _noPlaneFloorY = Mathf.Min(_stage.ModelAnchor.position.y, _initialAnchorPosition.y);
             }
 
             // ★ 手の前後の動きで決めた奥行きの点（マウスは奥行きの入力が無いので掴んだ距離）に浮かせて
@@ -798,7 +792,9 @@ namespace ChatterMascot.Xr
             _heldTarget = ray.GetPoint(distance) + _grabOffset;
 
             // ★ 離したときに降りる面は行き先の xz で探す（離すと行き先へ置くため）。面より下へ潜った
-            //   行き先は面の高さまで持ち上げ、案内も行き先に引く。面が無ければ下限（_noPlaneFloorY）より下へ行かせない。
+            //   行き先は面の高さまで持ち上げ、案内も行き先に引く。
+            // ★ 面が無い間は高さを縛らない。ランタイムが面を全部見失うことがあり、仮の床で縛ると、
+            //   それより低い机へ下ろせなくなる。
             var collider = SyncedModelCollider();
             if (collider != null &&
                 TryFindLanding(_heldTarget, collider.bounds.max.y - anchor.position.y, previousY, out var groundY))
@@ -808,7 +804,6 @@ namespace ChatterMascot.Xr
             }
             else
             {
-                if (_heldTarget.y < _noPlaneFloorY) _heldTarget.y = _noPlaneFloorY;
                 _landingGuide?.Hide();
             }
 

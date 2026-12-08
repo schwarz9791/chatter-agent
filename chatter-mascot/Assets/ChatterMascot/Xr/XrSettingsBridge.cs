@@ -85,6 +85,9 @@ namespace ChatterMascot.Xr
         /// <summary>直近に <see cref="RebuildContext"/> で見た同期の実行状態（<see cref="WatchAssetSync"/> が見る）。</summary>
         private bool _lastAssetSyncRunning;
 
+        /// <summary>直近に <see cref="RebuildContext"/> で見たホストの値（<see cref="WatchHostDim"/> が見る）。</summary>
+        private bool? _lastHostDim;
+
         private MascotRunner _runner;
 
         public void Begin(VrmStage stage, XROrigin origin, XrGrab grab, XrWalk walk, XrScreenLink screens, XrPlaneWires planeWires)
@@ -147,6 +150,7 @@ namespace ChatterMascot.Xr
             WatchResetAllConfirmExpiry(now);
             WatchMotionClips();
             WatchAssetSync();
+            WatchHostDim();
             WatchKeyboard();
             if (_screens != null) _screens.SetTyping(_keyboard != null);
             if (_sharePanel.IsOpen) _sharePanel.Refresh(_screens.Link, _screens.WindowListVersion, _screens.BoardsAppeared, Time.unscaledTime, () => _screens.WindowList);
@@ -251,6 +255,19 @@ namespace ChatterMascot.Xr
 
             Refresh();
         }
+
+        /// <summary>
+        /// ホストの値が変わったら（接続・切断を含む）、パネルを開いている間だけ追いつかせる。
+        /// </summary>
+        private void WatchHostDim()
+        {
+            if (!_panel.IsOpen) return;
+            if (CurrentHostDim() == _lastHostDim) return;
+
+            Refresh();
+        }
+
+        private bool? CurrentHostDim() => _screens != null && _screens.enabled ? _screens.HostDim : null;
 
         /// <summary>★ 1回引いたら使い回す（毎フレーム走査しない）。</summary>
         private MascotRunner ResolveRunner()
@@ -448,6 +465,8 @@ namespace ChatterMascot.Xr
             _context.XrDimmingSupported = _screens.DimmingSupported;
             _context.XrScreenAvailable = _screens.enabled;
             _context.XrPlanesAvailable = _planeWires.Available;
+            _context.XrHostDim = CurrentHostDim();
+            _lastHostDim = _context.XrHostDim;
 
             var realCm = _stage.RealHeightCm;
             _context.XrHeightChoices = realCm.HasValue
@@ -594,6 +613,15 @@ namespace ChatterMascot.Xr
                 {
                     var on = SettingsPanelJson.ParseBool(value, host.Current.XrHandControl);
                     host.Apply(host.Current.WithXrHandControl(on));
+                    Refresh();
+                    return;
+                }
+
+                case SettingKeys.XrHostDim:
+                {
+                    // ★ 手元の値は変えない。ホストが伝え直してきた値に行が従う
+                    var on = SettingsPanelJson.ParseBool(value, _context.XrHostDim ?? false);
+                    _screens.SetHostDim(on);
                     Refresh();
                     return;
                 }

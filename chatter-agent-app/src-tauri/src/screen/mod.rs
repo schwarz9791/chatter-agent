@@ -337,6 +337,7 @@ impl Screen {
     pub fn dim_changed(&self, enabled: bool) {
         self.0.screen_dim.store(enabled, Ordering::SeqCst);
         self.0.dim_sync();
+        self.0.dim_notify();
     }
 
     /// いま繋がっている端末の指紋。
@@ -381,12 +382,14 @@ impl Hub {
         self.dim_sync();
     }
 
-    /// 設定が有効で、端末が繋がっていて、映像が始まった共有があるときだけ暗くする。
-    /// 映像の始まりを待つのは、選ぶ画面を出している間まで暗くしないため。
+    /// 設定が有効で、端末が繋がっているあいだ暗くする。ただしホストのメニューから始めた共有が
+    /// 対象を選ぶ画面を出している間は、その画面が見えるよう暗くしない。
     fn dim_sync(&self) {
-        let video = lock(&self.shares).iter().any(|s| s.size.is_some());
+        let picking = lock(&self.shares)
+            .iter()
+            .any(|s| s.size.is_none() && s.window_id.is_none());
         let attached = lock(&self.viewer).is_some();
-        let want = self.screen_dim.load(Ordering::SeqCst) && attached && video;
+        let want = self.screen_dim.load(Ordering::SeqCst) && attached && !picking;
         let mut dimmer = lock(&self.dimmer);
         if !want {
             dimmer.take();
@@ -1002,6 +1005,43 @@ impl Hub {
         state.sent = value;
     }
 
+    /// 暗くする設定の現在値を、繋がっている端末へ伝える。
+    fn dim_notify(&self) {
+        let body = wire::dim_json(self.screen_dim.load(Ordering::SeqCst));
+        if let Some(v) = lock(&self.viewer).as_ref() {
+            lock(&v.queue.0).push_control(wire::DIM, body.into_bytes());
+            v.queue.1.notify_one();
+        }
+    }
+
+    /// 端末からの設定の切り替え。保存できたときだけ反映し、結果にかかわらず現在値を返す。
+    fn dim_set_request(&self, generation: u64, body: &[u8]) {
+        if !self.is_viewer(generation) {
+            return;
+        }
+        let Some(on) = wire::parse_dim(body) else {
+            return;
+        };
+        match update_settings(&self.settings_path, |s| s.screen_dim = on) {
+            Err(e) => {
+                self.log(&format!(
+                    "Cannot save the screen dim setting requested by the device: {e}"
+                ));
+                self.dim_notify();
+            }
+            Ok(()) => {
+                self.screen_dim.store(on, Ordering::SeqCst);
+                self.dim_sync();
+                self.dim_notify();
+                self.log(if on {
+                    "Screen dim turned on by the device"
+                } else {
+                    "Screen dim turned off by the device"
+                });
+            }
+        }
+    }
+
     /// 端末のマイクの音。求めていない間は捨てる。
     fn mic_input(&self, generation: u64, packet: &[u8]) {
         if !self.is_viewer(generation) {
@@ -1553,6 +1593,7 @@ impl Hub {
             self.announce_hello(stream, w, h);
         }
         self.changed();
+        self.dim_notify();
         self.log(&format!("Screen viewer attached: {ip}"));
 
         // 端末から届くのはマイクの音と操作。切れたら書き側も止める。
@@ -1571,6 +1612,7 @@ impl Hub {
                         wire::STOP_SHARE => hub.stop_share_request(generation, body),
                         wire::OPEN_APP => hub.open_app(generation, body),
                         wire::WINDOW_SIZE => hub.window_size_request(generation, body),
+                        wire::DIM_SET => hub.dim_set_request(generation, body),
                         _ => {}
                     })
                     .map_err(|_| "frame body too large".to_string())

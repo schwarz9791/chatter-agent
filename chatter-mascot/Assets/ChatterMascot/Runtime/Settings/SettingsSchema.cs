@@ -49,6 +49,9 @@ namespace ChatterMascot.Settings
         /// <summary>手で Mac の画面を操作するか。XR の設定パネルだけに出す</summary>
         public const string XrHandControl = "xrHandControl";
 
+        /// <summary>ホストの画面を暗くするか。値はホストが持つ。XR の設定パネルだけに出す</summary>
+        public const string XrHostDim = "xrHostDim";
+
         /// <summary>ペアリングのサブページを開く／閉じる。XR の設定パネルだけに出す</summary>
         public const string PairingOpen = "pairingOpen";
         public const string PairingBack = "pairingBack";
@@ -109,6 +112,11 @@ namespace ChatterMascot.Settings
             {
                 items.Add(SettingSpec.Section(text.SectionScreenSharing));
                 items.Add(SettingSpec.Bool(SettingKeys.XrHandControl, text.XrHandControl, settings.XrHandControl));
+                // ★ note はどの状態でも出す。有無が変わると XrSettingsPanel.Signature が変わってパネルが行を作り直す。
+                items.Add(SettingSpec.Bool(
+                    SettingKeys.XrHostDim, text.XrHostDim, c.XrHostDim ?? false,
+                    enabled: c.XrHostDim.HasValue,
+                    note: c.XrHostDim.HasValue ? text.XrHostDimNote : text.XrHostDimOfflineNote));
             }
 
             // ── キャラクター ─────────────────────────────────

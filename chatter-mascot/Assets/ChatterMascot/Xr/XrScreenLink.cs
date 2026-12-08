@@ -137,6 +137,28 @@ namespace ChatterMascot.Xr
 
         // ── 共有するウインドウを選ぶ（→ docs/protocol.md「共有するウインドウを選ぶ」）。エディタでは何もしない ──
 
+        /// <summary>ホストの画面を暗くする設定の現在値。ホストが伝えてくるまでは <c>null</c>。毎フレーム呼んでよい。</summary>
+        public bool? HostDim
+        {
+            get
+            {
+#if UNITY_ANDROID && !UNITY_EDITOR
+                var value = XrScreenJava.Query<int>("hostDim");
+                return value < 0 ? (bool?)null : value != 0;
+#else
+                return null;
+#endif
+            }
+        }
+
+        /// <summary>ホストに設定の変更を頼む。反映は <see cref="HostDim"/> が追いかける。</summary>
+        public void SetHostDim(bool on)
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            XrScreenJava.Send("setHostDim", on);
+#endif
+        }
+
         /// <summary>ホストとの繋がり。毎フレーム呼んでよい。</summary>
         public ShareLink Link
         {

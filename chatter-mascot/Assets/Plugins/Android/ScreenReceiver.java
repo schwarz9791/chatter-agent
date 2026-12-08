@@ -126,6 +126,8 @@ public final class ScreenReceiver {
     private static final int KIND_STOP_SHARE = 14;
     private static final int KIND_OPEN_APP = 15;
     private static final int KIND_WINDOW_SIZE = 16;
+    private static final int KIND_DIM = 17;
+    private static final int KIND_DIM_SET = 18;
 
     private static final String[] STATE_NAMES = {"IDLE", "CONNECTING", "WAITING_APPROVAL", "READY", "STREAMING", "CERT_MISMATCH", "CONNECTED"};
 
@@ -252,6 +254,17 @@ public final class ScreenReceiver {
     public static void shareWindow(long id) {
         Session s = current;
         if (s != null) s.enqueueCommand(KIND_SHARE, "{\"window\":" + id + "}");
+    }
+
+    // ホストの画面を暗くする設定の現在値。1 が ON、0 が OFF、まだ分からなければ -1
+    public static int hostDim() {
+        Session s = current;
+        return s != null && !s.stopped && s.approved ? s.hostDim : -1;
+    }
+
+    public static void setHostDim(boolean on) {
+        Session s = current;
+        if (s != null) s.enqueueCommand(KIND_DIM_SET, "{\"on\":" + on + "}");
     }
 
     public static void openApp(String app) {
@@ -432,6 +445,8 @@ public final class ScreenReceiver {
         volatile boolean micDisabled;
         volatile String windowList;
         volatile int listVersion;
+        // ホストの画面を暗くする設定の現在値。-1 は未受信、0 は OFF、1 は ON
+        volatile int hostDim = -1;
         final Object micLock = new Object();
         final Object writeLock = new Object();
         final Object inputLock = new Object();
@@ -829,6 +844,8 @@ public final class ScreenReceiver {
                 } else if (kind == KIND_WINDOW_LIST) {
                     windowList = new String(body, StandardCharsets.UTF_8);
                     listVersion = listVersions.incrementAndGet();
+                } else if (kind == KIND_DIM) {
+                    onDim(body);
                 }
             }
         }
@@ -936,6 +953,22 @@ public final class ScreenReceiver {
             if (Build.VERSION.SDK_INT >= 31) t.setStartThresholdInFrames(Math.min(AUDIO_START_FRAMES, t.getBufferSizeInFrames()));
             t.play();
             return t;
+        }
+
+        // 承認より前の種別 17 は無視する。真偽値でない本文は捨てる
+        void onDim(byte[] body) {
+            if (!approved) return;
+            try {
+                JSONObject json = new JSONObject(new String(body, "UTF-8"));
+                Object on = json.opt("on");
+                if (!(on instanceof Boolean)) {
+                    Log.w(TAG, LOG + "bad dim state");
+                    return;
+                }
+                hostDim = ((Boolean) on).booleanValue() ? 1 : 0;
+            } catch (Exception e) {
+                Log.w(TAG, LOG + "bad dim state: " + e);
+            }
         }
 
         // 承認より前の種別 4 は無視する

@@ -608,7 +608,7 @@ Mac 側で捨てる。入れると、同じ FlagsChanged がリピートの間�
 
 ## ホストの画面はガンマで黒くする — 取得する画像は変わらず、落ちても OS が戻す
 
-共有中にホストの画面を暗くする（→ [`../agent.md`](../agent.md)「画面共有」）のは、`CGSetDisplayTransferByFormula` で出力の段だけを黒くする。
+端末の接続中にホストの画面を暗くする（→ [`../agent.md`](../agent.md)「画面共有」）のは、`CGSetDisplayTransferByFormula` で出力の段だけを黒くする。
 
 - **黒いウインドウで覆う形にしない。** 覆われたウインドウは隠れている扱いになり、ブラウザなどは描画を止めるので、端末の映像が固まる。`NSWindow.sharingType = .none` は macOS 15 以降の ScreenCaptureKit では効かないという報告もあり、覆いそのものが映りうる
 - **輝度を下げる形にしない。** 公開 API が無く、外部ディスプレイに効かない
@@ -619,5 +619,7 @@ Mac 側で捨てる。入れると、同じ FlagsChanged がリピートの間�
 - 暗い間に `screencapture` で撮った画像は、両方とも普段どおり
 - メインスレッドの外から当てても効いた（`CGError` は 0、`CGGetDisplayTransferByTable` で読み戻すと最大値が 0）
 - ★ 当てたプロセスを `kill -9` すると、直後の読み戻しで元に戻っていて、目で見ても落ちた瞬間に戻った。**ChatterAgent が落ちても黒いまま残らない**ので、戻すための仕組みは置いていない
+
+同日、XREAL Aura から繋いだまま Aura でホームを開くと、数秒でホストの画面が戻った。マスコットはフォーカスを失うと画面の接続を閉じる（`XrScreenLink.OnApplicationFocus`）ので、ホスト側には「端末が切れた」として届く。Aura を頭から外したときは試していない。
 
 ★ macOS 26.3.1 / 26.4 の M5 世代の MacBook では、この API が効かない・プロセスが終わっても戻らないことがあるという報告がある（Apple Developer Forums の thread 819331。手元では確かめられていない）。

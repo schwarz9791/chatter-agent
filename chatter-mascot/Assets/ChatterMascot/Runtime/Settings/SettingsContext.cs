@@ -51,6 +51,9 @@ namespace ChatterMascot.Settings
         /// <summary>平面検知を始めているか。XR だけが使う。始めていない間は行を出さない。</summary>
         public bool XrPlanesAvailable { get; set; }
 
+        /// <summary>ホストの画面を暗くする設定。ホストが伝えてきた値で、繋がっていない間は <c>null</c>。XR だけが使う。</summary>
+        public bool? XrHostDim { get; set; }
+
         /// <summary>モデルとモーションの同期が走っているか。XR だけが使う。</summary>
         public bool AssetSyncRunning { get; set; }
 

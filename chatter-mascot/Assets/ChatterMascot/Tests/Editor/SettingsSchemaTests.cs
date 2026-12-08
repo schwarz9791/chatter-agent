@@ -350,7 +350,7 @@ namespace ChatterMascot.Tests
             {
                 SettingKeys.Mute, SettingKeys.XrShowPlanes,
                 SettingKeys.XrDimming,
-                null, SettingKeys.XrHandControl,
+                null, SettingKeys.XrHandControl, SettingKeys.XrHostDim,
                 null, SettingKeys.XrHeight, SettingKeys.AssetSync, SettingKeys.AssetSyncNow,
                 null, SettingKeys.MotionPreview, SettingKeys.MotionPreviewPlay,
                 SettingKeys.Walk, SettingKeys.CursorGaze, SettingKeys.Blink,
@@ -387,6 +387,39 @@ namespace ChatterMascot.Tests
 
             Assert.That(Find(SettingsSchema.BuildXr(context), SettingKeys.XrShowPlanes), Is.Null);
             Assert.That(Find(SettingsSchema.BuildXr(new SettingsContext()), SettingKeys.XrShowPlanes), Is.Null);
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void XrHostDimRowFollowsTheHostValue(bool value)
+        {
+            var context = XrContext();
+            context.XrHostDim = value;
+
+            var row = Find(SettingsSchema.BuildXr(context), SettingKeys.XrHostDim);
+
+            Assert.That(row.Enabled, Is.True);
+            Assert.That(row.Value, Is.EqualTo(value ? "true" : "false"));
+            Assert.That(row.Note, Is.Not.Empty);
+        }
+
+        [Test]
+        public void XrHostDimRowIsDisabledWithTheOfflineNoteUntilTheHostReports()
+        {
+            var row = Find(SettingsSchema.BuildXr(XrContext()), SettingKeys.XrHostDim);
+
+            Assert.That(row.Enabled, Is.False);
+            Assert.That(row.Note, Is.EqualTo(UiText.Ja.XrHostDimOfflineNote));
+        }
+
+        [Test]
+        public void XrOmitsTheHostDimRowWithoutTheScreenBoard()
+        {
+            var context = XrContext();
+            context.XrScreenAvailable = false;
+            context.XrHostDim = true;
+
+            Assert.That(Find(SettingsSchema.BuildXr(context), SettingKeys.XrHostDim), Is.Null);
         }
 
         [Test]

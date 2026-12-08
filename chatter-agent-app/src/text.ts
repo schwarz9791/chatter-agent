@@ -236,9 +236,9 @@ export const JA: Text = {
     "端末で映っている画面を指す・つまむとホストのマウスとして、物理キーボードを打つとホストのキーボードとして入ります。共有している間だけ働き、許可した端末のどれからでも操作できます。",
   screenControlNeedsPermission:
     "操作を入れるには「デバイスの制御とデータへのアクセス」の許可が必要です。許可するまで、端末からの操作は捨てられます。",
-  screenDimLabel: "共有中はホストの画面を暗くする",
+  screenDimLabel: "端末の接続時にホストの画面を暗くする",
   screenDimNote:
-    "端末が映している間、ホストのディスプレイを真っ黒にします。端末には普段どおり映り、ホストのキーボードとマウスもそのまま使えます。共有をやめる・端末が切れる・終了すると元に戻ります。",
+    "端末が接続している間、ホストのディスプレイを真っ黒にします。端末には普段どおり映り、ホストのキーボードとマウスもそのまま使えます。端末の設定からも切り替えられます。端末が切れる・終了すると元に戻ります。",
   blackholeLabel: "BlackHole",
   blackholeFound: "インストール済み",
   blackholeMissing: "未インストール",
@@ -389,9 +389,9 @@ export const EN: Text = {
     "Pointing at or pinching the shared screen on the device acts as the host's mouse, and typing on a physical keyboard acts as its keyboard. It works only while the screen is shared, from any device you have allowed.",
   screenControlNeedsPermission:
     "Sending input requires the “Device Control and Data Access” permission. Until it is allowed, input from the device is discarded.",
-  screenDimLabel: "Darken the host's screen while sharing",
+  screenDimLabel: "Darken the host's screen while a device is connected",
   screenDimNote:
-    "Turns the host's displays completely black while the device is showing them. The device still sees them as usual, and the host's keyboard and mouse keep working. The displays return to normal when sharing stops, the device disconnects, or ChatterAgent quits.",
+    "While a device is connected, the host's displays turn completely black. The device still sees the screen as usual, and the host's keyboard and mouse keep working. You can also switch this from the device's settings. The displays return to normal when the device disconnects or ChatterAgent quits.",
   blackholeLabel: "BlackHole",
   blackholeFound: "Installed",
   blackholeMissing: "Not installed",

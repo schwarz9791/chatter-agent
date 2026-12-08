@@ -48,7 +48,7 @@ struct Settings {
     /// 共有中、端末からの操作を Mac のマウスとして入れる。
     #[serde(default)]
     screen_control: bool,
-    /// 共有中、ホストのディスプレイを暗くする。
+    /// 端末の接続中、ホストのディスプレイを暗くする。
     #[serde(default)]
     screen_dim: bool,
     /// 共有していない間も `port + 1` で待ち受け、承認済みの端末と繋いだままにする。

@@ -166,7 +166,7 @@ pub struct Hub {
     listed: Mutex<(u64, windows::Listed)>,
     /// 設定の値。イベントのたびにファイルを読まない。
     screen_control: AtomicBool,
-    /// 共有中にホストの画面を暗くする設定の値。
+    /// 端末の接続中にホストの画面を暗くする設定の値。
     screen_dim: AtomicBool,
     /// 暗くしている間だけ置く。落とすと元へ戻る。
     dimmer: Mutex<Option<dim::Dimmer>>,
@@ -335,9 +335,7 @@ impl Screen {
 
     /// 暗くする設定が変わったとき。
     pub fn dim_changed(&self, enabled: bool) {
-        self.0.screen_dim.store(enabled, Ordering::SeqCst);
-        self.0.dim_sync();
-        self.0.dim_notify();
+        self.0.dim_set(enabled);
     }
 
     /// いま繋がっている端末の指紋。
@@ -385,12 +383,13 @@ impl Hub {
     /// 設定が有効で、端末が繋がっているあいだ暗くする。ただしホストのメニューから始めた共有が
     /// 対象を選ぶ画面を出している間は、その画面が見えるよう暗くしない。
     fn dim_sync(&self) {
+        // 判断と切り替えを同じ鍵の中で行い、切断の後始末と入れ違っても暗くし直さない
+        let mut dimmer = lock(&self.dimmer);
         let picking = lock(&self.shares)
             .iter()
             .any(|s| s.size.is_none() && s.window_id.is_none());
         let attached = lock(&self.viewer).is_some();
         let want = self.screen_dim.load(Ordering::SeqCst) && attached && !picking;
-        let mut dimmer = lock(&self.dimmer);
         if !want {
             dimmer.take();
         } else if dimmer.is_none() {
@@ -1014,6 +1013,13 @@ impl Hub {
         }
     }
 
+    /// 暗くする設定の新しい値を、暗さと端末の表示に反映する。設定窓からも端末からもここを通る。
+    fn dim_set(&self, on: bool) {
+        self.screen_dim.store(on, Ordering::SeqCst);
+        self.dim_sync();
+        self.dim_notify();
+    }
+
     /// 端末からの設定の切り替え。保存できたときだけ反映し、結果にかかわらず現在値を返す。
     fn dim_set_request(&self, generation: u64, body: &[u8]) {
         if !self.is_viewer(generation) {
@@ -1030,9 +1036,7 @@ impl Hub {
                 self.dim_notify();
             }
             Ok(()) => {
-                self.screen_dim.store(on, Ordering::SeqCst);
-                self.dim_sync();
-                self.dim_notify();
+                self.dim_set(on);
                 self.log(if on {
                     "Screen dim turned on by the device"
                 } else {

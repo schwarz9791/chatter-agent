@@ -24,43 +24,41 @@ namespace ChatterMascot.Xr
                 : pinchValue >= PinchEnterValue;
         }
 
-        /// <summary>レイの俯角がこれ未満なら、掴んだときの距離のまま動かす。</summary>
-        public const float DepthBlendStartDegrees = 10f;
-
-        /// <summary>レイの俯角がこれ以上なら、沿わせる水平面との交点まで動かす。</summary>
-        public const float DepthBlendEndDegrees = 20f;
-
-        private static readonly float SinDepthBlendStart = Mathf.Sin(DepthBlendStartDegrees * Mathf.Deg2Rad);
-        private static readonly float SinDepthBlendEnd = Mathf.Sin(DepthBlendEndDegrees * Mathf.Deg2Rad);
-
-        /// <summary>水平面との交点を追うときの距離の上限（m）。水平に近いレイで遠くへ飛ばさない。</summary>
+        /// <summary>つまんで運ぶ距離と、カーソルが平面を指す距離の上限（m）。水平に近いレイで遠くへ飛ばさない。</summary>
         public const float MaxHeldDistance = 3f;
 
-        /// <summary>手が沿わせる面よりこの高さ（m）以上あれば、俯角による混ぜをそのまま使う。
-        /// これを下回るほど混ぜを弱め、面の高さに着くまでに掴んだ距離へなめらかに戻す。</summary>
-        public const float MinHeightAbovePlane = 0.1f;
+        /// <summary>手の前後の動き（m）に掛ける係数。手の可動域より遠くまで届かせる。</summary>
+        // ponytail: 端末で詰める値。掴む対象で分ける必要が出たら分ける
+        public const float DepthGain = 3f;
+
+        /// <summary>手の前後を測る起点を、頭から真下へ下げる量（m）。</summary>
+        public const float ReachOriginDropMeters = 0.25f;
+
+        /// <summary>つまんでいるときの、掴んだ点までのレイに沿った距離の下限（m）。</summary>
+        public const float MinHeldDistance = 0.3f;
 
         /// <summary>
-        /// つまんでいる間、aim レイに沿って掴んだ点をどこまで先に置くか。手の上下がそのまま
-        /// 奥行きになり、キャラは床と平行に動く。水平に近い・上向きのレイは交点が遠くへ
-        /// 発散するので、俯角で掴んだときの距離となめらかに混ぜる。手が面の高さに近づくほど
-        /// 混ぜを弱め、掴んだ距離へ寄せる。
+        /// 手の前後の位置。首の付け根あたり（頭の真下）から手までの距離。
+        ///
+        /// ★ 腕は肩を中心に回るので、頭から測ると手を上下に動かしただけで距離が変わる。
+        ///   首の付け根あたりから測れば、上下の動きが奥行きに混ざりにくい。身体は頭を下げても
+        ///   傾かないので、下はワールドの真下にする。
         /// </summary>
-        /// <param name="planeHeight">掴んだ点を沿わせる水平面のワールドの高さ。</param>
-        /// <param name="grabDistance">掴んだ瞬間の、レイに沿ったヒット距離。</param>
-        public static float HeldDistance(Ray ray, float planeHeight, float grabDistance)
-        {
-            var sinDown = -ray.direction.y;
-            var blend = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(SinDepthBlendStart, SinDepthBlendEnd, sinDown));
-            blend *= Mathf.InverseLerp(0f, MinHeightAbovePlane, ray.origin.y - planeHeight);
-            if (blend <= 0f) return grabDistance;
+        public static float Reach(Vector3 head, Vector3 hand) =>
+            Vector3.Distance(head + Vector3.down * ReachOriginDropMeters, hand);
 
-            var planeDistance = (ray.origin.y - planeHeight) / sinDown;
-            if (planeDistance <= 0f) return grabDistance;
+        /// <summary>ドラッグを始めたときの <see cref="Reach"/> からの変化を、奥行きの変化量（m）にする。</summary>
+        public static float DepthOffset(float reachAtDrag, float reach) => (reach - reachAtDrag) * DepthGain;
 
-            planeDistance = Mathf.Min(planeDistance, Mathf.Max(MaxHeldDistance, grabDistance));
-            return Mathf.Lerp(grabDistance, planeDistance, blend);
-        }
+        /// <summary>
+        /// つまんでいる間の、レイに沿った距離（手でもマウスでも）。範囲は掴んだ距離を含むよう広げるので、
+        /// 範囲の外で掴んでも跳ばない。
+        /// </summary>
+        public static float HeldDistance(float grabDistance, float depthOffset) =>
+            Mathf.Clamp(
+                grabDistance + depthOffset,
+                Mathf.Min(MinHeldDistance, grabDistance),
+                Mathf.Max(MaxHeldDistance, grabDistance));
 
         /// <summary>
         /// ローカル −Z を正面とする Transform を、<paramref name="from"/> から見て

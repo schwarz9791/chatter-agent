@@ -59,12 +59,16 @@ namespace ChatterMascot.Xr
         /// </summary>
         private const float TapMaxSeconds = 0.3f;
 
+        /// <summary>手の前後の位置（<see cref="XrGrabRules.Reach"/>）を追う速さ（1/秒）。手の揺れで奥行きが震えないようにする。</summary>
+        private const float ReachFollowRate = 12f;
+
         private XROrigin _origin;
         private VrmStage _stage;
         private XrWalk _walk;
         private XrSettingsBridge _settings;
         private XrScreenLink _screens;
         private XrCursorView _cursor;
+        private XrLandingGuide _landingGuide;
 
         private bool _scenePermissionGranted;
 
@@ -141,32 +145,26 @@ namespace ChatterMascot.Xr
         /// <summary>Mac に「中身を指している」と送ってあるか。</summary>
         private bool _boardPointing;
 
-        /// <summary>モデルを掴んだ時点の <c>ModelAnchor</c> の位置。</summary>
-        private Vector3 _anchorAtGrab;
+        /// <summary>ドラッグに入った時点の、手の前後の位置（<see cref="XrGrabRules.Reach"/>）。</summary>
+        private float _reachAtDrag;
 
-        /// <summary>面を指していないときの奥行きのフォールバックに使う距離。面を指している間は
-        /// 指した点までの距離で更新し続け、指さなくなった瞬間の値をそのまま引き継ぐ。</summary>
+        /// <summary>手の前後の位置をなめらかに追った値。</summary>
+        private float _reach;
+
+        /// <summary>手の前後の動きから決めた奥行きの変化量（m）。マウスでは常に 0。</summary>
+        private float _depthOffset;
+
+        /// <summary>掴んだ瞬間の、レイに沿ったヒット距離。つまんでいる間の距離の基準。</summary>
         private float _heldDistance;
 
-        /// <summary>水平面を一度も指していない間に、掴んだ点を沿わせる高さ（ワールド）。</summary>
-        private float _heldHeight;
+        /// <summary>モデルを掴んだ時点の <c>ModelAnchor</c> の位置。</summary>
+        private Vector3 _anchorAtGrab;
 
         /// <summary>つまんでいる間の <c>ModelAnchor</c> の行き先。アンカーはここへ寄せて追う。</summary>
         private Vector3 _heldTarget;
 
         /// <summary>掴んだ瞬間の、レイ上の点から <c>ModelAnchor</c> へのオフセット。</summary>
         private Vector3 _grabOffset;
-
-        /// <summary>掴んだ瞬間に指した点と足元の水平方向のずれ。指した点が動いた距離ぶんだけ
-        /// ゼロへ縮め、動かさずに離せば足元は掴んだ位置に留まる。</summary>
-        private Vector3 _slip;
-
-        /// <summary>最後に指した水平面上の点。<see cref="_slip"/> を縮める基準と、面を外れた後に
-        /// 足元を沿わせる高さにする。</summary>
-        private Vector3 _lastPlanePoint;
-
-        /// <summary>掴んでから水平面を一度でも指したか。</summary>
-        private bool _hasLastPlanePoint;
 
         /// <summary>起動時に配置した直後の <c>ModelAnchor</c> の位置・向き。<see cref="ResetPosition"/> の行き先。</summary>
         private Vector3 _initialAnchorPosition;
@@ -180,6 +178,7 @@ namespace ChatterMascot.Xr
             _settings = settings;
             _screens = screens;
             _cursor = new GameObject("Aim Cursor").AddComponent<XrCursorView>();
+            _landingGuide = new GameObject("Landing Guide").AddComponent<XrLandingGuide>();
             // ★ ここまで ModelAnchor を動かすものは無い（起動時の配置は XR Origin 側を動かすだけ）
             //   ので、いまの位置・向きがそのまま「起動時の位置」になる
             _initialAnchorPosition = stage.ModelAnchor.position;
@@ -204,6 +203,7 @@ namespace ChatterMascot.Xr
                 _grabbedHand = null;
             }
 
+            _landingGuide?.Hide();
             var anchor = _stage.ModelAnchor;
             anchor.SetPositionAndRotation(_initialAnchorPosition, _initialAnchorRotation);
             // ★ 瞬間移動なので、揺れものが移動を慣性として拾わないよう戻す（Release と同じ理由）
@@ -217,6 +217,7 @@ namespace ChatterMascot.Xr
         {
             foreach (var hand in _hands) hand.Dispose();
             if (_cursor != null) Destroy(_cursor.gameObject);
+            if (_landingGuide != null) Destroy(_landingGuide.gameObject);
         }
 
         /// <summary>
@@ -310,6 +311,7 @@ namespace ChatterMascot.Xr
             if (_origin == null || _stage == null || _stage.Model == null)
             {
                 if (_cursor != null) _cursor.Hide();
+                if (_landingGuide != null) _landingGuide.Hide();
                 return;
             }
 
@@ -682,6 +684,7 @@ namespace ChatterMascot.Xr
                     _grabbedHand = hand;
                     _grabbed = Grabbed.Board;
                     _grabbedBoardPart = aim.BoardPart;
+                    _depthOffset = 0f;
                     _dragging = false;
                     _grabbedAt = Time.unscaledTime;
                     Debug.Log($"[Mascot] XR grab: grabbed the screen board part={aim.BoardPart} hand={hand.Name}");
@@ -708,26 +711,9 @@ namespace ChatterMascot.Xr
             _grabbedHand = hand;
             _grabbed = Grabbed.Model;
             _heldDistance = hit.distance;
+            _depthOffset = 0f;
             _grabOffset = _stage.ModelAnchor.position - hit.point;
-            _heldHeight = hit.point.y;
             _heldTarget = _stage.ModelAnchor.position;
-
-            // ★ 掴んだ瞬間に指した点と足元のずれを覚えておく。つまんだ瞬間はレイの先が体の奥へ
-            //   抜けやすく、そのまま足元を合わせると動かしていないのに位置がずれる。
-            if (TryRaycastHorizontalPlane(ray, XrGrabRules.MaxHeldDistance, out var grabPlanePoint))
-            {
-                _slip = _stage.ModelAnchor.position - grabPlanePoint;
-                _slip.y = 0f;
-                _heldDistance = Vector3.Distance(ray.origin, grabPlanePoint);
-                _lastPlanePoint = grabPlanePoint;
-                _hasLastPlanePoint = true;
-            }
-            else
-            {
-                _slip = Vector3.zero;
-                _hasLastPlanePoint = false;
-            }
-
             _dragging = false;
             _grabbedAt = Time.unscaledTime;
             _anchorAtGrab = _stage.ModelAnchor.position;
@@ -782,9 +768,11 @@ namespace ChatterMascot.Xr
                 {
                     if (Time.unscaledTime - _grabbedAt < TapMaxSeconds) return;
                     _dragging = true;
+                    BeginDepth(ray);
                     _heldBoard.BeginDrag(_grabbedBoardPart);
                 }
-                _heldBoard.Drag(ray);
+                // ★ 奥行きはフチで動かすときだけ。角と辺の拡縮には使わない
+                _heldBoard.Drag(ray, _grabbedBoardPart == BoardPart.Edge ? UpdateDepth(ray) : 0f);
                 return;
             }
 
@@ -796,45 +784,62 @@ namespace ChatterMascot.Xr
             {
                 if (Time.unscaledTime - _grabbedAt < TapMaxSeconds) return;
                 _dragging = true;
+                BeginDepth(ray);
                 _walk?.SetModelGrabbed(true);
                 var moved = _stage.ModelAnchor.position - _anchorAtGrab;
                 moved.y = 0f;
-                _slip += moved;
                 _grabOffset += moved;
             }
 
-            // ★ 水平面を指していれば、指した点に足元を置く（掴んだ瞬間のずれは指した点が
-            //   動くぶんだけ縮める）。面を外れた後も、最後に指した面の高さとレイの交点に足元を
-            //   置く —— 置き方がそろうので、面の縁や距離の上限で目標が跳ばない。
-            //   面を一度も指していない間だけ、掴んだ点をレイに沿わせる。
-            if (TryRaycastHorizontalPlane(ray, XrGrabRules.MaxHeldDistance, out var planePoint))
-            {
-                _heldDistance = Vector3.Distance(ray.origin, planePoint);
-
-                if (_hasLastPlanePoint)
-                {
-                    _slip = Vector3.MoveTowards(_slip, Vector3.zero, Vector3.Distance(planePoint, _lastPlanePoint));
-                }
-
-                _lastPlanePoint = planePoint;
-                _hasLastPlanePoint = true;
-                _heldTarget = planePoint + _slip;
-            }
-            else if (_hasLastPlanePoint)
-            {
-                var distance = XrGrabRules.HeldDistance(ray, _lastPlanePoint.y, _heldDistance);
-                _heldTarget = ray.GetPoint(distance) + _slip;
-            }
-            else
-            {
-                var distance = XrGrabRules.HeldDistance(ray, _heldHeight, _heldDistance);
-                _heldTarget = ray.GetPoint(distance) + _grabOffset;
-            }
-
-            // ★ 指す面が切り替わると目標が跳ぶので、寄せて追う
+            // ★ 手の前後の動きで決めた奥行きの点（マウスは奥行きの入力が無いので掴んだ距離）に浮かせて
+            //   運ぶ。指した面へは吸わせず、面へ降りるのは離したとき。
             var anchor = _stage.ModelAnchor;
+            var distance = XrGrabRules.HeldDistance(_heldDistance, UpdateDepth(ray));
+            _heldTarget = ray.GetPoint(distance) + _grabOffset;
+
+            // ★ 目標は面の持ち上げや手の跳びで跳ぶので、寄せて追う
+            UpdateLandingGuide(anchor);
             anchor.position = Vector3.Lerp(anchor.position, _heldTarget,
                 1f - Mathf.Exp(-HeldFollowRate * Time.unscaledDeltaTime));
+        }
+
+        /// <summary>手の前後の基準を、ドラッグに入ったいまの手の位置に取る。</summary>
+        /// <remarks>★ つまんだ瞬間には取らない。つまんだ瞬間は aim が跳ぶことがある。</remarks>
+        private void BeginDepth(Ray ray)
+        {
+            _reachAtDrag = _reach = XrGrabRules.Reach(_origin.Camera.transform.position, ray.origin);
+            _depthOffset = 0f;
+            Debug.Log($"[Mascot] XR grab: drag started hand={_grabbedHand.Name} reach={_reach:F2}");
+        }
+
+        /// <summary>手の前後の動きから、奥行きの変化量（m）を求める。マウスは 0。</summary>
+        private float UpdateDepth(Ray ray)
+        {
+            if (_grabbedHand == Mouse) return 0f;
+
+            var reach = XrGrabRules.Reach(_origin.Camera.transform.position, ray.origin);
+            _reach = Mathf.Lerp(_reach, reach, 1f - Mathf.Exp(-ReachFollowRate * Time.unscaledDeltaTime));
+            _depthOffset = XrGrabRules.DepthOffset(_reachAtDrag, _reach);
+            return _depthOffset;
+        }
+
+        /// <summary>
+        /// 離したときに降りる面を探し、足元から真下へ線を引く。離したときと同じ探索（<see cref="TryFindLanding"/>）
+        /// を使うので、見えている先と実際の着地が食い違わない。
+        /// </summary>
+        /// <remarks>行き先が着地面より下なら、面の高さまで持ち上げる。足元が面より下へ潜ると、
+        /// 離したときに真下に面が無く、床の下に残るため。</remarks>
+        private void UpdateLandingGuide(Transform anchor)
+        {
+            var collider = SyncedModelCollider();
+            if (collider == null || !TryFindLanding(_heldTarget, collider.bounds.max.y - anchor.position.y, out var groundY))
+            {
+                _landingGuide?.Hide();
+                return;
+            }
+
+            if (_heldTarget.y < groundY) _heldTarget.y = groundY;
+            _landingGuide?.Show(anchor.position, groundY, _origin.Camera.transform.position);
         }
 
         private void BeginBoardBody(Hand hand, Ray ray, XrScreenBoard board)
@@ -918,6 +923,7 @@ namespace ChatterMascot.Xr
         {
             var releasedHand = _grabbedHand;
             _grabbedHand = null;
+            _landingGuide?.Hide();
 
             if (_grabbed == Grabbed.BoardBody)
             {
@@ -938,7 +944,7 @@ namespace ChatterMascot.Xr
             {
                 _heldBoard?.EndDrag();
                 _dragging = false;
-                Debug.Log("[Mascot] XR grab: released the screen board");
+                Debug.Log($"[Mascot] XR grab: released the screen board depth={_depthOffset.ToString("+0.00;-0.00;+0.00")}");
                 return;
             }
 
@@ -959,8 +965,8 @@ namespace ChatterMascot.Xr
             var collider = SyncedModelCollider();
             var landed = "none";
             float? groundY = null;
-            if (_planeManager != null && collider != null &&
-                TryFindGroundHeight(anchor.position, collider.bounds.max.y, out var foundGroundY))
+            if (collider != null &&
+                TryFindLanding(anchor.position, collider.bounds.max.y - anchor.position.y, out var foundGroundY))
             {
                 groundY = foundGroundY;
                 anchor.position = new Vector3(anchor.position.x, foundGroundY, anchor.position.z);
@@ -985,7 +991,25 @@ namespace ChatterMascot.Xr
             }
 
             if (_settings != null) _settings.ShowGearForAWhile();
-            Debug.Log($"[Mascot] XR grab: released plane={landed} yaw={(faced ? yaw.ToString("F1") : "unchanged")}");
+            Debug.Log($"[Mascot] XR grab: released plane={landed} yaw={(faced ? yaw.ToString("F1") : "unchanged")} " +
+                      $"depth={_depthOffset.ToString("+0.00;-0.00;+0.00")}");
+        }
+
+        /// <summary>
+        /// 足元 <paramref name="feet"/> から離したときに降りる面の高さ。つまんでいる間の案内と、離したときの
+        /// 着地が同じ結果になるよう、探索はここ 1 か所に置く。
+        ///
+        /// ★ まず体の上端から真下へ探す。無ければ頭の高さから探す —— 体が面の下へ潜り込んで
+        ///   全身が面より下にあるときだけ見つかり、その面の上へ持ち上げる（無いと床の下に残る）。
+        /// </summary>
+        private bool TryFindLanding(Vector3 feet, float bodyHeight, out float groundY)
+        {
+            groundY = 0f;
+            if (_planeManager == null) return false;
+            var top = feet.y + bodyHeight;
+            if (TryFindGroundHeight(feet, top, out groundY)) return true;
+            var headY = _origin.Camera.transform.position.y;
+            return headY > top && TryFindGroundHeight(feet, headY, out groundY);
         }
 
         /// <summary>
@@ -1066,8 +1090,8 @@ namespace ChatterMascot.Xr
         ///   手の関節ではなく、aim レイとつまみ相当の値だけを読む —— Mac のドラッグに相当する
         ///   操作にするため（つまんだレイの先に追従、離したら平面へ）。マウスは click を
         ///   pinchValue と同じ 0/1 として読み、つまみのヒステリシスをそのまま流用する。
-        ///   奥行きは、水平面を指していればその点まで、指していなければ掴んだ距離とレイの
-        ///   俯角から決める（<see cref="XrGrabRules.HeldDistance"/>）。
+        ///   奥行きは、手では手の前後の動き（<see cref="XrGrabRules.DepthOffset"/>）から決める。
+        ///   マウスは奥行きの入力が無いので、掴んだ距離のまま運ぶ。
         /// ★ バインドが解決していない（デバイスが無い）ときは、どのアクションも既定値を返し
         ///   <c>IsPressed()</c> は false になるので、追跡していない手として扱われる。
         /// </summary>

@@ -239,7 +239,8 @@ namespace ChatterMascot.Xr
         /// 基準は、レイが板や球に交わった最初のフレームで取り、そのフレームでは動かさない。
         /// 以後、交わらないフレームは最後の姿勢を保つ。
         /// </summary>
-        public void Drag(Ray ray)
+        /// <param name="depthOffset">フチで動かすときの、頭から板までの距離の変化量（m）。手の前後の動き。</param>
+        public void Drag(Ray ray, float depthOffset)
         {
             if (!Shown || _dragPart == BoardPart.None || _origin.Camera == null) return;
             var head = _origin.Camera.transform.position;
@@ -251,9 +252,12 @@ namespace ChatterMascot.Xr
                     _hasDragBase = BoardDrag.TryBegin(ray, head, _position, out _drag);
                     return;
                 }
-                if (!_drag.TryMove(ray, head, out var position, out var rotation)) return;
+                if (!_drag.TryMove(ray, head, depthOffset, out var position, out var rotation)) return;
                 _position = position;
                 _rotation = rotation;
+                // ★ 距離が変わると、板どうしが前後で入れ替わる。動かしている間も並べ直す
+                //   （前後が食い違うときだけ動く）
+                _owner.ArrangeLayers();
             }
             else
             {

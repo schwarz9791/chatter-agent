@@ -61,6 +61,12 @@ namespace ChatterMascot.Xr
         /// <summary>真上・真下に近い点ではヨーが定まらず、少し動いただけで板が大きく飛ぶ。これより上下を指している間は動かさない。</summary>
         public const float MaxPointElevationDegrees = 75f;
 
+        /// <summary>手で動かすときの、頭から板までの距離の下限（m）。腕の届く距離より近いと、手が球の外に出て板が動かなくなる。</summary>
+        public const float MinDragRadius = 0.7f;
+
+        /// <summary>手で動かすときの、頭から板までの距離の上限（m）。掴み直しを重ねて遠くへ見失わないようにする。</summary>
+        public const float MaxDragRadius = 5f;
+
         /// <summary>帯の幅（m）。板の大きさによらず固定。</summary>
         public const float BandWidth = 0.08f;
 
@@ -278,6 +284,16 @@ namespace ChatterMascot.Xr
             return new Vector2(width, width * aspect);
         }
 
+        /// <summary>
+        /// 掴んだときの半径に手の前後の足し分を加えた半径。範囲は掴んだときの半径を含むよう広げるので、
+        /// 範囲の外で掴んでも跳ばない。
+        /// </summary>
+        public static float DragRadius(float radiusAtGrab, float depthOffset) =>
+            Mathf.Clamp(
+                radiusAtGrab + depthOffset,
+                Mathf.Min(MinDragRadius, radiusAtGrab),
+                Mathf.Max(MaxDragRadius, radiusAtGrab));
+
         /// <summary>レイが球を指す点への、頭からのベクトル。交わらないか、真上・真下に近ければ false。</summary>
         internal static bool TryDragPoint(Ray ray, Vector3 head, float radius, out Vector3 toPoint)
         {
@@ -341,7 +357,8 @@ namespace ChatterMascot.Xr
 
     /// <summary>
     /// 頭を中心にした球の上で板を動かす。つまんだ点と中心の角度のずれを覚えておき、
-    /// 動かしている間はレイと球の交点にそのずれを足した方角へ置く（距離は変わらず、頭へ向く）。
+    /// 動かしている間はレイと球の交点にそのずれを足した方角へ置く（頭へ向く）。
+    /// 球の半径は、掴んだときの半径に手の前後の足し分を加えたもの（足し分が 0 なら距離は変わらない）。
     /// </summary>
     public readonly struct BoardDrag
     {
@@ -372,18 +389,20 @@ namespace ChatterMascot.Xr
         }
 
         /// <summary>交わらないか、真上・真下に近ければ false。呼び出し側は最後の姿勢を保つ。</summary>
-        public bool TryMove(Ray ray, Vector3 head, out Vector3 position, out Quaternion rotation)
+        /// <param name="depthOffset">掴んだときの半径に足す、手の前後の変化量（m）。</param>
+        public bool TryMove(Ray ray, Vector3 head, float depthOffset, out Vector3 position, out Quaternion rotation)
         {
             position = default;
             rotation = default;
-            if (!XrBoardRules.TryDragPoint(ray, head, _radius, out var toPoint)) return false;
+            var radius = XrBoardRules.DragRadius(_radius, depthOffset);
+            if (!XrBoardRules.TryDragPoint(ray, head, radius, out var toPoint)) return false;
 
             var yaw = XrBoardRules.Yaw(toPoint) + _yawOffset;
             var elevation = Mathf.Clamp(
                 XrBoardRules.Elevation(toPoint) + _elevationOffset,
                 -XrBoardRules.MaxElevationDegrees, XrBoardRules.MaxElevationDegrees);
             var direction = XrBoardRules.Direction(yaw, elevation);
-            position = head + direction * _radius;
+            position = head + direction * radius;
             rotation = Quaternion.LookRotation(direction, Vector3.up);
             return true;
         }

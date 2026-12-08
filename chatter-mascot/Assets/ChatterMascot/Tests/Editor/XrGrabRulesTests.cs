@@ -78,117 +78,39 @@ namespace ChatterMascot.Tests
             Assert.That(XrGrabRules.TryYawToFace(from, from + Vector3.down * 3f, out _), Is.False);
         }
 
-        private static readonly Vector3 HandPosition = new Vector3(0f, 1.2f, 0f);
-
-        /// <summary>手から前方 <paramref name="horizontal"/>、下へ <paramref name="drop"/> の点へ向かうレイ。</summary>
-        private static Ray RayTo(float horizontal, float drop) =>
-            new Ray(HandPosition, new Vector3(0f, -drop, horizontal));
-
-        /// <summary>掴んだ瞬間のレイでは、掴んだ距離をそのまま返す（掴んだ途端に跳ばない）。</summary>
-        [TestCase(1f, 0.8f)]   // 急な俯角（交点を追う側）
-        [TestCase(1f, 0.25f)]  // 混ぜる帯の中
-        [TestCase(1f, -0.3f)]  // 上向き
-        public void HeldDistanceEqualsTheGrabDistanceAtTheMomentOfGrab(float horizontal, float drop)
-        {
-            var ray = RayTo(horizontal, drop);
-            var grabDistance = new Vector2(horizontal, drop).magnitude;
-            var grabHeight = HandPosition.y - drop;
-
-            Assert.That(XrGrabRules.HeldDistance(ray, grabHeight, grabDistance),
-                Is.EqualTo(grabDistance).Within(Tolerance));
-        }
-
-        /// <summary>十分に下を向いたレイでは、掴んだ高さの水平面との交点を追う —— 手を下げれば手前、上げれば奥。</summary>
         [Test]
-        public void SteepRaysFollowTheGrabHeightPlane()
+        public void ReachDoesNotChangeWhenTheHandRotatesAroundTheReachOrigin()
         {
-            const float grabHeight = 0.4f;
-            var grabDistance = new Vector2(1f, 0.8f).magnitude;
-
-            foreach (var horizontal in new[] { 0.5f, 1f, 1.5f })
+            var head = new Vector3(0.3f, 1.6f, -0.2f);
+            var origin = head + Vector3.down * XrGrabRules.ReachOriginDropMeters;
+            var expected = XrGrabRules.Reach(head, origin + Vector3.forward * 0.5f);
+            foreach (var direction in new[] { Vector3.up, Vector3.down, Vector3.left, new Vector3(1f, 1f, -1f).normalized })
             {
-                var ray = RayTo(horizontal, 0.8f);
-                var point = ray.GetPoint(XrGrabRules.HeldDistance(ray, grabHeight, grabDistance));
-
-                Assert.That(point.y, Is.EqualTo(grabHeight).Within(Tolerance));
-                Assert.That(point.z, Is.EqualTo(horizontal).Within(Tolerance));
+                Assert.That(XrGrabRules.Reach(head, origin + direction * 0.5f), Is.EqualTo(expected).Within(Tolerance));
             }
         }
 
         [Test]
-        public void ShallowOrUpwardRaysKeepTheGrabDistance()
+        public void DepthOffsetIsZeroWithoutChangeAndScalesByTheGain()
         {
-            const float grabDistance = 1.3f;
-
-            foreach (var ray in new[] { RayTo(1f, 0.1f), RayTo(1f, 0f), RayTo(1f, -0.5f) })
-            {
-                Assert.That(XrGrabRules.HeldDistance(ray, 0.4f, grabDistance),
-                    Is.EqualTo(grabDistance).Within(Tolerance));
-            }
-        }
-
-        /// <summary>俯角を連続に変えたとき、距離が跳ばない（混ぜる帯の両端でつながる）。</summary>
-        [Test]
-        public void HeldDistanceIsContinuousAcrossTheBlendBand()
-        {
-            const float grabHeight = 0.4f;
-            const float grabDistance = 1f;
-            const float step = 0.05f;
-
-            var previous = XrGrabRules.HeldDistance(RayTo(1f, 0f), grabHeight, grabDistance);
-            for (var degrees = step; degrees <= 45f; degrees += step)
-            {
-                var drop = Mathf.Tan(degrees * Mathf.Deg2Rad);
-                var current = XrGrabRules.HeldDistance(RayTo(1f, drop), grabHeight, grabDistance);
-                Assert.That(Mathf.Abs(current - previous), Is.LessThan(0.02f), $"{degrees:F2}°");
-                previous = current;
-            }
+            Assert.That(XrGrabRules.DepthOffset(0.5f, 0.5f), Is.EqualTo(0f).Within(Tolerance));
+            Assert.That(XrGrabRules.DepthOffset(0.5f, 0.6f), Is.EqualTo(0.1f * XrGrabRules.DepthGain).Within(Tolerance));
+            Assert.That(XrGrabRules.DepthOffset(0.5f, 0.4f), Is.EqualTo(-0.1f * XrGrabRules.DepthGain).Within(Tolerance));
         }
 
         [Test]
-        public void HeldDistanceIsCappedForNearlyHorizontalRays()
+        public void HeldDistanceClampsToTheRange()
         {
-            // 混ぜる帯を抜けた浅い俯角で、掴んだ高さが手より十分に下なので、交点は上限より遠い
-            var ray = RayTo(1f, 0.4f);
-            var distance = XrGrabRules.HeldDistance(ray, HandPosition.y - 2f, 0.5f);
-
-            Assert.That(distance, Is.EqualTo(XrGrabRules.MaxHeldDistance).Within(Tolerance));
+            Assert.That(XrGrabRules.HeldDistance(1f, 100f), Is.EqualTo(XrGrabRules.MaxHeldDistance).Within(Tolerance));
+            Assert.That(XrGrabRules.HeldDistance(1f, -100f), Is.EqualTo(XrGrabRules.MinHeldDistance).Within(Tolerance));
+            Assert.That(XrGrabRules.HeldDistance(1f, 0.5f), Is.EqualTo(1.5f).Within(Tolerance));
         }
 
-        /// <summary>手の高さを面の高さの前後でなめらかに動かしても、距離が跳ばない。</summary>
         [Test]
-        public void HeldDistanceIsContinuousAcrossThePlaneHeight()
+        public void HeldDistanceDoesNotJumpWhenTheGrabDistanceIsOutsideTheRange()
         {
-            const float planeHeight = 0.4f;
-            const float grabDistance = 1f;
-            const float step = 0.001f;
-            var direction = new Vector3(0f, -0.8f, 1f).normalized;
-
-            var y = planeHeight - 0.2f;
-            var previous = XrGrabRules.HeldDistance(new Ray(new Vector3(0f, y, 0f), direction), planeHeight, grabDistance);
-            for (y += step; y <= planeHeight + 0.5f; y += step)
-            {
-                var current = XrGrabRules.HeldDistance(new Ray(new Vector3(0f, y, 0f), direction), planeHeight, grabDistance);
-                Assert.That(Mathf.Abs(current - previous), Is.LessThan(0.02f), $"y={y:F3}");
-                previous = current;
-            }
-        }
-
-        /// <summary>手が面の高さぎりぎり上でも、掴んだ距離の近くを保つ（手元へ吸い込まれない）。</summary>
-        [Test]
-        public void HeldDistanceStaysNearGrabDistanceJustAbovePlaneHeight()
-        {
-            const float planeHeight = 0.4f;
-            const float grabDistance = 1f;
-            var direction = new Vector3(0f, -0.8f, 1f).normalized;
-
-            Assert.That(
-                XrGrabRules.HeldDistance(new Ray(new Vector3(0f, planeHeight, 0f), direction), planeHeight, grabDistance),
-                Is.EqualTo(grabDistance).Within(Tolerance));
-
-            var justAbove = XrGrabRules.HeldDistance(
-                new Ray(new Vector3(0f, planeHeight + 0.001f, 0f), direction), planeHeight, grabDistance);
-            Assert.That(justAbove, Is.GreaterThan(grabDistance * 0.9f));
+            Assert.That(XrGrabRules.HeldDistance(0.1f, 0f), Is.EqualTo(0.1f).Within(Tolerance));
+            Assert.That(XrGrabRules.HeldDistance(5f, 0f), Is.EqualTo(5f).Within(Tolerance));
         }
     }
 }

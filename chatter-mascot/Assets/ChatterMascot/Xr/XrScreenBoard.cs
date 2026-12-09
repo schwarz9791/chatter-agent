@@ -60,9 +60,6 @@ namespace ChatterMascot.Xr
         private float _longSide;
         private bool _hasPose;
 
-        // 繋ぎ直しで番号ごとの表から戻った板。長辺はその表から来ている
-        private readonly bool _reconnected;
-
         // 映像の縦横比（高さ / 幅）。解像度が変わると変わる
         private float _aspect = 1f;
 
@@ -90,7 +87,9 @@ namespace ChatterMascot.Xr
         internal XrScreenBoard(int stream, XROrigin origin, XrScreenLink owner, int order, float longSide,
             bool hasPose, Vector3 position, Quaternion rotation, bool reconnected)
         {
+#if UNITY_ANDROID && !UNITY_EDITOR
             _reconnected = reconnected;
+#endif
             Stream = stream;
             _origin = origin;
             _owner = owner;
@@ -399,6 +398,9 @@ namespace ChatterMascot.Xr
 
         // 最初の hello を受けたか
         private bool _helloSeen;
+
+        // 繋ぎ直しで番号ごとの表から戻った板。長辺はその表から来ている
+        private readonly bool _reconnected;
 
         // 返事の hello で解像度が変わり、新しい映像が描かれるまで。板の作り直しの間に、古い映像や空の板を見せない
         private bool _awaitingFrame;

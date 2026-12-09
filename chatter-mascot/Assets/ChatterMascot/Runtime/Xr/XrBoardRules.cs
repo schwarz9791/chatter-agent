@@ -35,10 +35,16 @@ namespace ChatterMascot.Xr
     [Serializable]
     public sealed class ShareWindowInfo
     {
+        /// <summary>Mac のウインドウ ID。0 は不明（古いホスト）。</summary>
+        public long id;
         public int width;
         public int height;
         public bool resizable;
         public bool held;
+
+        /// <summary>通常のウインドウ（ダイアログやパネルでない）。送らない古いホストは false。</summary>
+        public bool standard;
+
         public string app;
         public string title;
     }
@@ -258,6 +264,20 @@ namespace ChatterMascot.Xr
             return PointsFromMeters(MetersFromPoints(width * fit, height * fit));
         }
 
+        /// <summary>
+        /// 決まっていないウインドウの大きさ（ポイント）。ウインドウ ID で覚えた大きさ、アプリで保存した大きさ、
+        /// 板の長辺のままウインドウの縦横比、の順に取る。覚えたものが無い（幅が 0 以下）ときは次へ進む。上限に収める。
+        /// </summary>
+        public static Vector2Int ChooseWindowPoints(
+            Vector2Int remembered, Vector2Int saved, float longSide, int windowWidth, int windowHeight)
+        {
+            var points = remembered.x > 0 && remembered.y > 0 ? remembered
+                : saved.x > 0 && saved.y > 0 ? saved
+                : InitialWindowPoints(longSide, windowWidth, windowHeight);
+            return new Vector2Int(
+                Mathf.Clamp(points.x, 1, MaxWindowWidthPoints), Mathf.Clamp(points.y, 1, MaxWindowHeightPoints));
+        }
+
         /// <summary>hello の <c>window</c> を読む。無い・壊れている・大きさが正でないときは null。</summary>
         public static ShareWindowInfo ParseWindow(string json)
         {
@@ -352,6 +372,55 @@ namespace ChatterMascot.Xr
             }
             return Mathf.Abs(current - requested) <= gap + DimmingTolerance
                 || Mathf.Abs(current - below) <= DimmingTolerance;
+        }
+    }
+
+    [Serializable]
+    public sealed class AppSizeEntry
+    {
+        public string app;
+        public int width;
+        public int height;
+    }
+
+    [Serializable]
+    public sealed class AppSizeFile
+    {
+        public AppSizeEntry[] sizes;
+    }
+
+    /// <summary>アプリごとに保存するウインドウの大きさ（ポイント）の読み書き。<b>純粋関数。</b></summary>
+    public static class XrAppSizes
+    {
+        public static string Serialize(IReadOnlyDictionary<string, Vector2Int> sizes)
+        {
+            var entries = new List<AppSizeEntry>();
+            foreach (var pair in sizes)
+                entries.Add(new AppSizeEntry { app = pair.Key, width = pair.Value.x, height = pair.Value.y });
+            return JsonUtility.ToJson(new AppSizeFile { sizes = entries.ToArray() });
+        }
+
+        /// <summary>壊れている・空のときは空。アプリ名が空・大きさが正でない項目は捨てる。</summary>
+        public static Dictionary<string, Vector2Int> Parse(string json)
+        {
+            var result = new Dictionary<string, Vector2Int>();
+            if (string.IsNullOrEmpty(json)) return result;
+            AppSizeFile file;
+            try
+            {
+                file = JsonUtility.FromJson<AppSizeFile>(json);
+            }
+            catch (ArgumentException)
+            {
+                return result;
+            }
+            if (file == null || file.sizes == null) return result;
+            foreach (var entry in file.sizes)
+            {
+                if (entry == null || string.IsNullOrEmpty(entry.app) || entry.width <= 0 || entry.height <= 0) continue;
+                result[entry.app] = new Vector2Int(entry.width, entry.height);
+            }
+            return result;
         }
     }
 

@@ -521,29 +521,44 @@ impl Hub {
         Some((windows::DENIED_JSON.into(), Default::default()))
     }
 
-    /// 端末が選んだウインドウの共有を、新しい番号で足す。
+    /// 端末が選んだウインドウの共有を、新しい番号で足す。複数あれば配列の順に足す。
     fn share_window(self: &Arc<Self>, generation: u64, body: &[u8]) {
-        let Some(id) = serde_json::from_slice::<serde_json::Value>(body)
-            .ok()
-            .and_then(|v| u32::try_from(v.get("window")?.as_u64()?).ok())
-        else {
+        let Some(ids) = wire::parse_share_windows(body) else {
             return;
         };
         if !self.is_viewer(generation) {
             return;
         }
         let seq = self.share_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        let listed = {
+        let (ids, dropped) = {
             let listed = lock(&self.listed);
-            listed.0 == generation && listed.1.windows.contains(&id)
+            let kept: Vec<u32> = if listed.0 == generation {
+                ids.iter()
+                    .copied()
+                    .filter(|id| listed.1.windows.contains(id))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let dropped = kept.len() < ids.len();
+            (
+                kept.into_iter().take(MAX_SHARES).collect::<Vec<_>>(),
+                dropped,
+            )
         };
-        if !listed {
+        if dropped {
             self.log("Window share requested by the device was ignored: the window is not in the last list sent");
+        }
+        if ids.is_empty() {
             return;
         }
-        // 読み取りスレッドを、一覧の取得や共有の開始で止めない
+        // 読み取りスレッドを、一覧の取得や共有の開始で止めない。番号を配列の順に振るため、1 本で順に始める
         let hub = self.clone();
-        thread::spawn(move || hub.start_window_share(id, seq));
+        thread::spawn(move || {
+            for id in ids {
+                hub.start_window_share(id, seq);
+            }
+        });
     }
 
     /// 端末が選んだアプリを開き、共有できるウインドウが出たらその共有を始める。

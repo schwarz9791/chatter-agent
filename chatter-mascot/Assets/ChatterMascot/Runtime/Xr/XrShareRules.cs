@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace ChatterMascot.Xr
@@ -90,6 +91,37 @@ namespace ChatterMascot.Xr
             }
             list.apps = apps.ToArray();
             return list;
+        }
+
+        /// <summary>
+        /// 前回の共有のうち、一覧に残っていてまだ板になっていないウインドウの ID。控えた順のまま。
+        /// ID は Mac を起動し直すと振り直されるので、控えたアプリ名と同じ名前のアプリの下にあるものだけ数える。
+        /// </summary>
+        public static long[] Restorable(IReadOnlyList<(long Id, string App)> lastShares, ShareWindowList list)
+        {
+            var result = new List<long>();
+            if (lastShares == null || list == null || list.denied) return result.ToArray();
+            foreach (var (id, appName) in lastShares)
+            {
+                if (result.Contains(id)) continue;
+                foreach (var app in list.apps)
+                {
+                    if (app.name != appName) continue;
+                    var found = false;
+                    foreach (var window in app.windows)
+                    {
+                        if (window.id != id) continue;
+                        found = !window.shared;
+                        break;
+                    }
+                    if (found)
+                    {
+                        result.Add(id);
+                        break;
+                    }
+                }
+            }
+            return result.ToArray();
         }
 
         /// <summary>アプリを開く依頼の、その後の成り行き。</summary>

@@ -63,6 +63,7 @@ namespace ChatterMascot.Ui
         public override string XrClose => "閉じる";
 
         public override string XrShareHeading => "共有するアプリを選ぶ";
+        public override string XrShareResume(int count) => count > 1 ? "前回の共有を再開（" + count + "）" : "前回の共有を再開";
         public override string XrShareBack => "戻る";
         public override string XrShareLoading => "読み込み中…";
         public override string XrShareEmpty => "共有できるウインドウがありません";

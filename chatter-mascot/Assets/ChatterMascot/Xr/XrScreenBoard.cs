@@ -85,8 +85,11 @@ namespace ChatterMascot.Xr
         private int _order;
 
         internal XrScreenBoard(int stream, XROrigin origin, XrScreenLink owner, int order, float longSide,
-            bool hasPose, Vector3 position, Quaternion rotation)
+            bool hasPose, Vector3 position, Quaternion rotation, bool reconnected)
         {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            _reconnected = reconnected;
+#endif
             Stream = stream;
             _origin = origin;
             _owner = owner;
@@ -129,6 +132,35 @@ namespace ChatterMascot.Xr
 
         /// <summary>板の長辺（m）。</summary>
         public float LongSide => _longSide;
+
+        /// <summary>共有しているウインドウの ID。ウインドウでない・古いホストなら 0。</summary>
+        internal long WindowId
+        {
+            get
+            {
+#if UNITY_ANDROID && !UNITY_EDITOR
+                return _window != null ? _window.id : 0;
+#else
+                return 0;
+#endif
+            }
+        }
+
+        /// <summary>共有しているウインドウのアプリ名。</summary>
+        internal string WindowApp =>
+#if UNITY_ANDROID && !UNITY_EDITOR
+            _window != null ? _window.app : "";
+#else
+            "";
+#endif
+
+        /// <summary>hello を受けて、それがウインドウの共有でなかった（ディスプレイの共有）か。</summary>
+        internal bool IsDisplayShare =>
+#if UNITY_ANDROID && !UNITY_EDITOR
+            _helloSeen && _window == null;
+#else
+            false;
+#endif
 
         /// <summary>姿勢が決まっているときだけ true。</summary>
         public bool TryGetPose(out Vector3 position, out Quaternion rotation)
@@ -361,6 +393,15 @@ namespace ChatterMascot.Xr
         // 離して大きさを送ってから、次の hello が届くまで
         private bool _awaitingSize;
 
+        // ウインドウ ID で覚えた長辺・姿勢の引き当ては、板の最初の hello で 1 回だけ行う（作り直しでは繰り返さない）
+        private bool _memoryApplied;
+
+        // 最初の hello を受けたか
+        private bool _helloSeen;
+
+        // 繋ぎ直しで番号ごとの表から戻った板。長辺はその表から来ている
+        private readonly bool _reconnected;
+
         // 返事の hello で解像度が変わり、新しい映像が描かれるまで。板の作り直しの間に、古い映像や空の板を見せない
         private bool _awaitingFrame;
         private float _awaitingFrameUntil;
@@ -481,6 +522,26 @@ namespace ChatterMascot.Xr
             _awaitingSize = false;
             _awaitingFrame = false;
             _window = info;
+            if (!_helloSeen)
+            {
+                _helloSeen = true;
+                if (info == null && !_reconnected) _longSide = _owner.DisplayLongSide;
+            }
+            if (info != null && info.id > 0 && !_memoryApplied)
+            {
+                _memoryApplied = true;
+                var restore = _owner.ConsumeRestore(info.id);
+                if (_owner.TryRecall(info, out var memory))
+                {
+                    if (memory.LongSide > 0f) _longSide = memory.LongSide;
+                    if (restore && memory.HasPose)
+                    {
+                        _position = memory.Position;
+                        _rotation = memory.Rotation;
+                        _hasPose = true;
+                    }
+                }
+            }
             if (info == null || !info.resizable)
             {
                 _windowBoard = null;
@@ -493,10 +554,13 @@ namespace ChatterMascot.Xr
                 _windowBoard = XrBoardRules.MetersFromPoints(info.width, info.height);
                 _awaitingFrame = answered && !XrScreenJava.Query<bool>("frameShown", Stream);
                 _awaitingFrameUntil = Time.unscaledTime + FrameWaitSeconds;
+                // つまんでいない板の大きさは既定から決まり、保存しなくても同じになる。
+                // 保存すると、ダイアログなど同じアプリの別のウインドウの大きさを持ち込む
+                if (answered) _owner.NoteWindowSize(info);
             }
             else
             {
-                var points = XrBoardRules.InitialWindowPoints(_longSide, info.width, info.height);
+                var points = _owner.ChooseWindowPoints(info, _longSide);
                 _windowBoard = XrBoardRules.MetersFromPoints(points.x, points.y);
                 Debug.Log($"[Mascot] XR screen: requesting window size {points.x}x{points.y} stream={Stream}");
                 XrScreenJava.Send("windowSize", Stream, points.x, points.y);

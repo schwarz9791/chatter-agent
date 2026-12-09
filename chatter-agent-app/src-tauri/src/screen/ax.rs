@@ -169,6 +169,14 @@ pub(super) fn title(pid: i32, id: u32) -> Option<String> {
     Some(title.downcast_ref::<CFString>()?.to_string())
 }
 
+/// ウインドウの subrole。引けなければ `None`。
+pub(super) fn subrole(pid: i32, id: u32) -> Option<String> {
+    let app = application(pid)?;
+    let window = find(&app, id)?;
+    let role = copy(&window, c"AXSubrole")?;
+    Some(role.downcast_ref::<CFString>()?.to_string())
+}
+
 /// 大きさの変更を受け付けるか。許可が無い・ウインドウを CGWindowID から引く手段が無いときは、変えられないので `Some(false)`。
 /// ウインドウを今は引けない（別の Space・応答待ち）・問い合わせが失敗したときは、判定できないので `None`。
 pub(super) fn resizable(pid: i32, id: u32) -> Option<bool> {

@@ -115,6 +115,7 @@ namespace ChatterMascot.Xr
             _sharePanel = shareGo.AddComponent<XrSharePanel>();
             _sharePanel.WindowChosen += _screens.ShareWindow;
             _sharePanel.AppOpenRequested += _screens.OpenApp;
+            _sharePanel.ResumeRequested += _screens.ResumeShares;
             _sharePanel.Closed += OnSharePanelClosed;
             _sharePanel.OpenCancelled += () => _screens.RequestWindowList(true);
 
@@ -153,7 +154,7 @@ namespace ChatterMascot.Xr
             WatchHostDim();
             WatchKeyboard();
             if (_screens != null) _screens.SetTyping(_keyboard != null);
-            if (_sharePanel.IsOpen) _sharePanel.Refresh(_screens.Link, _screens.WindowListVersion, _screens.BoardsAppeared, Time.unscaledTime, () => _screens.WindowList);
+            if (_sharePanel.IsOpen) _sharePanel.Refresh(_screens.Link, _screens.WindowListVersion, _screens.BoardsAppeared, Time.unscaledTime, () => _screens.WindowList, _screens.LastShares);
         }
 
         private bool AnyPanelOpen => _panel.IsOpen || _sharePanel.IsOpen;
@@ -367,7 +368,7 @@ namespace ChatterMascot.Xr
                     if (_screens.Link == ShareLink.Sharing)
                     {
                         Debug.Log("[Mascot] XR: palm share button stopped all shares");
-                        _screens.StopAllShares();
+                        _screens.StopAllSharesRemembering();
                     }
                     else
                     {
@@ -416,7 +417,7 @@ namespace ChatterMascot.Xr
         {
             _panel.Close();
             _screens.RequestWindowList(true);
-            _sharePanel.Open(_origin.Camera.transform, _context.Text);
+            _sharePanel.Open(_origin.Camera.transform, _context.Text, _screens.LastShares);
         }
 
         private void OnSharePanelClosed()

@@ -130,6 +130,23 @@ namespace ChatterMascot.Xr
         /// <summary>板の長辺（m）。</summary>
         public float LongSide => _longSide;
 
+        /// <summary>共有しているウインドウの ID。ウインドウでない・古いホストなら 0。</summary>
+        internal long WindowId
+        {
+            get
+            {
+#if UNITY_ANDROID && !UNITY_EDITOR
+                return _window != null ? _window.id : 0;
+#else
+                return 0;
+#endif
+            }
+        }
+
+        /// <summary>大きさを変えられるウインドウの確定した大きさ（ポイント）。無ければ 0。つまんでいる間はつまむ前の大きさ。</summary>
+        internal Vector2Int WindowPoints =>
+            _windowBoard.HasValue ? XrBoardRules.PointsFromMeters(_resizingWindow ? _sizeAtGrab : _windowBoard.Value) : default;
+
         /// <summary>姿勢が決まっているときだけ true。</summary>
         public bool TryGetPose(out Vector3 position, out Quaternion rotation)
         {
@@ -361,6 +378,9 @@ namespace ChatterMascot.Xr
         // 離して大きさを送ってから、次の hello が届くまで
         private bool _awaitingSize;
 
+        // ウインドウ ID で覚えた長辺・姿勢の引き当ては、板の最初の hello で 1 回だけ行う（作り直しでは繰り返さない）
+        private bool _memoryApplied;
+
         // 返事の hello で解像度が変わり、新しい映像が描かれるまで。板の作り直しの間に、古い映像や空の板を見せない
         private bool _awaitingFrame;
         private float _awaitingFrameUntil;
@@ -481,6 +501,21 @@ namespace ChatterMascot.Xr
             _awaitingSize = false;
             _awaitingFrame = false;
             _window = info;
+            if (info != null && info.id > 0 && !_memoryApplied)
+            {
+                _memoryApplied = true;
+                var restore = _owner.ConsumeRestore(info.id);
+                if (_owner.TryRecall(info.id, out var memory))
+                {
+                    if (memory.LongSide > 0f) _longSide = memory.LongSide;
+                    if (restore && memory.HasPose)
+                    {
+                        _position = memory.Position;
+                        _rotation = memory.Rotation;
+                        _hasPose = true;
+                    }
+                }
+            }
             if (info == null || !info.resizable)
             {
                 _windowBoard = null;
@@ -493,10 +528,13 @@ namespace ChatterMascot.Xr
                 _windowBoard = XrBoardRules.MetersFromPoints(info.width, info.height);
                 _awaitingFrame = answered && !XrScreenJava.Query<bool>("frameShown", Stream);
                 _awaitingFrameUntil = Time.unscaledTime + FrameWaitSeconds;
+                // つまんでいない板の大きさは既定から決まり、保存しなくても同じになる。
+                // 保存すると、ダイアログなど同じアプリの別のウインドウの大きさを持ち込む
+                if (answered) _owner.NoteWindowSize(info);
             }
             else
             {
-                var points = XrBoardRules.InitialWindowPoints(_longSide, info.width, info.height);
+                var points = _owner.ChooseWindowPoints(info, _longSide);
                 _windowBoard = XrBoardRules.MetersFromPoints(points.x, points.y);
                 Debug.Log($"[Mascot] XR screen: requesting window size {points.x}x{points.y} stream={Stream}");
                 XrScreenJava.Send("windowSize", Stream, points.x, points.y);

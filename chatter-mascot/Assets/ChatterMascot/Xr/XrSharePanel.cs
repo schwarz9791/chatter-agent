@@ -79,6 +79,9 @@ namespace ChatterMascot.Xr
         /// <summary>ウインドウの無いアプリを開くよう頼む（アプリの ID）。</summary>
         public event Action<string> AppOpenRequested;
 
+        /// <summary>前回の共有の再開を頼む（ウインドウの ID を並びの順に）。この後に <see cref="Closed"/> が続く。</summary>
+        public event Action<long[]> ResumeRequested;
+
         public event Action Closed;
 
         /// <summary>開くのを待っている間に「戻る」を押した。ホストの待ちを取り消すために、一覧を求め直す。</summary>
@@ -96,6 +99,7 @@ namespace ChatterMascot.Xr
         private ShareLink _link;
         private int _version = -1;
         private ShareWindowList _list;
+        private IReadOnlyList<long> _lastShares = new long[0];
         private readonly List<Sprite> _icons = new List<Sprite>();
 
         /// <summary>ウインドウの一覧を出しているアプリ。アプリの一覧なら -1。</summary>
@@ -123,10 +127,11 @@ namespace ChatterMascot.Xr
         private Row _hoverRow;
         private int _hoverCell = -1;
 
-        public void Open(Transform userCamera, UiText text)
+        public void Open(Transform userCamera, UiText text, IReadOnlyList<long> lastShares)
         {
             EnsureBuilt();
             _text = text;
+            _lastShares = lastShares;
             _link = ShareLink.Disconnected;
             _version = -1;
 
@@ -140,9 +145,11 @@ namespace ChatterMascot.Xr
         /// ホストとの繋がりと一覧の版を渡す。毎フレーム呼んでよい（変わったときだけ組み直す）。
         /// <paramref name="readList"/> は版が変わったときだけ呼ぶ。
         /// </summary>
-        public void Refresh(ShareLink link, int version, int boardsAppeared, float now, Func<string> readList)
+        public void Refresh(
+            ShareLink link, int version, int boardsAppeared, float now, Func<string> readList, IReadOnlyList<long> lastShares)
         {
             if (!IsOpen) return;
+            _lastShares = lastShares;
             _appearedNow = boardsAppeared;
             _timeNow = now;
 
@@ -293,6 +300,12 @@ namespace ChatterMascot.Xr
             Rebuild();
         }
 
+        private void Resume(long[] ids)
+        {
+            if (ResumeRequested != null) ResumeRequested(ids);
+            Close();
+        }
+
         private void Choose(long id)
         {
             if (WindowChosen != null) WindowChosen(id);
@@ -413,7 +426,15 @@ namespace ChatterMascot.Xr
 
             if (message != null) y = BuildMessage(message, y);
             else if (windowsOf != null) y = BuildWindows(windowsOf, y);
-            else y = BuildShelf(apps, y);
+            else
+            {
+                if (!opening && _link != ShareLink.Sharing)
+                {
+                    var restorable = XrShareRules.Restorable(_lastShares, _list);
+                    if (restorable.Length > 0) y = BuildRow(_text.XrShareResume(restorable.Length), y, RowColor, () => Resume(restorable));
+                }
+                y = BuildShelf(apps, y);
+            }
 
             if (windowsOf != null || opening) y = BuildRow(_text.XrShareBack, y, RowColor, Back);
             y = BuildRow(_text.XrClose, y, CloseRowColor, Close);

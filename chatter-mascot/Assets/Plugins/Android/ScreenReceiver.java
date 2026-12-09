@@ -256,6 +256,18 @@ public final class ScreenReceiver {
         if (s != null) s.enqueueCommand(KIND_SHARE, "{\"window\":" + id + "}");
     }
 
+    // 並びの順に、まとめて 1 つの依頼で共有する
+    public static void shareWindows(long[] ids) {
+        Session s = current;
+        if (s == null) return;
+        StringBuilder sb = new StringBuilder("{\"windows\":[");
+        for (int i = 0; i < ids.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(ids[i]);
+        }
+        s.enqueueCommand(KIND_SHARE, sb.append("]}").toString());
+    }
+
     // ホストの画面を暗くする設定の現在値。1 が ON、0 が OFF、まだ分からなければ -1
     public static int hostDim() {
         Session s = current;

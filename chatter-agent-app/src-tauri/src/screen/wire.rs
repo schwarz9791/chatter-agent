@@ -193,9 +193,27 @@ pub fn parse_stop_share(body: &[u8]) -> Option<StopShare> {
     stream_of(&v).map(StopShare::One)
 }
 
+/// 種別 13 の本文から共有するウインドウの ID を取り出す。`windows`（配列）があればそちらを採り、`window` は見ない。
+/// 型の違うもの・空の配列は本文ごと捨てる。
+pub fn parse_share_windows(body: &[u8]) -> Option<Vec<u32>> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let id = |v: &serde_json::Value| u32::try_from(v.as_u64()?).ok();
+    if let Some(list) = v.get("windows") {
+        let ids = list
+            .as_array()?
+            .iter()
+            .map(id)
+            .collect::<Option<Vec<_>>>()?;
+        return (!ids.is_empty()).then_some(ids);
+    }
+    Some(vec![id(v.get("window")?)?])
+}
+
 /// hello の `window`。ウインドウの共有のときだけ付く。
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowInfo {
+    /// ウインドウの ID。種別 11 の `id`、種別 13 の `window` と同じ。
+    pub id: u32,
     pub width: u32,
     pub height: u32,
     pub resizable: bool,
@@ -209,6 +227,7 @@ pub fn hello_json(stream: u32, width: u32, height: u32, window: Option<&WindowIn
     let mut hello = serde_json::json!({ "stream": stream, "width": width, "height": height });
     if let Some(w) = window {
         hello["window"] = serde_json::json!({
+            "id": w.id,
             "width": w.width,
             "height": w.height,
             "resizable": w.resizable,
@@ -666,6 +685,31 @@ mod tests {
     }
 
     #[test]
+    fn share_windows_accepts_one_or_many() {
+        let p = |s: &str| parse_share_windows(s.as_bytes());
+        assert_eq!(p(r#"{"window":7}"#), Some(vec![7]));
+        assert_eq!(p(r#"{"windows":[3,1,2]}"#), Some(vec![3, 1, 2]));
+        // 両方あれば `windows` を採る
+        assert_eq!(p(r#"{"window":7,"windows":[1,2]}"#), Some(vec![1, 2]));
+        assert_eq!(p(r#"{"window":7,"windows":[]}"#), None);
+    }
+
+    #[test]
+    fn share_windows_rejects_wrong_types() {
+        let p = |s: &str| parse_share_windows(s.as_bytes());
+        assert_eq!(p(r#"{"windows":[]}"#), None);
+        assert_eq!(p(r#"{"windows":5}"#), None);
+        assert_eq!(p(r#"{"windows":[1,"2"]}"#), None);
+        assert_eq!(p(r#"{"windows":[1,-2]}"#), None);
+        assert_eq!(p(r#"{"windows":[1,2.5]}"#), None);
+        assert_eq!(p(r#"{"windows":[4294967296]}"#), None);
+        assert_eq!(p(r#"{"window":"7"}"#), None);
+        assert_eq!(p(r#"{"window":4294967296}"#), None);
+        assert_eq!(p("{}"), None);
+        assert_eq!(p("not json"), None);
+    }
+
+    #[test]
     fn hello_has_window_only_for_window_shares() {
         let plain: serde_json::Value =
             serde_json::from_str(&hello_json(3, 1920, 1200, None)).unwrap();
@@ -674,6 +718,7 @@ mod tests {
             serde_json::json!({"stream":3,"width":1920,"height":1200})
         );
         let info = WindowInfo {
+            id: 42,
             width: 1280,
             height: 800,
             resizable: true,
@@ -683,6 +728,7 @@ mod tests {
         };
         let hello = hello_json(3, 1920, 1200, Some(&info));
         let v: serde_json::Value = serde_json::from_str(&hello).unwrap();
+        assert_eq!(v["window"]["id"], 42);
         assert_eq!(v["window"]["width"], 1280);
         assert_eq!(v["window"]["resizable"], true);
         assert_eq!(v["window"]["held"], false);

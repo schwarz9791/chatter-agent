@@ -51,11 +51,10 @@ namespace ChatterMascot.Xr
         private readonly List<XrScreenBoard> _boards = new List<XrScreenBoard>();
         private readonly XrKeyTarget _keyTarget = new XrKeyTarget();
 
-        // 板が 1 枚も無くなったとき、最後の板の姿勢と長辺を覚えて、次に出す板へ引き継ぐ。起動している間だけ保つ
+        // 板が 1 枚も無くなったとき、最後の板の姿勢を覚えて、次に出す板へ引き継ぐ。起動している間だけ保つ
         private bool _hasRememberedPose;
         private Vector3 _rememberedPosition;
         private Quaternion _rememberedRotation;
-        private float _longSide = XrBoardRules.DefaultLongSide;
 
         // 接続ごと畳んだ板の姿勢と長辺を番号ごとに覚え、繋ぎ直して同じ番号が戻ったときに元の位置と大きさで出す。
         // 共有が終わって畳んだ板は覚えない
@@ -76,6 +75,31 @@ namespace ChatterMascot.Xr
                 Rotation = rotation;
                 LongSide = longSide;
             }
+        }
+
+        // ウインドウ ID ごとの姿勢・長辺・大きさ。起動している間だけ保つ。ホストを起動し直しても ID は変わらないので、接続ごとには捨てない。
+        // 共有が終わった板も、接続ごと畳んだ板も書き込む
+        private readonly Dictionary<long, WindowMemory> _windowMemory = new Dictionary<long, WindowMemory>();
+
+        // アプリごとに保存する大きさ。アプリを終了しても残す
+        private const string AppSizesKey = "chatterMascot.xrAppWindowSizes";
+        private Dictionary<string, Vector2Int> _appSizes;
+
+        // 手のひらで全部やめたときに出ていた板のウインドウ ID（並びの順）
+        private IReadOnlyList<long> _lastShares = new long[0];
+
+        // 再開を頼んだウインドウ。板が出たときに、覚えた姿勢で置く
+        private readonly HashSet<long> _pendingRestore = new HashSet<long>();
+
+        internal sealed class WindowMemory
+        {
+            public bool HasPose;
+            public Vector3 Position;
+            public Quaternion Rotation;
+            public float LongSide;
+
+            /// <summary>大きさを変えられるウインドウの大きさ（ポイント）。無ければ 0。</summary>
+            public Vector2Int Points;
         }
 
         private readonly WaitForSeconds _poll = new WaitForSeconds(PollSeconds);
@@ -213,6 +237,68 @@ namespace ChatterMascot.Xr
 #endif
         }
 
+        /// <summary>手のひらで全部やめたときに出ていた板のウインドウ ID。並びの順。</summary>
+        public IReadOnlyList<long> LastShares => _lastShares;
+
+        /// <summary>出ている板のウインドウ ID を控えてから、共有を全部やめる。</summary>
+        public void StopAllSharesRemembering()
+        {
+            var ids = new List<long>();
+            foreach (var board in _boards)
+            {
+                if (board.WindowId > 0) ids.Add(board.WindowId);
+            }
+            _lastShares = ids;
+            _pendingRestore.Clear();
+            StopAllShares();
+        }
+
+        /// <summary>ウインドウをまとめて共有する依頼を 1 回送る。板が出たら、覚えた姿勢で置く。</summary>
+        public void ResumeShares(long[] ids)
+        {
+            _pendingRestore.Clear();
+            foreach (var id in ids) _pendingRestore.Add(id);
+#if UNITY_ANDROID && !UNITY_EDITOR
+            XrScreenJava.Send("shareWindows", ids);
+#endif
+        }
+
+        internal bool TryRecall(long id, out WindowMemory memory) => _windowMemory.TryGetValue(id, out memory);
+
+        /// <summary>再開を頼んだウインドウなら true（1 回だけ）。</summary>
+        internal bool ConsumeRestore(long id) => _pendingRestore.Remove(id);
+
+        /// <summary>覚えた大きさ → アプリで保存した大きさ → 板の長辺のままウインドウの縦横比、の順に決める。</summary>
+        internal Vector2Int ChooseWindowPoints(ShareWindowInfo info, float longSide)
+        {
+            var remembered = _windowMemory.TryGetValue(info.id, out var memory) ? memory.Points : default;
+            Vector2Int saved = default;
+            if (info.app.Length > 0) AppSizes().TryGetValue(info.app, out saved);
+            return XrBoardRules.ChooseWindowPoints(remembered, saved, longSide, info.width, info.height);
+        }
+
+        /// <summary>XR でつまんで決めた大きさが返事で確定した。ウインドウ ID とアプリごとに覚える。</summary>
+        internal void NoteWindowSize(ShareWindowInfo info)
+        {
+            var points = new Vector2Int(info.width, info.height);
+            if (info.id > 0) Memory(info.id).Points = points;
+            if (info.app.Length == 0) return;
+            var sizes = AppSizes();
+            if (sizes.TryGetValue(info.app, out var current) && current == points) return;
+            sizes[info.app] = points;
+            PlayerPrefs.SetString(AppSizesKey, XrAppSizes.Serialize(sizes));
+            PlayerPrefs.Save();
+        }
+
+        private Dictionary<string, Vector2Int> AppSizes() =>
+            _appSizes ??= XrAppSizes.Parse(PlayerPrefs.GetString(AppSizesKey, ""));
+
+        private WindowMemory Memory(long id)
+        {
+            if (!_windowMemory.TryGetValue(id, out var memory)) _windowMemory[id] = memory = new WindowMemory();
+            return memory;
+        }
+
         /// <summary>ホストにアプリを開かせ、現れたウインドウの共有を始めさせる。結果は <see cref="BoardsAppeared"/> の変化で知る。</summary>
         public void OpenApp(string app)
         {
@@ -255,6 +341,7 @@ namespace ChatterMascot.Xr
             if (_boards.Count == 0)
             {
                 _hasRememberedPose = false;
+                foreach (var memory in _windowMemory.Values) memory.HasPose = false;
                 _savedBoards.Clear();
                 _savedOrder.Clear();
             }
@@ -542,8 +629,8 @@ namespace ChatterMascot.Xr
             var inherit = saved || (_boards.Count == 0 && _hasRememberedPose);
             var position = saved ? savedBoard.Position : _rememberedPosition;
             var rotation = saved ? savedBoard.Rotation : _rememberedRotation;
-            // 並びに足す板は、中心の板の長辺に揃える
-            var longSide = saved ? savedBoard.LongSide : _boards.Count > 0 ? _boards[0].LongSide : _longSide;
+            // ほかの板の大きさは引き継がない。ウインドウごとの記憶は、板が hello を読んだときに引く
+            var longSide = saved ? savedBoard.LongSide : XrBoardRules.DefaultLongSide;
             var board = new XrScreenBoard(
                 stream, _origin, this, _nextOrder--, longSide,
                 inherit, inherit ? position : default, inherit ? rotation : default);
@@ -564,7 +651,13 @@ namespace ChatterMascot.Xr
                 _hasRememberedPose = true;
                 if (remember) _savedBoards[board.Stream] = new SavedBoard(position, rotation, board.LongSide);
             }
-            _longSide = board.LongSide;
+            if (board.WindowId > 0)
+            {
+                var memory = Memory(board.WindowId);
+                memory.LongSide = board.LongSide;
+                memory.HasPose = board.TryGetPose(out memory.Position, out memory.Rotation);
+                if (board.WindowPoints.x > 0) memory.Points = board.WindowPoints;
+            }
             board.Remove();
             SetKeyTarget(_keyTarget.Remove(board.Stream));
             Debug.Log($"[Mascot] XR screen: stream {board.Stream} ended boards={_boards.Count}");

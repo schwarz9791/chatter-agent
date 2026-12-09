@@ -710,5 +710,56 @@ namespace ChatterMascot.Tests
             Assert.That(XrBoardRules.ParseWindow("{\"width\":0,\"height\":800}"), Is.Null);
             Assert.That(XrBoardRules.ParseWindow("{\"width\":10,\"height\":8}").title, Is.EqualTo(""));
         }
+
+        [Test]
+        public void ParseWindowReadsTheIdAndTreatsAMissingOneAsUnknown()
+        {
+            Assert.That(XrBoardRules.ParseWindow("{\"id\":4294967295,\"width\":10,\"height\":8}").id, Is.EqualTo(4294967295L));
+            Assert.That(XrBoardRules.ParseWindow("{\"width\":10,\"height\":8}").id, Is.EqualTo(0L));
+        }
+
+        [Test]
+        public void ChooseWindowPointsPrefersRememberedThenSavedThenTheInitialSize()
+        {
+            var remembered = new Vector2Int(900, 700);
+            var saved = new Vector2Int(1000, 500);
+            Assert.That(XrBoardRules.ChooseWindowPoints(remembered, saved, 1.2f, 800, 600), Is.EqualTo(remembered));
+            Assert.That(XrBoardRules.ChooseWindowPoints(default, saved, 1.2f, 800, 600), Is.EqualTo(saved));
+            Assert.That(XrBoardRules.ChooseWindowPoints(default, default, 1.2f, 800, 600), Is.EqualTo(new Vector2Int(1280, 960)));
+        }
+
+        [Test]
+        public void ChooseWindowPointsClampsToTheLimits()
+        {
+            var size = XrBoardRules.ChooseWindowPoints(new Vector2Int(9000, 9000), default, 1.2f, 800, 600);
+            Assert.That(size, Is.EqualTo(new Vector2Int(XrBoardRules.MaxWindowWidthPoints, XrBoardRules.MaxWindowHeightPoints)));
+        }
+
+        [Test]
+        public void AppSizesRoundTrip()
+        {
+            var sizes = new System.Collections.Generic.Dictionary<string, Vector2Int>
+            {
+                ["Safari"] = new Vector2Int(1200, 800),
+                ["ターミナル"] = new Vector2Int(640, 480),
+            };
+            var parsed = XrAppSizes.Parse(XrAppSizes.Serialize(sizes));
+            Assert.That(parsed.Count, Is.EqualTo(2));
+            Assert.That(parsed["Safari"], Is.EqualTo(new Vector2Int(1200, 800)));
+            Assert.That(parsed["ターミナル"], Is.EqualTo(new Vector2Int(640, 480)));
+        }
+
+        [Test]
+        public void AppSizesParseNeverThrowsAndDropsBadEntries()
+        {
+            Assert.That(XrAppSizes.Parse(null), Is.Empty);
+            Assert.That(XrAppSizes.Parse(""), Is.Empty);
+            Assert.That(XrAppSizes.Parse("not json"), Is.Empty);
+            Assert.That(XrAppSizes.Parse("{}"), Is.Empty);
+            var parsed = XrAppSizes.Parse(
+                "{\"sizes\":[{\"app\":\"\",\"width\":1,\"height\":1},{\"app\":\"A\",\"width\":0,\"height\":5},{\"app\":\"B\",\"width\":3,\"height\":4}]}");
+            Assert.That(parsed.Count, Is.EqualTo(1));
+            Assert.That(parsed["B"], Is.EqualTo(new Vector2Int(3, 4)));
+        }
     }
 }

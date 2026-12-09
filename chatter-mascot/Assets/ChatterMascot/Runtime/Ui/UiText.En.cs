@@ -63,6 +63,7 @@ namespace ChatterMascot.Ui
         public override string XrClose => "Close";
 
         public override string XrShareHeading => "Choose an app to share";
+        public override string XrShareResume(int count) => count > 1 ? "Resume last shares (" + count + ")" : "Resume last shares";
         public override string XrShareBack => "Back";
         public override string XrShareLoading => "Loading…";
         public override string XrShareEmpty => "No windows to share";

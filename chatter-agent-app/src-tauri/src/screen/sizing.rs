@@ -90,6 +90,7 @@ pub(super) fn window_info(id: u32, pid: i32, fallback: (f64, f64)) -> wire::Wind
         .or_else(|| super::control::bounds(Target::Window { id, pid }).map(|r| (r.w, r.h)))
         .unwrap_or(fallback);
     wire::WindowInfo {
+        id,
         width: points(w),
         height: points(h),
         // 判定できない（別の Space にあるなど）ときは、変えられる側に倒す。戻ってくれば種別 16 で変えられる

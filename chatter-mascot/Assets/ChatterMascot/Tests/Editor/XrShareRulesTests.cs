@@ -142,5 +142,29 @@ namespace ChatterMascot.Tests
             Assert.That(XrMenuRules.PalmHitRadius, Is.LessThanOrEqualTo(XrMenuRules.PalmButtonSpacingMeters * 0.5f));
             Assert.That(XrMenuRules.PalmHitRadius, Is.LessThanOrEqualTo(XrMenuRules.InvokerHitRadiusMeters));
         }
+
+        private static ShareWindowList ListOf(params (long id, bool shared)[] windows)
+        {
+            var list = new ShareWindow[windows.Length];
+            for (var i = 0; i < windows.Length; i++) list[i] = new ShareWindow { id = windows[i].id, title = "", shared = windows[i].shared };
+            return new ShareWindowList { apps = new[] { new ShareApp { name = "A", windows = list } } };
+        }
+
+        [Test]
+        public void RestorableKeepsTheSnapshotOrderAndDropsGoneAndSharedWindows()
+        {
+            var list = ListOf((1, false), (2, true), (3, false), (5, false));
+            Assert.That(XrShareRules.Restorable(new long[] { 5, 4, 2, 1, 5 }, list), Is.EqualTo(new long[] { 5, 1 }));
+        }
+
+        [Test]
+        public void RestorableIsEmptyWithoutAListOrWhenDenied()
+        {
+            Assert.That(XrShareRules.Restorable(new long[] { 1 }, null), Is.Empty);
+            var denied = ListOf((1, false));
+            denied.denied = true;
+            Assert.That(XrShareRules.Restorable(new long[] { 1 }, denied), Is.Empty);
+            Assert.That(XrShareRules.Restorable(new long[0], ListOf((1, false))), Is.Empty);
+        }
     }
 }

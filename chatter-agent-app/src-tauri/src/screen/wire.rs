@@ -221,7 +221,7 @@ pub struct WindowInfo {
     pub held: bool,
     pub app: String,
     pub title: String,
-    /// 普通のウインドウか（ダイアログやパネルでない）。判定できないときは `true`。
+    /// 普通のウインドウか（ダイアログやパネルでない）。判定できないときは `false`。
     pub standard: bool,
 }
 

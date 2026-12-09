@@ -822,7 +822,7 @@ hello の `window`（ウインドウの共有のときだけ付く。ディス�
 | `held` | 種別 16 で決まった大きさを保っているか。共有を始めた後・元へ戻した後（繋ぎ直したときを含む）は、決まるまで `false` |
 | `app` | アプリの名前 |
 | `title` | ウインドウのタイトル。取れなければ空文字 |
-| `standard` | 普通のウインドウか（AX の subrole が `AXStandardWindow`）。ダイアログやパネルは `false`。判定できないときは `true` |
+| `standard` | 普通のウインドウか（AX の subrole が `AXStandardWindow`）。ダイアログやパネルは `false`。判定できないとき（シートのように AX のウインドウ一覧に出ないもの・別の Space にあるもの）も `false` |
 
 種別 16 の本文 `{"stream":N,"width":W,"height":H}` は、その番号のウインドウにしたい大きさ（ポイント）。
 

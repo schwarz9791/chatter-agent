@@ -719,6 +719,13 @@ namespace ChatterMascot.Tests
         }
 
         [Test]
+        public void ParseWindowReadsStandardAndTreatsAMissingOneAsFalse()
+        {
+            Assert.That(XrBoardRules.ParseWindow("{\"standard\":true,\"width\":10,\"height\":8}").standard, Is.True);
+            Assert.That(XrBoardRules.ParseWindow("{\"width\":10,\"height\":8}").standard, Is.False);
+        }
+
+        [Test]
         public void ChooseWindowPointsPrefersRememberedThenSavedThenTheInitialSize()
         {
             var remembered = new Vector2Int(900, 700);

@@ -98,6 +98,8 @@ pub(super) fn window_info(id: u32, pid: i32, fallback: (f64, f64)) -> wire::Wind
         held: false,
         app: app_name(pid),
         title: ax::title(pid, id).unwrap_or_default(),
+        // subrole を読めないときは、普通のウインドウとして扱う
+        standard: ax::subrole(pid, id).is_none_or(|r| r == "AXStandardWindow"),
     }
 }
 

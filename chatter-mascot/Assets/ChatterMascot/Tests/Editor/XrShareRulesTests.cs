@@ -150,21 +150,36 @@ namespace ChatterMascot.Tests
             return new ShareWindowList { apps = new[] { new ShareApp { name = "A", windows = list } } };
         }
 
+        private static (long, string)[] Snapshot(string app, params long[] ids)
+        {
+            var result = new (long, string)[ids.Length];
+            for (var i = 0; i < ids.Length; i++) result[i] = (ids[i], app);
+            return result;
+        }
+
         [Test]
         public void RestorableKeepsTheSnapshotOrderAndDropsGoneAndSharedWindows()
         {
             var list = ListOf((1, false), (2, true), (3, false), (5, false));
-            Assert.That(XrShareRules.Restorable(new long[] { 5, 4, 2, 1, 5 }, list), Is.EqualTo(new long[] { 5, 1 }));
+            Assert.That(XrShareRules.Restorable(Snapshot("A", 5, 4, 2, 1, 5), list), Is.EqualTo(new long[] { 5, 1 }));
+        }
+
+        [Test]
+        public void RestorableDropsAWindowThatNowSitsUnderAnotherApp()
+        {
+            var list = ListOf((1, false), (2, false));
+            var snapshot = new (long, string)[] { (2, "B"), (1, "A") };
+            Assert.That(XrShareRules.Restorable(snapshot, list), Is.EqualTo(new long[] { 1 }));
         }
 
         [Test]
         public void RestorableIsEmptyWithoutAListOrWhenDenied()
         {
-            Assert.That(XrShareRules.Restorable(new long[] { 1 }, null), Is.Empty);
+            Assert.That(XrShareRules.Restorable(Snapshot("A", 1), null), Is.Empty);
             var denied = ListOf((1, false));
             denied.denied = true;
-            Assert.That(XrShareRules.Restorable(new long[] { 1 }, denied), Is.Empty);
-            Assert.That(XrShareRules.Restorable(new long[0], ListOf((1, false))), Is.Empty);
+            Assert.That(XrShareRules.Restorable(Snapshot("A", 1), denied), Is.Empty);
+            Assert.That(XrShareRules.Restorable(Snapshot("A"), ListOf((1, false))), Is.Empty);
         }
     }
 }

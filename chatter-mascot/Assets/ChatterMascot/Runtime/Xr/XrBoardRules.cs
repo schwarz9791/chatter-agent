@@ -41,6 +41,10 @@ namespace ChatterMascot.Xr
         public int height;
         public bool resizable;
         public bool held;
+
+        /// <summary>通常のウインドウ（ダイアログやパネルでない）。送らない古いホストは false。</summary>
+        public bool standard;
+
         public string app;
         public string title;
     }

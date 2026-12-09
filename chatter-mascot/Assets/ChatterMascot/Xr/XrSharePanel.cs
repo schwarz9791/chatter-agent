@@ -99,7 +99,7 @@ namespace ChatterMascot.Xr
         private ShareLink _link;
         private int _version = -1;
         private ShareWindowList _list;
-        private IReadOnlyList<long> _lastShares = new long[0];
+        private IReadOnlyList<(long Id, string App)> _lastShares = new (long, string)[0];
         private readonly List<Sprite> _icons = new List<Sprite>();
 
         /// <summary>ウインドウの一覧を出しているアプリ。アプリの一覧なら -1。</summary>
@@ -127,11 +127,10 @@ namespace ChatterMascot.Xr
         private Row _hoverRow;
         private int _hoverCell = -1;
 
-        public void Open(Transform userCamera, UiText text, IReadOnlyList<long> lastShares)
+        public void Open(Transform userCamera, UiText text)
         {
             EnsureBuilt();
             _text = text;
-            _lastShares = lastShares;
             _link = ShareLink.Disconnected;
             _version = -1;
 
@@ -146,7 +145,7 @@ namespace ChatterMascot.Xr
         /// <paramref name="readList"/> は版が変わったときだけ呼ぶ。
         /// </summary>
         public void Refresh(
-            ShareLink link, int version, int boardsAppeared, float now, Func<string> readList, IReadOnlyList<long> lastShares)
+            ShareLink link, int version, int boardsAppeared, float now, Func<string> readList, IReadOnlyList<(long Id, string App)> lastShares)
         {
             if (!IsOpen) return;
             _lastShares = lastShares;
@@ -428,7 +427,7 @@ namespace ChatterMascot.Xr
             else if (windowsOf != null) y = BuildWindows(windowsOf, y);
             else
             {
-                if (!opening && _link != ShareLink.Sharing)
+                if (_link != ShareLink.Sharing)
                 {
                     var restorable = XrShareRules.Restorable(_lastShares, _list);
                     if (restorable.Length > 0) y = BuildRow(_text.XrShareResume(restorable.Length), y, RowColor, () => Resume(restorable));

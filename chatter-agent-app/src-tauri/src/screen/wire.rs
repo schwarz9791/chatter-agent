@@ -221,6 +221,8 @@ pub struct WindowInfo {
     pub held: bool,
     pub app: String,
     pub title: String,
+    /// 普通のウインドウか（ダイアログやパネルでない）。判定できないときは `true`。
+    pub standard: bool,
 }
 
 pub fn hello_json(stream: u32, width: u32, height: u32, window: Option<&WindowInfo>) -> String {
@@ -234,6 +236,7 @@ pub fn hello_json(stream: u32, width: u32, height: u32, window: Option<&WindowIn
             "held": w.held,
             "app": w.app,
             "title": w.title,
+            "standard": w.standard,
         });
     }
     hello.to_string()
@@ -725,6 +728,7 @@ mod tests {
             held: false,
             app: "Safari".into(),
             title: "a \"quoted\" \\ title".into(),
+            standard: false,
         };
         let hello = hello_json(3, 1920, 1200, Some(&info));
         let v: serde_json::Value = serde_json::from_str(&hello).unwrap();
@@ -732,6 +736,7 @@ mod tests {
         assert_eq!(v["window"]["width"], 1280);
         assert_eq!(v["window"]["resizable"], true);
         assert_eq!(v["window"]["held"], false);
+        assert_eq!(v["window"]["standard"], false);
         assert_eq!(v["window"]["app"], "Safari");
         assert_eq!(v["window"]["title"], "a \"quoted\" \\ title");
         assert_eq!(v["width"], 1920);

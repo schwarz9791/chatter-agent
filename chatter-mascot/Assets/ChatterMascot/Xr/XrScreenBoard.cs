@@ -60,6 +60,9 @@ namespace ChatterMascot.Xr
         private float _longSide;
         private bool _hasPose;
 
+        // 繋ぎ直しで番号ごとの表から戻った板。長辺はその表から来ている
+        private readonly bool _reconnected;
+
         // 映像の縦横比（高さ / 幅）。解像度が変わると変わる
         private float _aspect = 1f;
 
@@ -85,8 +88,9 @@ namespace ChatterMascot.Xr
         private int _order;
 
         internal XrScreenBoard(int stream, XROrigin origin, XrScreenLink owner, int order, float longSide,
-            bool hasPose, Vector3 position, Quaternion rotation)
+            bool hasPose, Vector3 position, Quaternion rotation, bool reconnected)
         {
+            _reconnected = reconnected;
             Stream = stream;
             _origin = origin;
             _owner = owner;
@@ -143,9 +147,21 @@ namespace ChatterMascot.Xr
             }
         }
 
-        /// <summary>大きさを変えられるウインドウの確定した大きさ（ポイント）。無ければ 0。つまんでいる間はつまむ前の大きさ。</summary>
-        internal Vector2Int WindowPoints =>
-            _windowBoard.HasValue ? XrBoardRules.PointsFromMeters(_resizingWindow ? _sizeAtGrab : _windowBoard.Value) : default;
+        /// <summary>共有しているウインドウのアプリ名。</summary>
+        internal string WindowApp =>
+#if UNITY_ANDROID && !UNITY_EDITOR
+            _window != null ? _window.app : "";
+#else
+            "";
+#endif
+
+        /// <summary>hello を受けて、それがウインドウの共有でなかった（ディスプレイの共有）か。</summary>
+        internal bool IsDisplayShare =>
+#if UNITY_ANDROID && !UNITY_EDITOR
+            _helloSeen && _window == null;
+#else
+            false;
+#endif
 
         /// <summary>姿勢が決まっているときだけ true。</summary>
         public bool TryGetPose(out Vector3 position, out Quaternion rotation)
@@ -381,6 +397,9 @@ namespace ChatterMascot.Xr
         // ウインドウ ID で覚えた長辺・姿勢の引き当ては、板の最初の hello で 1 回だけ行う（作り直しでは繰り返さない）
         private bool _memoryApplied;
 
+        // 最初の hello を受けたか
+        private bool _helloSeen;
+
         // 返事の hello で解像度が変わり、新しい映像が描かれるまで。板の作り直しの間に、古い映像や空の板を見せない
         private bool _awaitingFrame;
         private float _awaitingFrameUntil;
@@ -501,11 +520,16 @@ namespace ChatterMascot.Xr
             _awaitingSize = false;
             _awaitingFrame = false;
             _window = info;
+            if (!_helloSeen)
+            {
+                _helloSeen = true;
+                if (info == null && !_reconnected) _longSide = _owner.DisplayLongSide;
+            }
             if (info != null && info.id > 0 && !_memoryApplied)
             {
                 _memoryApplied = true;
                 var restore = _owner.ConsumeRestore(info.id);
-                if (_owner.TryRecall(info.id, out var memory))
+                if (_owner.TryRecall(info, out var memory))
                 {
                     if (memory.LongSide > 0f) _longSide = memory.LongSide;
                     if (restore && memory.HasPose)

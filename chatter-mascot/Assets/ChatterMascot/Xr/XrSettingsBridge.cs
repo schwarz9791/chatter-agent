@@ -417,7 +417,7 @@ namespace ChatterMascot.Xr
         {
             _panel.Close();
             _screens.RequestWindowList(true);
-            _sharePanel.Open(_origin.Camera.transform, _context.Text, _screens.LastShares);
+            _sharePanel.Open(_origin.Camera.transform, _context.Text);
         }
 
         private void OnSharePanelClosed()
@@ -817,6 +817,7 @@ namespace ChatterMascot.Xr
             RescaleTo(next.XrHeight);
             _grab.ResetPosition();
             XrScreenLink.ForgetMac();
+            _screens.ForgetSizes();
 
             Refresh();
         }

@@ -51,7 +51,7 @@ namespace ChatterMascot.Tests
         [Test]
         public void ChoiceValuesExistInTheirChoices()
         {
-            foreach (var spec in XrLayouts().SelectMany(l => l).Where(s => s.Kind == SettingKind.Choice))
+            foreach (var spec in XrLayouts().SelectMany(l => l).Where(s => s.Kind == SettingKind.Choice || s.Kind == SettingKind.Slider))
             {
                 if (spec.Choices.Count == 0) continue;
                 Assert.That(spec.Choices.Select(c => c.Value), Contains.Item(spec.Value), spec.Key);
@@ -377,7 +377,7 @@ namespace ChatterMascot.Tests
 
         private static bool IsPressable(SettingSpec spec)
         {
-            return spec.Kind == SettingKind.Bool || spec.Kind == SettingKind.Choice
+            return spec.Kind == SettingKind.Bool || spec.Kind == SettingKind.Choice || spec.Kind == SettingKind.Slider
                 || spec.Kind == SettingKind.Button || spec.Kind == SettingKind.Pin;
         }
 
@@ -768,13 +768,24 @@ namespace ChatterMascot.Tests
             Assert.That(spec.Label, Is.Empty);
         }
 
+        /// <summary>段のある値はスライダーで出し、選べるスライダーは段を 2 つ以上持つ</summary>
+        [Test]
+        public void XrSteppedValuesAreSlidersWithSteps()
+        {
+            var sliders = XrLayouts().SelectMany(l => l).Where(s => s.Kind == SettingKind.Slider).ToList();
+            Assert.That(sliders.Select(s => s.Key), Does.Contain(SettingKeys.Volume));
+            Assert.That(sliders.Select(s => s.Key), Does.Contain(SettingKeys.XrHeight));
+            Assert.That(sliders.Select(s => s.Key), Does.Contain(SettingKeys.XrScreenScale));
+            foreach (var spec in sliders.Where(s => s.Enabled)) Assert.That(spec.Choices.Count, Is.GreaterThan(1), spec.Key);
+        }
+
         [Test]
         public void XrChoiceValuesExistInTheirChoices()
         {
             var context = XrContext();
             context.Settings = MascotSettings.Defaults.WithXrHeight(999f); // 実寸へクランプされる側
 
-            foreach (var spec in SettingsSchema.BuildXr(context).Where(s => s.Kind == SettingKind.Choice))
+            foreach (var spec in SettingsSchema.BuildXr(context).Where(s => s.Kind == SettingKind.Choice || s.Kind == SettingKind.Slider))
             {
                 if (spec.Choices.Count == 0) continue;
                 Assert.That(spec.Choices.Select(c => c.Value), Contains.Item(spec.Value), spec.Key);

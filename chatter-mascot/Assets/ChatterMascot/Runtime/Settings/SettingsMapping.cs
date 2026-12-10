@@ -22,7 +22,7 @@ namespace ChatterMascot.Settings
 
         /// <summary>
         /// 音量の範囲と刻み。<b>0.0〜1.0</b>（画面には <b>0〜100%</b> で出る。
-        /// → <see cref="SettingDisplay.Percent"/>）。
+        /// → <see cref="VolumeChoices"/>）。
         ///
         /// ★★ <b>1.0 より上へ戻さないこと。</b> 1.0 超えが効くのは macOS
         ///   （<c>afplay -v</c>）だけで、Android の <see cref="UnityEngine.AudioSource.volume"/> は

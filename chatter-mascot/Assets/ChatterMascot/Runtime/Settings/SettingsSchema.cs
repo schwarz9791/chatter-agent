@@ -118,14 +118,14 @@ namespace ChatterMascot.Settings
             items.Add(SettingSpec.Tab(text.XrTabMascot));
             items.Add(SettingSpec.Section(text.SectionAudio));
             items.Add(SettingSpec.Bool(SettingKeys.Mute, text.Mute, settings.Muted));
-            items.Add(SettingSpec.Choice(
+            items.Add(SettingSpec.Slider(
                 SettingKeys.Volume, text.Volume,
                 SettingsMapping.Format(SettingsMapping.RoundToStep(settings.Volume, SettingsMapping.VolumeStep)),
                 SettingsMapping.VolumeChoices()));
 
             // ★ 「大きさ」だけでは何の大きさか読めないので、見出しで対象を示す
             items.Add(SettingSpec.Section(text.SectionModel));
-            items.Add(BuildXrHeightChoice(c, settings));
+            items.Add(BuildXrHeightSlider(c, settings));
 
             items.Add(SettingSpec.Section(text.SectionMotion));
             AddMotionPreview(items, c, settings);
@@ -163,7 +163,7 @@ namespace ChatterMascot.Settings
             if (c.XrDimmingSupported || c.XrPlanesAvailable) items.Add(SettingSpec.Section(text.SectionRoom));
             if (c.XrDimmingSupported)
             {
-                items.Add(SettingSpec.Choice(
+                items.Add(SettingSpec.Slider(
                     SettingKeys.XrDimming, text.XrDimming,
                     SettingsMapping.Format(settings.XrDimming), SettingsMapping.XrDimmingChoices()));
             }
@@ -191,7 +191,7 @@ namespace ChatterMascot.Settings
                     note: c.ShareLink == ShareLink.Sharing ? text.XrShareStopNote
                         : c.ShareLink == ShareLink.Connected ? text.XrShareStartNote
                         : text.XrShareOfflineNote));
-                items.Add(SettingSpec.Choice(
+                items.Add(SettingSpec.Slider(
                     SettingKeys.XrScreenScale, text.XrScreenScale,
                     SettingsMapping.Format(SettingsMapping.RoundToStep(settings.XrScreenScale, SettingsMapping.XrScreenScaleStep)),
                     SettingsMapping.XrScreenScaleChoices()));
@@ -285,17 +285,17 @@ namespace ChatterMascot.Settings
         /// （モデルの実寸がまだ分からない）間は選べない——段を実寸から作る
         /// <see cref="SettingsMapping.XrHeightSteps"/> はモデルを読み込んでからでないと呼べない。
         /// </summary>
-        private static SettingSpec BuildXrHeightChoice(SettingsContext c, MascotSettings settings)
+        private static SettingSpec BuildXrHeightSlider(SettingsContext c, MascotSettings settings)
         {
             var choices = c.XrHeightChoices;
             if (choices == null)
             {
-                return SettingSpec.Choice(
+                return SettingSpec.Slider(
                     SettingKeys.XrHeight, c.Text.Size, "", null,
                     enabled: false, note: c.Text.XrLoadingModel);
             }
 
-            return SettingSpec.Choice(
+            return SettingSpec.Slider(
                 SettingKeys.XrHeight, c.Text.Size, SnappedXrHeightValue(choices, settings.XrHeight), choices);
         }
 

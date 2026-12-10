@@ -65,6 +65,22 @@ namespace ChatterMascot.Xr
             (RowContentWidthPixels - SidePaddingPixels * 2f - PinBoxGapPixels * (PinColumns - 1)) / PinColumns;
         private const float PinDigitFontSize = 44f;
 
+        // ── 段のスライダー（上の段がラベルと値、下の段が溝） ──────────────
+        // ★ 溝を含む下の段の全体（行の幅いっぱい × SliderTrackStageHeightPixels）が当たり判定の帯。
+        //   溝の見た目（SliderGrooveHeightPixels）よりずっと広く、つまみやすさを優先する。
+        private const float SliderLabelHeightPixels = 32f;
+        private const float SliderTrackStageHeightPixels = 40f;
+        private const float SliderRowHeightPixels = SliderLabelHeightPixels + SliderTrackStageHeightPixels;
+        private const float SliderGrooveHeightPixels = 8f;
+        private const float SliderThumbWidthPixels = 20f;
+        private const float SliderThumbHeightPixels = 28f;
+        private const float SliderTickWidthPixels = 3f;
+        private const float SliderTickHeightPixels = 14f;
+
+        /// <summary>段の位置の範囲（行のローカル x）。つまみが行からはみ出さないよう、両端はつまみの半幅だけ内側。</summary>
+        private const float SliderTrackLeft = SidePaddingPixels + SliderThumbWidthPixels / 2f;
+        private const float SliderTrackRight = RowContentWidthPixels - SliderTrackLeft;
+
         private const float LabelFontSize = 22f;
         private const float ValueFontSize = 22f;
         private const float NoteFontSize = 15f;
@@ -84,6 +100,13 @@ namespace ChatterMascot.Xr
         private static readonly Color PinBoxColor = new Color(1f, 1f, 1f, 0.12f);
         private static readonly Color CloseRowColor = new Color(1f, 1f, 1f, 0.1f);
         private static readonly Color TabSelectedColor = new Color(0.75f, 0.82f, 1f, 0.3f);
+
+        private static readonly Color SliderGrooveColor = new Color(1f, 1f, 1f, 0.18f);
+        private static readonly Color SliderTickColor = new Color(1f, 1f, 1f, 0.45f);
+        private static readonly Color SliderFillColor = new Color(0.75f, 0.82f, 1f, 0.55f);
+
+        /// <summary>選べないスライダーの部品の濃さ（アルファへの係数）。</summary>
+        private const float SliderDisabledAlpha = 0.4f;
 
         /// <summary>タブどうしの間隔。</summary>
         private const float TabGapPixels = 6f;
@@ -105,6 +128,12 @@ namespace ChatterMascot.Xr
             /// <summary>Choice だけが持つ ‹ / › の表示。<c>Bool</c> / <c>Button</c> では null。</summary>
             public Text ChoicePrev;
             public Text ChoiceNext;
+
+            /// <summary>Slider だけが持つ溝まわりの表示。それ以外では null。</summary>
+            public Image SliderGroove;
+            public Image SliderFill;
+            public Image[] SliderTicks;
+            public Image SliderThumb;
 
             /// <summary>Pin だけが持つ列ごとの表示。それ以外では null。</summary>
             public Text[] PinUp;
@@ -135,6 +164,7 @@ namespace ChatterMascot.Xr
             None,
             ToggleBool,
             Choice,
+            Slider,
             Press,
             Pin,
         }
@@ -193,6 +223,15 @@ namespace ChatterMascot.Xr
 
         private bool _built;
 
+        /// <summary>
+        /// つまんで動かしているスライダーの項目キー。動かしていなければ null。
+        /// ★ <see cref="Row"/> の参照ではなくキーで持つ。ドラッグ中に行が作り直されても引き直して続けるため。
+        /// </summary>
+        private string _dragKey;
+
+        /// <summary>ドラッグ中に最後に通知した値。同じ段の間は通知しない。</summary>
+        private string _dragValue;
+
         private XrPanelPlacement _placement;
 
         public void Open(Transform userCamera, string closeLabel, IReadOnlyList<SettingSpec> items)
@@ -218,6 +257,7 @@ namespace ChatterMascot.Xr
             if (!IsOpen) return;
 
             IsOpen = false;
+            EndDrag();
             ClearHover();
             gameObject.SetActive(false);
 
@@ -231,6 +271,9 @@ namespace ChatterMascot.Xr
         public bool TryHover(Ray ray)
         {
             if (!IsOpen) return false;
+
+            // ★ ドラッグ中はハイライトをその行に保ち、ほかの行へ移さない
+            if (_dragKey != null) return true;
 
             if (!TryLocalPoint(ray, out var local, out _))
             {
@@ -257,8 +300,11 @@ namespace ChatterMascot.Xr
         /// </summary>
         /// <returns>レイがパネルの矩形の中に入っていたか（当たっていれば、具体的な操作が無くても
         /// <b>true</b>——呼び出し側はこれでつまみをパネルへ吸わせ、キャラの掴みへ流さない）。</returns>
-        public bool TryPress(Ray ray)
+        /// <param name="dragStarted">スライダーのドラッグを始めたか。true の間、呼び出し側は離すまで
+        /// <see cref="Drag"/> を渡し、離したら <see cref="EndDrag"/> を呼ぶ。</param>
+        public bool TryPress(Ray ray, out bool dragStarted)
         {
+            dragStarted = false;
             if (!IsOpen) return false;
             if (!TryLocalPoint(ray, out var local, out _)) return false;
 
@@ -278,9 +324,80 @@ namespace ChatterMascot.Xr
 
             if (_hoveredRow != null && _hoveredRow.Interactive)
             {
+                if (RowActionFor(_hoveredRow.Spec) == RowAction.Slider)
+                {
+                    dragStarted = BeginDrag(_hoveredRow, local);
+                    return true;
+                }
                 Invoke(_hoveredRow, _hoveredIsNext, _hoveredColumn);
             }
             return true;
+        }
+
+        // ── スライダーのドラッグ ───────────────────────────────
+
+        /// <summary>
+        /// 溝の帯の中でつまんだときだけ、その x の段へ飛んでドラッグを始める。
+        /// ★ 帯の外（ラベルの段）では値を変えない。ラベルをつまんだだけで値が動くのを防ぐ。
+        /// </summary>
+        private bool BeginDrag(Row row, Vector2 panelLocal)
+        {
+            TryRowLocalPoint(row.Rect, panelLocal, out var rowLocal);
+            if (-rowLocal.y < SliderLabelHeightPixels) return false;
+
+            _dragKey = row.Spec.Key;
+            _dragValue = row.Spec.Value;
+            Debug.Log($"[Mascot] XR settings: slider drag started key={_dragKey} value={_dragValue}");
+            ApplyDragX(row, rowLocal.x);
+            return true;
+        }
+
+        /// <summary>
+        /// つまんでいる間、毎フレーム呼ぶ。レイをパネルの<b>平面</b>へ投影した x だけを見るので、
+        /// 矩形の外（上下）へ外れても続く。溝の端で止まる。
+        /// </summary>
+        public void Drag(Ray ray)
+        {
+            if (_dragKey == null || !IsOpen) return;
+
+            var row = FindSliderRow(_dragKey);
+            if (row == null) return;
+            if (!_placement.TryPlanePoint(ray, out var local, out _)) return;
+
+            TryRowLocalPoint(row.Rect, local, out var rowLocal);
+            ApplyDragX(row, rowLocal.x);
+        }
+
+        /// <summary>つまみを離した（または追跡が外れた）。ドラッグ中でなければ何もしない。</summary>
+        public void EndDrag()
+        {
+            if (_dragKey == null) return;
+
+            Debug.Log($"[Mascot] XR settings: slider drag ended key={_dragKey} value={_dragValue}");
+            _dragKey = null;
+            _dragValue = null;
+        }
+
+        private void ApplyDragX(Row row, float rowX)
+        {
+            var choices = row.Spec.Choices;
+            var index = XrSliderRules.NearestStep(rowX, SliderTrackLeft, SliderTrackRight, choices.Count);
+            if (index < 0) return;
+
+            var value = choices[index].Value;
+            if (value == _dragValue) return;
+
+            _dragValue = value;
+            Raise(row.Spec.Key, value);
+        }
+
+        private Row FindSliderRow(string key)
+        {
+            foreach (var row in _rows)
+            {
+                if (row.Spec.Kind == SettingKind.Slider && row.Spec.Key == key) return row;
+            }
+            return null;
         }
 
         // ── 置き場所 ───────────────────────────────────────────
@@ -398,8 +515,17 @@ namespace ChatterMascot.Xr
 
         private static float PinBoxLeft(int column) => SidePaddingPixels + column * (PinBoxWidthPixels + PinBoxGapPixels);
 
-        /// <summary>ホバーの表示を消す。どの入力もパネルに当てていないフレームに呼ぶ。</summary>
+        /// <summary>
+        /// ホバーの表示を消す。どの入力もパネルに当てていないフレームに呼ぶ。
+        /// ★ ドラッグ中は消さない（つまんだままレイが外れても、動かしている行を見失わせない）。
+        /// </summary>
         public void ClearHover()
+        {
+            if (_dragKey != null) return;
+            ClearHoverNow();
+        }
+
+        private void ClearHoverNow()
         {
             if (_hoveredRow != null)
             {
@@ -479,6 +605,7 @@ namespace ChatterMascot.Xr
             {
                 case SettingKind.Bool: return RowAction.ToggleBool;
                 case SettingKind.Choice: return spec.Choices.Count > 1 ? RowAction.Choice : RowAction.None;
+                case SettingKind.Slider: return spec.Choices.Count > 1 ? RowAction.Slider : RowAction.None;
                 case SettingKind.Button: return RowAction.Press;
                 case SettingKind.Pin: return RowAction.Pin;
                 default: return RowAction.None;
@@ -578,7 +705,7 @@ namespace ChatterMascot.Xr
             }
 
             _layoutSignature = signature;
-            ClearHover();
+            ClearHoverNow();
             _selectedTabIndex = selected;
             foreach (var rect in _builtRects) Destroy(rect.gameObject);
             _builtRects.Clear();
@@ -594,6 +721,7 @@ namespace ChatterMascot.Xr
 
             var top = y;
             foreach (var spec in visible) y = BuildRow(spec, y);
+            RestoreDragHover();
 
             // ★ フッターは一番高いタブの下に置く。低いタブでもパネルの下端に寄る
             var bottom = BuildFooters(footers, top - contentHeight);
@@ -605,6 +733,20 @@ namespace ChatterMascot.Xr
             //   タブのページと同じ縮尺にそろえる
             _placement.ScaleHeight = hasTabs ? 0f : _tabbedPanelHeight;
             _placement.Fit();
+        }
+
+        /// <summary>行を作り直してもドラッグを続けるため、動かしている行のハイライトを付け直す。</summary>
+        private void RestoreDragHover()
+        {
+            if (_dragKey == null) return;
+
+            var row = FindSliderRow(_dragKey);
+            if (row == null) return;
+
+            _hoveredRow = row;
+            _hoveredIsNext = false;
+            _hoveredColumn = -1;
+            row.Background.color = RowHoverColor;
         }
 
         private static List<SettingSpec> Footers(IReadOnlyList<SettingSpec> items)
@@ -692,7 +834,9 @@ namespace ChatterMascot.Xr
                 // ★ Section はキーを持たないのでラベルで区別する
                 // ★ note の有無も構成に含める。無→有の変化を「同じ構成」とみなすと、
                 //   後から付いた note を作り直さない UpdateRows が拾えず捨てられる
-                parts[i] = spec.Kind + ":" + (spec.Key ?? spec.Label) + (string.IsNullOrEmpty(spec.Note) ? "" : ":note");
+                parts[i] = spec.Kind + ":" + (spec.Key ?? spec.Label) + (string.IsNullOrEmpty(spec.Note) ? "" : ":note")
+                    // ★ 目盛りの数は作り直さないと変えられない（大きさの段はモデルを読んでから決まる）
+                    + (spec.Kind == SettingKind.Slider ? ":steps" + spec.Choices.Count : "");
             }
 
             // ★ 見えていないタブの構成が変わると高さが変わるので、高さも含める
@@ -723,8 +867,18 @@ namespace ChatterMascot.Xr
 
             if (!IsRowKind(spec)) return 0f;
 
-            var rowHeight = spec.Kind == SettingKind.Pin ? PinRowHeightPixels : RowHeightPixels;
+            var rowHeight = RowHeightOf(spec);
             return rowHeight + (hasNote ? NoteHeightPixels : 0f) + RowSpacingPixels;
+        }
+
+        private static float RowHeightOf(SettingSpec spec)
+        {
+            switch (spec.Kind)
+            {
+                case SettingKind.Pin: return PinRowHeightPixels;
+                case SettingKind.Slider: return SliderRowHeightPixels;
+                default: return RowHeightPixels;
+            }
         }
 
         /// <returns>次の行の開始 y（上端。負方向へ積む）。</returns>
@@ -759,7 +913,7 @@ namespace ChatterMascot.Xr
                 return next;
             }
 
-            var rowHeight = spec.Kind == SettingKind.Pin ? PinRowHeightPixels : RowHeightPixels;
+            var rowHeight = RowHeightOf(spec);
             var rowRect = NewChild(y, rowHeight);
             _builtRects.Add(rowRect);
             // ★ Info は背景を出さない（押せる行と見分けるため）
@@ -777,8 +931,36 @@ namespace ChatterMascot.Xr
             Text[] pinUp = null;
             Text[] pinDigit = null;
             Text[] pinDown = null;
+            Image sliderGroove = null;
+            Image sliderFill = null;
+            Image[] sliderTicks = null;
+            Image sliderThumb = null;
 
-            if (spec.Kind == SettingKind.Pin)
+            if (spec.Kind == SettingKind.Slider)
+            {
+                var trackFraction = SliderTrackStageHeightPixels / rowHeight;
+                label = BuildText(rowRect, new Vector2(0f, trackFraction), new Vector2(ValueColumnStart, 1f),
+                    TextAnchor.MiddleLeft, LabelFontSize, LabelColor);
+                label.text = spec.Label;
+                label.rectTransform.offsetMin = new Vector2(SidePaddingPixels, label.rectTransform.offsetMin.y);
+
+                value = BuildText(rowRect, new Vector2(ValueColumnStart, trackFraction), Vector2.one,
+                    TextAnchor.MiddleRight, ValueFontSize, LabelColor);
+                value.rectTransform.offsetMax = new Vector2(-SidePaddingPixels, value.rectTransform.offsetMax.y);
+
+                // ★ 描く順が重なり順（溝 → 塗り → 目盛り → つまみ）
+                sliderGroove = NewSliderPart(rowRect, SliderTrackLeft, SliderTrackRight - SliderTrackLeft, SliderGrooveHeightPixels, 0f);
+                sliderFill = NewSliderPart(rowRect, SliderTrackLeft, 0f, SliderGrooveHeightPixels, 0f);
+                var count = spec.Choices.Count;
+                sliderTicks = new Image[count];
+                for (var i = 0; i < count; i++)
+                {
+                    var x = XrSliderRules.StepX(i, SliderTrackLeft, SliderTrackRight, count);
+                    sliderTicks[i] = NewSliderPart(rowRect, x, SliderTickWidthPixels, SliderTickHeightPixels, 0.5f);
+                }
+                sliderThumb = NewSliderPart(rowRect, SliderTrackLeft, SliderThumbWidthPixels, SliderThumbHeightPixels, 0.5f);
+            }
+            else if (spec.Kind == SettingKind.Pin)
             {
                 label = BuildText(rowRect, new Vector2(0f, 1f - PinLabelHeightPixels / rowHeight), Vector2.one,
                     TextAnchor.MiddleLeft, LabelFontSize, LabelColor);
@@ -860,6 +1042,10 @@ namespace ChatterMascot.Xr
                 PinUp = pinUp,
                 PinDigit = pinDigit,
                 PinDown = pinDown,
+                SliderGroove = sliderGroove,
+                SliderFill = sliderFill,
+                SliderTicks = sliderTicks,
+                SliderThumb = sliderThumb,
                 Note = note,
                 NoteRect = noteRect,
                 Interactive = spec.Enabled && RowActionFor(spec) != RowAction.None,
@@ -867,6 +1053,23 @@ namespace ChatterMascot.Xr
             _rows.Add(row);
             ApplyRowValues(row);
             return next;
+        }
+
+        /// <summary>
+        /// スライダーの溝の段に、矩形を 1 つ置く。<paramref name="x"/> は行のローカル x、
+        /// <paramref name="pivotX"/> が 0 なら左端、0.5 なら中心がそこに来る。
+        /// </summary>
+        private static Image NewSliderPart(RectTransform rowRect, float x, float width, float height, float pivotX)
+        {
+            var go = new GameObject("SliderPart", typeof(RectTransform));
+            var rect = (RectTransform)go.transform;
+            rect.SetParent(rowRect, false);
+            rect.anchorMin = new Vector2(0f, 1f);
+            rect.anchorMax = new Vector2(0f, 1f);
+            rect.pivot = new Vector2(pivotX, 0.5f);
+            rect.sizeDelta = new Vector2(width, height);
+            rect.anchoredPosition = new Vector2(x, -(SliderLabelHeightPixels + SliderTrackStageHeightPixels / 2f));
+            return go.AddComponent<Image>();
         }
 
         /// <summary>行の矩形の中に、列 <paramref name="column"/> の箱（▲・数字・▼）を作る。</summary>
@@ -892,7 +1095,7 @@ namespace ChatterMascot.Xr
 
         private static bool IsRowKind(SettingSpec spec)
         {
-            return spec.Kind == SettingKind.Bool || spec.Kind == SettingKind.Choice
+            return spec.Kind == SettingKind.Bool || spec.Kind == SettingKind.Choice || spec.Kind == SettingKind.Slider
                 || spec.Kind == SettingKind.Button || spec.Kind == SettingKind.Pin
                 || spec.Kind == SettingKind.Info;
         }
@@ -949,6 +1152,8 @@ namespace ChatterMascot.Xr
                 }
             }
 
+            if (row.SliderThumb != null) ApplySliderValues(row);
+
             if (row.PinDigit != null)
             {
                 for (var i = 0; i < PinColumns; i++) row.PinDigit[i].text = SettingsSchema.PinDigitAt(spec.Value, i);
@@ -963,7 +1168,40 @@ namespace ChatterMascot.Xr
             if (row.NoteRect != null) row.NoteRect.gameObject.SetActive(!string.IsNullOrEmpty(spec.Note));
         }
 
-        /// <summary>Bool は ON/OFF、Choice は値ラベルだけ（‹ › は別の Text）、Info は値そのまま、Button は値を持たない。</summary>
+        /// <summary>つまみと塗りを今の値の段へ置き、選べないときは薄くする。</summary>
+        private static void ApplySliderValues(Row row)
+        {
+            var spec = row.Spec;
+            var count = spec.Choices.Count;
+            var index = 0;
+            for (var i = 0; i < count; i++)
+            {
+                if (spec.Choices[i].Value == spec.Value)
+                {
+                    index = i;
+                    break;
+                }
+            }
+
+            var x = XrSliderRules.StepX(index, SliderTrackLeft, SliderTrackRight, count);
+            var thumb = row.SliderThumb.rectTransform;
+            thumb.anchoredPosition = new Vector2(x, thumb.anchoredPosition.y);
+            row.SliderFill.rectTransform.sizeDelta = new Vector2(x - SliderTrackLeft, SliderGrooveHeightPixels);
+
+            // ★ 段が無い（大きさを読み込み中）間は、つまみも塗りも出さない
+            row.SliderThumb.gameObject.SetActive(count > 0);
+            row.SliderFill.gameObject.SetActive(count > 0);
+
+            var alpha = row.Spec.Enabled && count > 1 ? 1f : SliderDisabledAlpha;
+            row.SliderGroove.color = Faded(SliderGrooveColor, alpha);
+            row.SliderFill.color = Faded(SliderFillColor, alpha);
+            row.SliderThumb.color = Faded(ChoiceActiveArrowColor, alpha);
+            foreach (var tick in row.SliderTicks) tick.color = Faded(SliderTickColor, alpha);
+        }
+
+        private static Color Faded(Color color, float alpha) => new Color(color.r, color.g, color.b, color.a * alpha);
+
+        /// <summary>Bool は ON/OFF、Choice と Slider は値ラベルだけ（‹ › は別の Text）、Info は値そのまま、Button は値を持たない。</summary>
         private static string DisplayValue(SettingSpec spec)
         {
             switch (spec.Kind)
@@ -972,6 +1210,7 @@ namespace ChatterMascot.Xr
                     return spec.Value == "true" ? "ON" : "OFF";
 
                 case SettingKind.Choice:
+                case SettingKind.Slider:
                     return LabelOf(spec);
 
                 case SettingKind.Info:

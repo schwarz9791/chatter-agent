@@ -179,7 +179,7 @@ namespace ChatterMascot
 
         /// <summary>
         /// 再生音量（<b>0.0〜1.0</b>。既定 1.0）。ChatterAgent が設定ファイルへ書き、次の発話から効く。
-        /// 画面には 0〜100% で出る（→ <c>Settings.SettingDisplay.Percent</c>）。
+        /// 画面には 0〜100% で出る（→ <c>Settings.SettingsMapping.VolumeChoices</c>）。
         ///
         /// ★★ <b>ミュートの代わりにしないこと。</b> <c>0</c> にしても
         ///   <c>afplay</c> のプロセスは起動し、実時間ぶん走る。ミュートは

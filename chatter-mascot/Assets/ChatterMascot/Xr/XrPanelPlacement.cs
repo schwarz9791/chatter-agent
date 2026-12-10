@@ -109,9 +109,11 @@ namespace ChatterMascot.Xr
         //   pivot・anchor の解釈を自分で追わなくても、実際の Transform 階層がそのまま答えになる。
 
         /// <summary>
-        /// レイとパネル平面の交点を、パネル自身のローカル座標とワールド座標で返す。矩形の外なら false。
+        /// レイとパネル平面の交点を、矩形の内外を問わずパネル自身のローカル座標とワールド座標で返す。
+        /// 平面と交わらない（平行・背面）なら false。
+        /// ★ つまんだまま矩形の外へ外れても続ける操作（スライダーのドラッグ）が使う。
         /// </summary>
-        public bool TryLocalPoint(Ray ray, out Vector2 local, out Vector3 worldPoint)
+        public bool TryPlanePoint(Ray ray, out Vector2 local, out Vector3 worldPoint)
         {
             local = default;
             worldPoint = default;
@@ -122,8 +124,15 @@ namespace ChatterMascot.Xr
             worldPoint = ray.GetPoint(enter);
             var localPoint = _transform.InverseTransformPoint(worldPoint);
             local = new Vector2(localPoint.x, localPoint.y);
+            return true;
+        }
 
-            return _rect.rect.Contains(local);
+        /// <summary>
+        /// レイとパネル平面の交点（→ <see cref="TryPlanePoint"/>）が矩形の中のときだけ true。
+        /// </summary>
+        public bool TryLocalPoint(Ray ray, out Vector2 local, out Vector3 worldPoint)
+        {
+            return TryPlanePoint(ray, out local, out worldPoint) && _rect.rect.Contains(local);
         }
     }
 }

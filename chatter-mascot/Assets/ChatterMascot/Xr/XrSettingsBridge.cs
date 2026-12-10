@@ -385,13 +385,15 @@ namespace ChatterMascot.Xr
         /// <summary>
         /// pinch に入った瞬間に <see cref="Pick"/> の結果を渡して押す（<c>XrGrab.TryGrab</c>）。
         /// </summary>
-        internal void Press(Target target, Ray ray)
+        /// <returns>スライダーのドラッグを始めたか。true の間、<c>XrGrab</c> は離すまで <see cref="Drag"/> を渡し、
+        /// 離したら <see cref="EndDrag"/> を呼ぶ。</returns>
+        internal bool Press(Target target, Ray ray)
         {
             switch (target)
             {
                 case Target.Panel:
-                    _panel.TryPress(ray);
-                    break;
+                    _panel.TryPress(ray, out var dragStarted);
+                    return dragStarted;
                 case Target.SharePanel:
                     _sharePanel.TryPress(ray);
                     break;
@@ -412,7 +414,14 @@ namespace ChatterMascot.Xr
                     }
                     break;
             }
+            return false;
         }
+
+        /// <summary>スライダーをつまんでいる間、毎フレーム渡す（<c>XrGrab</c>）。パネルへ渡すだけ。</summary>
+        internal void Drag(Ray ray) => _panel.Drag(ray);
+
+        /// <summary>スライダーを離した・追跡が外れた・掴みを外された。</summary>
+        internal void EndDrag() => _panel.EndDrag();
 
         private static bool HitsButton(GameObject button, SphereCollider collider, Ray ray, float maxDistance, out Vector3 point)
         {

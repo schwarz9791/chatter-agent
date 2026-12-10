@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::{null_mut, NonNull};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::Duration;
 
@@ -70,35 +70,6 @@ define_class!(
 
     unsafe impl NSObjectProtocol for Handler {}
 
-    unsafe impl SCContentSharingPickerObserver for Handler {
-        #[unsafe(method(contentSharingPicker:didCancelForStream:))]
-        fn did_cancel(&self, _picker: &SCContentSharingPicker, _stream: Option<&SCStream>) {
-            let _ = catch_unwind(AssertUnwindSafe(|| self.ivars().inner.picker_cancelled()));
-        }
-
-        #[unsafe(method(contentSharingPicker:didUpdateWithFilter:forStream:))]
-        fn did_update(
-            &self,
-            _picker: &SCContentSharingPicker,
-            filter: &SCContentFilter,
-            _stream: Option<&SCStream>,
-        ) {
-            let _ = catch_unwind(AssertUnwindSafe(|| {
-                self.ivars().inner.selected(filter, None)
-            }));
-        }
-
-        #[unsafe(method(contentSharingPickerStartDidFailWithError:))]
-        fn start_failed(&self, error: &NSError) {
-            let msg = describe(error);
-            let _ = catch_unwind(AssertUnwindSafe(|| {
-                self.ivars()
-                    .inner
-                    .ended(Some(format!("picker failed: {msg}")))
-            }));
-        }
-    }
-
     unsafe impl SCStreamOutput for Handler {
         #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
         fn did_output(
@@ -138,6 +109,92 @@ impl Handler {
     fn new(inner: Arc<Inner>, generation: u64) -> Retained<Self> {
         let this = Self::alloc().set_ivars(Ivars { inner, generation });
         unsafe { msg_send![super(this), init] }
+    }
+}
+
+struct PickerIvars {
+    hub: Weak<Hub>,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[ivars = PickerIvars]
+    struct PickerObserver;
+
+    unsafe impl NSObjectProtocol for PickerObserver {}
+
+    unsafe impl SCContentSharingPickerObserver for PickerObserver {
+        #[unsafe(method(contentSharingPicker:didCancelForStream:))]
+        fn did_cancel(&self, _picker: &SCContentSharingPicker, stream: Option<&SCStream>) {
+            if let Some(hub) = self.ivars().hub.upgrade() {
+                let _ = catch_unwind(AssertUnwindSafe(|| hub.picker_cancelled(stream)));
+            }
+        }
+
+        #[unsafe(method(contentSharingPicker:didUpdateWithFilter:forStream:))]
+        fn did_update(
+            &self,
+            _picker: &SCContentSharingPicker,
+            filter: &SCContentFilter,
+            stream: Option<&SCStream>,
+        ) {
+            if let Some(hub) = self.ivars().hub.upgrade() {
+                let _ = catch_unwind(AssertUnwindSafe(|| hub.picker_updated(filter, stream)));
+            }
+        }
+
+        #[unsafe(method(contentSharingPickerStartDidFailWithError:))]
+        fn start_failed(&self, error: &NSError) {
+            let msg = describe(error);
+            if let Some(hub) = self.ivars().hub.upgrade() {
+                let _ = catch_unwind(AssertUnwindSafe(|| hub.picker_failed(&msg)));
+            }
+        }
+    }
+);
+
+/// システムのピッカーの見張り。共有がある間だけ有効にし、macOS の共有の項目から足された内容も受ける。
+pub(super) struct Picker {
+    observer: Unsync<Retained<PickerObserver>>,
+    active: Mutex<bool>,
+}
+
+impl Picker {
+    pub(super) fn new(hub: Weak<Hub>) -> Self {
+        let this = PickerObserver::alloc().set_ivars(PickerIvars { hub });
+        let observer: Retained<PickerObserver> = unsafe { msg_send![super(this), init] };
+        Picker {
+            observer: Unsync(observer),
+            active: Mutex::new(false),
+        }
+    }
+
+    /// `want` の結果に有効・無効を合わせる。判断と切り替えの投げ込みを同じ鍵の中で行い、最後の状態が残るようにする。
+    pub(super) fn sync(&self, app: &tauri::AppHandle, want: impl FnOnce() -> bool) {
+        let mut active = lock(&self.active);
+        let want = want();
+        if *active == want {
+            return;
+        }
+        *active = want;
+        let observer = Unsync(self.observer.0.clone());
+        let _ = app.run_on_main_thread(move || unsafe {
+            let observer = observer;
+            let picker = SCContentSharingPicker::sharedPicker();
+            if want {
+                let config = SCContentSharingPickerConfiguration::new();
+                config.setAllowedPickerModes(
+                    SCContentSharingPickerMode::SingleWindow
+                        | SCContentSharingPickerMode::SingleDisplay,
+                );
+                picker.setDefaultConfiguration(&config);
+                picker.addObserver(ProtocolObject::from_ref(&*observer.0));
+                picker.setActive(true);
+            } else {
+                picker.removeObserver(ProtocolObject::from_ref(&*observer.0));
+                picker.setActive(false);
+            }
+        });
     }
 }
 
@@ -374,7 +431,6 @@ fn annexb_of(sample: &CMSampleBuffer) -> Option<Frame> {
 
 #[derive(Default)]
 struct Objects {
-    observer: Option<Unsync<Retained<Handler>>>,
     stream: Option<Unsync<Retained<SCStream>>>,
     /// デリゲートと出力は弱参照なので、ストリームの間はここで生かす。
     handler: Option<Unsync<Retained<Handler>>>,
@@ -439,23 +495,32 @@ impl Capture {
         self.inner.refit(generation, w, h);
     }
 
-    /// ピッカーを出す。
+    /// ピッカーを出す。設定と見張りは、共有がある間 Hub が有効にしている。
     pub fn present(&self) {
-        let inner = self.inner.clone();
-        let _ = self.app.run_on_main_thread(move || unsafe {
-            let observer = Handler::new(inner.clone(), 0);
-            let picker = SCContentSharingPicker::sharedPicker();
-            let config = SCContentSharingPickerConfiguration::new();
-            config.setAllowedPickerModes(
-                SCContentSharingPickerMode::SingleWindow
-                    | SCContentSharingPickerMode::SingleDisplay,
-            );
-            picker.setDefaultConfiguration(&config);
-            picker.addObserver(ProtocolObject::from_ref(&*observer));
-            picker.setActive(true);
-            lock(&inner.objects).observer = Some(Unsync(observer));
-            picker.present();
+        let _ = self.app.run_on_main_thread(|| unsafe {
+            SCContentSharingPicker::sharedPicker().present();
         });
+    }
+
+    /// ピッカーが返したフィルターで取得を始め直す。
+    pub(super) fn picked(&self, filter: &SCContentFilter) {
+        self.inner.selected(filter, None);
+    }
+
+    pub(super) fn picker_cancelled(&self) {
+        self.inner.picker_cancelled();
+    }
+
+    pub(super) fn fail(&self, reason: String) {
+        self.inner.ended(Some(reason));
+    }
+
+    /// `stream` が、この取得の今のストリームか。
+    pub(super) fn runs(&self, stream: &SCStream) -> bool {
+        lock(&self.inner.objects)
+            .stream
+            .as_ref()
+            .is_some_and(|s| std::ptr::eq(&*s.0, stream))
     }
 
     /// ピッカーを介さず、与えられたフィルターで取得を始める。対象は呼び側が知っているものを渡す。
@@ -465,14 +530,6 @@ impl Capture {
 
     pub fn stop(&self) {
         self.inner.stop_stream();
-        let observer = lock(&self.inner.objects).observer.take();
-        let _ = self.app.run_on_main_thread(move || unsafe {
-            let picker = SCContentSharingPicker::sharedPicker();
-            picker.setActive(false);
-            if let Some(Unsync(o)) = observer {
-                picker.removeObserver(ProtocolObject::from_ref(&*o));
-            }
-        });
     }
 
     /// 視聴者が付いたとき、フレームが来ない間でも最初のキーフレームを出す。

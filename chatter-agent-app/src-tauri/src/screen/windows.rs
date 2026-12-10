@@ -10,7 +10,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use block2::RcBlock;
 use objc2::rc::{autoreleasepool, Retained};
-use objc2::AllocAnyThread;
+use objc2::{sel, AllocAnyThread};
 use objc2_app_kit::{
     NSApplicationActivationPolicy, NSBitmapImageFileType, NSBitmapImageRep, NSCompositingOperation,
     NSGraphicsContext, NSImage, NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration,
@@ -21,8 +21,8 @@ use objc2_core_foundation::{
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGPreflightScreenCaptureAccess;
-use objc2_foundation::{NSDictionary, NSError, NSString, NSURL};
-use objc2_screen_capture_kit::{SCShareableContent, SCWindow};
+use objc2_foundation::{NSDictionary, NSError, NSObjectProtocol as _, NSString, NSURL};
+use objc2_screen_capture_kit::{SCContentFilter, SCShareableContent, SCWindow};
 use serde_json::json;
 
 use super::capture::Unsync;
@@ -246,6 +246,17 @@ pub fn find_window(content: &SCShareableContent, id: u32) -> Option<Retained<SCW
     unsafe { content.windows() }
         .iter()
         .find(|w| unsafe { w.windowID() } == id)
+}
+
+/// フィルターに含まれるウインドウ。`includedWindows` は macOS 15.2 以上で、無ければ空。
+pub fn included(filter: &SCContentFilter) -> Vec<Retained<SCWindow>> {
+    unsafe {
+        if filter.respondsToSelector(sel!(includedWindows)) {
+            filter.includedWindows().iter().collect()
+        } else {
+            Vec::new()
+        }
+    }
 }
 
 fn apps() -> Vec<(AppInfo, Retained<NSRunningApplication>)> {

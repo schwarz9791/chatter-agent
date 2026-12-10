@@ -75,20 +75,18 @@ impl Target {
                         None => Target::Unknown,
                     }
                 }
-                SCShareableContentStyle::Window
-                    if filter.respondsToSelector(sel!(includedWindows)) =>
-                {
-                    let windows = filter.includedWindows();
-                    (windows.count() == 1)
-                        .then(|| windows.iter().next())
-                        .flatten()
-                        .and_then(|w| {
-                            Some(Target::Window {
+                SCShareableContentStyle::Window => {
+                    let windows = super::windows::included(filter);
+                    match windows.as_slice() {
+                        [w] => w
+                            .owningApplication()
+                            .map(|app| Target::Window {
                                 id: w.windowID(),
-                                pid: w.owningApplication()?.processID(),
+                                pid: app.processID(),
                             })
-                        })
-                        .unwrap_or(Target::Unknown)
+                            .unwrap_or(Target::Unknown),
+                        _ => Target::Unknown,
+                    }
                 }
                 _ => Target::Unknown,
             }

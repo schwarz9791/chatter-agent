@@ -24,7 +24,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use objc2::AllocAnyThread as _;
-use objc2_screen_capture_kit::SCContentFilter;
+use objc2_screen_capture_kit::{SCContentFilter, SCStream, SCWindow};
 use rustls::{ServerConfig, ServerConnection};
 use tauri::{AppHandle, Manager as _};
 use tauri_plugin_dialog::{DialogExt as _, MessageDialogKind};
@@ -48,6 +48,8 @@ const ACCEPT_POLL: Duration = Duration::from_millis(100);
 const MIC_POLL: Duration = Duration::from_secs(1);
 /// 待機中に、server の host / port の変化を拾い直す間隔。
 const STANDBY_POLL: Duration = Duration::from_secs(5);
+/// 視聴者が切れてから共有を続ける猶予。端末はアプリを離れたのか終了したのかを伝えられない。
+const VIEWER_GRACE: Duration = Duration::from_secs(180);
 /// 詰まりをカーネルに隠さず、送信待ちの上限で受けるための小さな送信バッファ。
 const SEND_BUFFER: libc::c_int = 256 * 1024;
 
@@ -94,6 +96,9 @@ enum Origin {
     Menu,
     /// 端末から。`seq` はその要求の番号、`window` は共有するウインドウ。
     Device { seq: u64, window: u32 },
+    /// macOS の共有の項目から足されたウインドウ。`parent` は知らせを受けた共有の番号で、
+    /// それが消えていれば（全部やめた後など）置かない。
+    Picker { window: u32, parent: u32 },
 }
 
 /// 共有の記録を置けなかった理由。
@@ -121,6 +126,13 @@ struct Share {
     held: Option<(f64, f64)>,
 }
 
+impl Share {
+    /// メニューから始めて、対象を選んでいる最中か。
+    fn picking(&self) -> bool {
+        self.size.is_none() && self.window_id.is_none()
+    }
+}
+
 /// マイクを求めている状態。
 #[derive(Default)]
 struct MicState {
@@ -136,6 +148,8 @@ pub struct Hub {
     tls: Arc<ServerConfig>,
     on_change: Box<dyn Fn(&View) + Send + Sync>,
     shares: Mutex<Vec<Share>>,
+    /// システムのピッカーの見張り。共有がある間だけ有効。
+    picker: capture::Picker,
     /// 映像の番号の採番。起動の間は増える一方で、使い回さない。
     next_stream: AtomicU32,
     listener: Mutex<Option<Listener>>,
@@ -158,6 +172,8 @@ pub struct Hub {
     windows_seq: AtomicU64,
     /// 種別 13〜15 を受ける・視聴者が替わるたびに進める。アプリを開くのを待つ側はこれが変わると諦める。
     share_seq: AtomicU64,
+    /// 視聴者が繋がる・切れるたびに進める。猶予の見張りは、これが変わっていたら何もしない。
+    grace_seq: AtomicU64,
     /// ウインドウの位置・大きさを AX で書くものを直列にする。`share` より先に取る。
     sizing: Mutex<()>,
     /// 種別 16 を受けるたびに、その番号の分を進める。番号ごとに、最後の 1 つだけが適用される。
@@ -199,12 +215,13 @@ impl Screen {
         let identity = tls::load_or_create(&dir.join("screen")).map_err(|e| e.to_string())?;
         let tls = tls::server_config(&identity).map_err(|e| e.to_string())?;
         let settings = Settings::load(&settings_path);
-        let hub = Arc::new(Hub {
+        let hub = Arc::new_cyclic(|weak| Hub {
             app,
             settings_path,
             tls,
             on_change: Box::new(on_change),
             shares: Mutex::new(Vec::new()),
+            picker: capture::Picker::new(weak.clone()),
             next_stream: AtomicU32::new(0),
             listener: Mutex::new(None),
             viewer: Mutex::new(None),
@@ -221,6 +238,7 @@ impl Screen {
             windows_access_asked: AtomicBool::new(false),
             windows_seq: AtomicU64::new(0),
             share_seq: AtomicU64::new(0),
+            grace_seq: AtomicU64::new(0),
             sizing: Mutex::new(()),
             sizing_seq: Mutex::new(HashMap::new()),
             listed: Mutex::new((0, Default::default())),
@@ -377,6 +395,8 @@ impl Hub {
             viewer: lock(&self.viewer).as_ref().map(|v| v.ip),
         };
         (self.on_change)(&view);
+        self.picker
+            .sync(&self.app, || !lock(&self.shares).is_empty());
         self.dim_sync();
     }
 
@@ -385,9 +405,7 @@ impl Hub {
     fn dim_sync(&self) {
         // 判断と切り替えを同じ鍵の中で行い、切断の後始末と入れ違っても暗くし直さない
         let mut dimmer = lock(&self.dimmer);
-        let picking = lock(&self.shares)
-            .iter()
-            .any(|s| s.size.is_none() && s.window_id.is_none());
+        let picking = lock(&self.shares).iter().any(Share::picking);
         let attached = lock(&self.viewer).is_some();
         let want = self.screen_dim.load(Ordering::SeqCst) && attached && !picking;
         if !want {
@@ -417,15 +435,23 @@ impl Hub {
                 if self.share_seq.load(Ordering::SeqCst) != seq {
                     return Err(Refused::Superseded);
                 }
-                if shares.len() >= MAX_SHARES {
-                    return Err(Refused::Full);
-                }
-                if shares.iter().any(|s| s.window_id == Some(window)) {
-                    return Err(Refused::AlreadyShared);
+                Some(window)
+            }
+            Origin::Picker { window, parent } => {
+                if !shares.iter().any(|s| s.stream == parent) {
+                    return Err(Refused::Superseded);
                 }
                 Some(window)
             }
         };
+        if let Some(window) = window_id {
+            if shares.len() >= MAX_SHARES {
+                return Err(Refused::Full);
+            }
+            if shares.iter().any(|s| s.window_id == Some(window)) {
+                return Err(Refused::AlreadyShared);
+            }
+        }
         self.encode_failure_logged.store(false, Ordering::SeqCst);
         self.control_unknown_logged.store(false, Ordering::SeqCst);
         self.control_denied_logged.store(false, Ordering::SeqCst);
@@ -630,39 +656,101 @@ impl Hub {
             );
             return;
         };
-        let capture = Arc::new(Capture::new(self.app.clone(), self.clone()));
         // 後から別の要求が来ていたり、上限や重複に当たったりしたら、何も始めない
-        match self.install_share(&capture, Origin::Device { seq, window: id }) {
-            Ok(()) => {}
-            Err(Refused::Superseded) => return,
+        match self.start_scwindow_share(&window, Origin::Device { seq, window: id }) {
+            Ok(()) | Err(Refused::Superseded) => {}
             Err(Refused::Full) => {
                 self.log(
                     "Window share requested by the device was ignored: the share limit is reached",
                 );
-                return;
             }
             Err(Refused::AlreadyShared) => {
                 self.log("Window share requested by the device was ignored: the window is already shared");
-                return;
             }
         }
+    }
+
+    /// 新しい共有として置き、そのウインドウ単独で取得を始める。
+    fn start_scwindow_share(
+        self: &Arc<Self>,
+        window: &SCWindow,
+        origin: Origin,
+    ) -> Result<(), Refused> {
+        let capture = Arc::new(Capture::new(self.app.clone(), self.clone()));
+        self.install_share(&capture, origin)?;
         self.changed();
-        let app = unsafe { window.owningApplication() };
-        let target = match &app {
-            Some(app) => Target::Window {
-                id,
-                pid: unsafe { app.processID() },
-            },
-            None => Target::Unknown,
-        };
+        let target = window_target(window);
         // 最小化されている間はフレームが来ない
-        if let Target::Window { pid, .. } = target {
+        if let Target::Window { id, pid } = target {
             ax::unminimize(pid, id);
         }
-        let filter = unsafe {
-            SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &window)
+        capture.start_with(&window_filter(window), target);
+        Ok(())
+    }
+
+    /// 知らせの宛先。`stream` があればその取得の共有、無ければ対象を選んでいる最中の共有。
+    /// 取り除いた共有の古いストリームからの知らせは `None`。
+    fn picker_target(&self, stream: Option<&SCStream>) -> Option<(Arc<Capture>, u32, Option<u32>)> {
+        lock(&self.shares)
+            .iter()
+            .find(|s| match stream {
+                Some(st) => s.capture.runs(st),
+                None => s.picking(),
+            })
+            .map(|s| (s.capture.clone(), s.stream, s.window_id))
+    }
+
+    fn picker_cancelled(&self, stream: Option<&SCStream>) {
+        if let Some((capture, _, _)) = self.picker_target(stream) {
+            capture.picker_cancelled();
+        }
+    }
+
+    fn picker_failed(&self, msg: &str) {
+        match self.picker_target(None) {
+            Some((capture, _, _)) => capture.fail(format!("picker failed: {msg}")),
+            None => self.log(&format!("Content sharing picker failed: {msg}")),
+        }
+    }
+
+    /// ピッカーが内容を返した。macOS の共有の項目からウインドウを足したときは、
+    /// 画面収録の許可があればウインドウごとの共有に分け、無ければ届いた形のまま 1 枚に映す。
+    fn picker_updated(self: &Arc<Self>, filter: &SCContentFilter, stream: Option<&SCStream>) {
+        let Some((capture, parent, own)) = self.picker_target(stream) else {
+            self.log("Content sharing picker update ignored: no share for the stream");
+            return;
         };
-        capture.start_with(&filter, target);
+        let windows = windows::included(filter);
+        if windows.len() < 2 {
+            capture.picked(filter);
+            return;
+        }
+        if !windows::permitted() {
+            self.log("Windows added from the macOS menu are shown on one board: Screen Recording access is not allowed");
+            capture.picked(filter);
+            return;
+        }
+        let at = windows
+            .iter()
+            .position(|w| Some(unsafe { w.windowID() }) == own)
+            .unwrap_or(0);
+        // システムが選んだ内容を当てられる前に、自分のウインドウだけへ作り直す
+        capture.start_with(&window_filter(&windows[at]), window_target(&windows[at]));
+        for (i, window) in windows.iter().enumerate() {
+            if i == at {
+                continue;
+            }
+            let id = unsafe { window.windowID() };
+            match self.start_scwindow_share(window, Origin::Picker { window: id, parent }) {
+                Ok(()) | Err(Refused::Superseded) => {}
+                Err(Refused::Full) => self.log(
+                    "Window added from the macOS menu was not shared: the share limit is reached",
+                ),
+                Err(Refused::AlreadyShared) => self.log(
+                    "Window added from the macOS menu was not shared: the window is already shared",
+                ),
+            }
+        }
     }
 
     /// 端末がウインドウの大きさを決めた。ウインドウの共有の間だけ受け、必ず hello を返す。
@@ -1597,6 +1685,7 @@ impl Hub {
         self.key_fn_logged.store(false, Ordering::SeqCst);
         self.windows_denied_logged.store(false, Ordering::SeqCst);
         self.share_seq.fetch_add(1, Ordering::SeqCst);
+        self.grace_seq.fetch_add(1, Ordering::SeqCst);
         self.control_end();
         self.mic_stop();
         // 前の相手が決めた大きさは、新しい相手に持ち越さない
@@ -1656,8 +1745,34 @@ impl Hub {
             self.mic_stop();
             self.sync_audio();
             self.changed();
+            self.start_viewer_grace();
         }
         result
+    }
+
+    /// 視聴者が戻らないまま猶予が過ぎたら、切れた時点の共有が残っていれば全部やめる。
+    fn start_viewer_grace(self: &Arc<Self>) {
+        let streams: Vec<u32> = lock(&self.shares).iter().map(|s| s.stream).collect();
+        if streams.is_empty() {
+            return;
+        }
+        let seq = self.grace_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let hub = self.clone();
+        thread::spawn(move || {
+            thread::sleep(VIEWER_GRACE);
+            if hub.grace_seq.load(Ordering::SeqCst) != seq || hub.has_viewer() {
+                return;
+            }
+            if !lock(&hub.shares)
+                .iter()
+                .any(|s| streams.contains(&s.stream))
+            {
+                return;
+            }
+            hub.log("Screen viewer did not return: stopping all shares");
+            hub.share_seq.fetch_add(1, Ordering::SeqCst);
+            hub.stop_all_shares();
+        });
     }
 
     fn write_loop(
@@ -1721,6 +1836,22 @@ impl Hub {
         }
         Ok(())
     }
+}
+
+fn window_target(window: &SCWindow) -> Target {
+    unsafe {
+        match window.owningApplication() {
+            Some(app) => Target::Window {
+                id: window.windowID(),
+                pid: app.processID(),
+            },
+            None => Target::Unknown,
+        }
+    }
+}
+
+fn window_filter(window: &SCWindow) -> objc2::rc::Retained<SCContentFilter> {
+    unsafe { SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), window) }
 }
 
 /// 記録してある元の位置と大きさを取り出し、決めた大きさも手放す。

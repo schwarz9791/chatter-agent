@@ -12,7 +12,6 @@ namespace ChatterMascot.Ui
         public override string SectionScreenSharing => "画面共有";
 
         // ── キャラクター ──────────────────────────────────
-        public override string SectionCharacter => "キャラクター";
         public override string Size => "大きさ";
 
         // ── モーション ──────────────────────────────────
@@ -61,6 +60,24 @@ namespace ChatterMascot.Ui
         public override string XrResetAllNote => "接続先は残します";
         public override string XrResetAllConfirmNote => "もう一度押すとすべての設定をリセットします";
         public override string XrClose => "閉じる";
+
+        public override string XrTabMascot => "マスコット";
+        public override string XrTabConnection => "接続・環境";
+        public override string SectionSync => "同期";
+        public override string SectionAudio => "音声";
+        public override string SectionModel => "モデル";
+        public override string SectionRoom => "環境";
+        public override string Volume => "音量";
+        public override string XrServerAddress => "接続先";
+        public override string XrServerSearching => "探しています…";
+        public override string XrServerConnectedNote => "接続中";
+        public override string XrServerDisconnectedNote => "接続していません";
+        public override string XrShareStart => "画面を共有…";
+        public override string XrShareStop => "共有をやめる";
+        public override string XrShareStartNote => "共有するウインドウを選びます";
+        public override string XrShareStopNote => "共有中の画面をすべて止めます";
+        public override string XrShareOfflineNote => "ホストと接続すると共有できます";
+        public override string XrScreenScale => "表示の倍率";
 
         public override string XrShareHeading => "共有するアプリを選ぶ";
         public override string XrShareResume(int count) => count > 1 ? "前回の共有を再開（" + count + "）" : "前回の共有を再開";

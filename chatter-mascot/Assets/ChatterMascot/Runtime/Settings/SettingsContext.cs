@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using ChatterMascot.Ui;
+using ChatterMascot.Xr;
 
 namespace ChatterMascot.Settings
 {
@@ -53,6 +54,18 @@ namespace ChatterMascot.Settings
 
         /// <summary>ホストの画面を暗くする設定。ホストが伝えてきた値で、繋がっていない間は <c>null</c>。XR だけが使う。</summary>
         public bool? XrHostDim { get; set; }
+
+        /// <summary>
+        /// 接続先の表示用 <c>host:port</c>。LAN で探している最中は <c>null</c>。
+        /// ★ URL そのものも、トークンも持たない。
+        /// </summary>
+        public string ServerAddress { get; set; }
+
+        /// <summary>サーバーに繋がっているか。XR だけが使う。</summary>
+        public bool ServerConnected { get; set; }
+
+        /// <summary>ホストとの繋がりと画面の共有の状態。XR だけが使う。</summary>
+        public ShareLink ShareLink { get; set; }
 
         /// <summary>モデルとモーションの同期が走っているか。XR だけが使う。</summary>
         public bool AssetSyncRunning { get; set; }

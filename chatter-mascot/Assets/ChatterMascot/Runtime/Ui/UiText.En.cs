@@ -12,7 +12,6 @@ namespace ChatterMascot.Ui
         public override string SectionScreenSharing => "Screen Sharing";
 
         // ── キャラクター ──────────────────────────────────
-        public override string SectionCharacter => "Character";
         public override string Size => "Size";
 
         // ── モーション ──────────────────────────────────
@@ -61,6 +60,24 @@ namespace ChatterMascot.Ui
         public override string XrResetAllNote => "Keeps the server connection.";
         public override string XrResetAllConfirmNote => "Press again to reset everything.";
         public override string XrClose => "Close";
+
+        public override string XrTabMascot => "Mascot";
+        public override string XrTabConnection => "Connection & Room";
+        public override string SectionSync => "Sync";
+        public override string SectionAudio => "Audio";
+        public override string SectionModel => "Model";
+        public override string SectionRoom => "Room";
+        public override string Volume => "Volume";
+        public override string XrServerAddress => "Server";
+        public override string XrServerSearching => "Searching…";
+        public override string XrServerConnectedNote => "Connected";
+        public override string XrServerDisconnectedNote => "Not connected";
+        public override string XrShareStart => "Share Screen…";
+        public override string XrShareStop => "Stop Sharing";
+        public override string XrShareStartNote => "Choose windows to share.";
+        public override string XrShareStopNote => "Stops every shared screen.";
+        public override string XrShareOfflineNote => "Available while connected to the host.";
+        public override string XrScreenScale => "Display Scale";
 
         public override string XrShareHeading => "Choose an app to share";
         public override string XrShareResume(int count) => count > 1 ? "Resume last shares (" + count + ")" : "Resume last shares";

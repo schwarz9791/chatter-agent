@@ -88,13 +88,19 @@ namespace ChatterMascot.Xr
         }
 
         /// <summary>
+        /// 縮尺を決めるときの高さ（ピクセル）。パネル自身より高ければこちらで縮尺を決める。
+        /// ★ 行の少ないページだけが大きく描かれないよう、ページをまたいで縮尺をそろえるために使う。
+        /// </summary>
+        public float ScaleHeight { get; set; }
+
+        /// <summary>
         /// 高さが上限（<see cref="MaxHeightMeters"/> に距離の倍率を掛けたもの）に収まる縮尺にして、中心を合わせる。
         /// ★ pivot が左上なので、中心から半幅・半高ぶんずらした所に置く。
         /// </summary>
         public void Fit()
         {
             var size = _rect.sizeDelta;
-            var scale = Mathf.Min(_pixelsToMeters, _maxHeight / size.y);
+            var scale = Mathf.Min(_pixelsToMeters, _maxHeight / Mathf.Max(size.y, ScaleHeight));
             _transform.localScale = Vector3.one * scale;
             _transform.position = _center - _transform.right * (size.x * scale / 2f) + _transform.up * (size.y * scale / 2f);
         }

@@ -21,6 +21,21 @@ namespace ChatterMascot.Settings
 
         /// <summary>4 桁の PIN。<see cref="SettingSpec.Value"/> は 4 桁の数字の文字列</summary>
         Pin,
+
+        /// <summary>
+        /// タブ。値を持たない。次の <see cref="Tab"/> までの項目がそのタブの中身になる。
+        /// ★ 並びに 1 つも無ければタブの列は出ない（ペアリングのサブページ）。
+        /// </summary>
+        Tab,
+
+        /// <summary>表示だけの行。ラベルが左、<see cref="SettingSpec.Value"/> が右。押せない</summary>
+        Info,
+
+        /// <summary>
+        /// パネルの下端に寄せる小さな文字。値を持たず、押せない。
+        /// ★ タブに属さない。並びのどこに置いても、どのタブを開いていても出る。
+        /// </summary>
+        Footer,
     }
 
     /// <summary>
@@ -99,7 +114,8 @@ namespace ChatterMascot.Settings
         public SettingKind Kind { get; private set; }
 
         /// <summary>
-        /// 変更通知で返ってくるキー。<see cref="SettingKind.Section"/> だけ <c>null</c>。
+        /// 変更通知で返ってくるキー。<see cref="SettingKind.Section"/> と <see cref="SettingKind.Tab"/>、
+        /// <see cref="SettingKind.Footer"/> は <c>null</c>。
         ///
         /// ★ <b>重複させないこと</b>（<c>SettingsSchemaTests</c> が落として教える）。
         ///   重複すると、どちらの項目を触っても同じ振り分け先に飛ぶ。
@@ -157,6 +173,27 @@ namespace ChatterMascot.Settings
         public static SettingSpec Section(string label, string note = "")
         {
             var spec = new SettingSpec(SettingKind.Section, null, label);
+            spec.Note = note ?? "";
+            return spec;
+        }
+
+        /// <summary>タブ。タブの中の小見出しは <see cref="Section"/> を使う。</summary>
+        public static SettingSpec Tab(string label)
+        {
+            return new SettingSpec(SettingKind.Tab, null, label);
+        }
+
+        /// <summary>パネルの下端に寄せる文字（→ <see cref="SettingKind.Footer"/>）。</summary>
+        public static SettingSpec Footer(string label)
+        {
+            return new SettingSpec(SettingKind.Footer, null, label);
+        }
+
+        /// <summary>表示だけの行。キーは持つが、押されても変更通知は出ない。</summary>
+        public static SettingSpec Info(string key, string label, string value, string note = "")
+        {
+            var spec = new SettingSpec(SettingKind.Info, key, label);
+            spec.Value = value ?? "";
             spec.Note = note ?? "";
             return spec;
         }

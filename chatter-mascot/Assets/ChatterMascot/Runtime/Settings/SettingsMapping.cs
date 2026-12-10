@@ -66,14 +66,33 @@ namespace ChatterMascot.Settings
         public const float XrDimmingStep = 0.25f;
         public const float XrDefaultDimming = 0f;
 
-        /// <summary>減光の選択肢（0〜100%）。表記は言語によらないので <c>UiText</c> を取らない。</summary>
-        public static IReadOnlyList<SettingChoice> XrDimmingChoices()
+        public const float XrScreenScaleMin = 0.5f;
+        public const float XrScreenScaleMax = 2f;
+        public const float XrScreenScaleStep = 0.25f;
+        public const float XrDefaultScreenScale = 1f;
+
+        /// <summary>音量の選択肢（0〜100%）。</summary>
+        public static IReadOnlyList<SettingChoice> VolumeChoices() => PercentChoices(VolumeMin, VolumeMax, VolumeStep);
+
+        /// <summary>画面の表示倍率の選択肢（50〜200%）。</summary>
+        public static IReadOnlyList<SettingChoice> XrScreenScaleChoices() =>
+            PercentChoices(XrScreenScaleMin, XrScreenScaleMax, XrScreenScaleStep);
+
+        /// <summary>減光の選択肢（0〜100%）。</summary>
+        public static IReadOnlyList<SettingChoice> XrDimmingChoices() => PercentChoices(XrDimmingMin, XrDimmingMax, XrDimmingStep);
+
+        /// <summary>
+        /// <paramref name="min"/>〜<paramref name="max"/> を刻みごとに並べた選択肢。値は <see cref="Format"/>、
+        /// ラベルは <c>70%</c> の形。表記は言語によらないので <c>UiText</c> を取らない。
+        /// </summary>
+        private static IReadOnlyList<SettingChoice> PercentChoices(float min, float max, float step)
         {
             var choices = new List<SettingChoice>();
-            for (var i = 0; i <= 4; i++)
+            var count = (int)Math.Round((max - min) / step);
+            for (var i = 0; i <= count; i++)
             {
-                var level = XrDimmingMin + i * XrDimmingStep;
-                choices.Add(new SettingChoice(Format(level), (i * 25) + "%"));
+                var level = RoundToStep(min + i * step, step);
+                choices.Add(new SettingChoice(Format(level), Math.Round(level * 100) + "%"));
             }
             return choices;
         }

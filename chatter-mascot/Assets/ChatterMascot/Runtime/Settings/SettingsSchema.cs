@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using ChatterMascot.Ui;
 using ChatterMascot.Vrm;
+using ChatterMascot.Xr;
 
 namespace ChatterMascot.Settings
 {
@@ -12,6 +13,18 @@ namespace ChatterMascot.Settings
     {
         /// <summary>XR の設定パネルだけに出す</summary>
         public const string Mute = "mute";
+
+        /// <summary>音量（0〜1）。XR の設定パネルでは Choice で出す</summary>
+        public const string Volume = "volume";
+
+        /// <summary>接続先の表示。値は持たない（表示だけ）。XR の設定パネルだけに出す</summary>
+        public const string ServerInfo = "serverInfo";
+
+        /// <summary>共有の開始・停止。押した瞬間だけ意味を持つ。XR の設定パネルだけに出す</summary>
+        public const string XrShareToggle = "xrShareToggle";
+
+        /// <summary>Mac の画面の板の表示倍率。XR の設定パネルだけに出す</summary>
+        public const string XrScreenScale = "xrScreenScale";
 
         /// <summary>XR の「大きさ」（cm）</summary>
         public const string XrHeight = "xrHeight";
@@ -86,6 +99,8 @@ namespace ChatterMascot.Settings
         ///   音声系（ミュートを除く）・AI要約・感情判定・終了。手のひらメニュー／歯車から開く前提で、
         ///   項目を絞る。
         /// ★ <b>ミュートだけは出す。</b> XR にはパネル以外に切り替える手段が無い。
+        /// ★ <b>3 つのタブ</b>（マスコット／接続・環境／画面共有）。画面共有は
+        ///   <see cref="SettingsContext.XrScreenAvailable"/> のときだけ。
         /// </summary>
         public static IReadOnlyList<SettingSpec> BuildXr(SettingsContext context)
         {
@@ -96,58 +111,64 @@ namespace ChatterMascot.Settings
             var text = c.Text;
             var items = new List<SettingSpec>();
 
+            // ★ パネルは高さの上限で全体を縮めるので、1 画面に載せる行数を絞るためにタブで分ける。
+            //   どのタブにも押せる行を置く（Info だけのタブを作らない）。
+
+            // ── マスコット ───────────────────────────────────
+            items.Add(SettingSpec.Tab(text.XrTabMascot));
+            items.Add(SettingSpec.Section(text.SectionAudio));
             items.Add(SettingSpec.Bool(SettingKeys.Mute, text.Mute, settings.Muted));
-            if (c.XrPlanesAvailable) items.Add(SettingSpec.Bool(SettingKeys.XrShowPlanes, text.XrShowPlanes, settings.XrShowPlanes));
+            items.Add(SettingSpec.Choice(
+                SettingKeys.Volume, text.Volume,
+                SettingsMapping.Format(SettingsMapping.RoundToStep(settings.Volume, SettingsMapping.VolumeStep)),
+                SettingsMapping.VolumeChoices()));
 
-            // ── 減光 ─────────────────────────────────────────
-            if (c.XrDimmingSupported)
-            {
-                items.Add(SettingSpec.Choice(
-                    SettingKeys.XrDimming, text.XrDimming,
-                    SettingsMapping.Format(settings.XrDimming), SettingsMapping.XrDimmingChoices()));
-            }
-
-            // ── 画面共有 ─────────────────────────────────────
-            if (c.XrScreenAvailable)
-            {
-                items.Add(SettingSpec.Section(text.SectionScreenSharing));
-                items.Add(SettingSpec.Bool(SettingKeys.XrHandControl, text.XrHandControl, settings.XrHandControl));
-                // ★ note はどの状態でも出す。有無が変わると XrSettingsPanel.Signature が変わってパネルが行を作り直す。
-                items.Add(SettingSpec.Bool(
-                    SettingKeys.XrHostDim, text.XrHostDim, c.XrHostDim ?? false,
-                    enabled: c.XrHostDim.HasValue,
-                    note: c.XrHostDim.HasValue ? text.XrHostDimNote : text.XrHostDimOfflineNote));
-            }
-
-            // ── キャラクター ─────────────────────────────────
-            items.Add(SettingSpec.Section(text.SectionCharacter));
+            // ★ 「大きさ」だけでは何の大きさか読めないので、見出しで対象を示す
+            items.Add(SettingSpec.Section(text.SectionModel));
             items.Add(BuildXrHeightChoice(c, settings));
-            var syncOn = settings.AssetSync != SettingsMapping.AssetSyncOff;
-            items.Add(SettingSpec.Bool(
-                SettingKeys.AssetSync, text.XrSyncAssets,
-                syncOn,
-                note: text.AppliesFromNextLaunch));
-            // ★ note はどの状態でも出す。有無が変わると XrSettingsPanel.Signature が変わってパネルが
-            //   行を作り直し、縮尺と中心がずれて、押そうとした行がずれる。
-            items.Add(SettingSpec.Button(
-                SettingKeys.AssetSyncNow, text.XrSyncNow,
-                enabled: syncOn && !c.AssetSyncRunning,
-                note: c.AssetSyncRunning ? text.XrSyncing : !syncOn ? text.XrSyncOffNote : text.XrSyncNowNote));
 
-            // ── モーション ───────────────────────────────────
             items.Add(SettingSpec.Section(text.SectionMotion));
             AddMotionPreview(items, c, settings);
             items.Add(SettingSpec.Bool(SettingKeys.Walk, text.XrWalk, settings.Walk));
             items.Add(SettingSpec.Bool(SettingKeys.CursorGaze, text.XrCursorGaze, settings.CursorGaze));
             items.Add(SettingSpec.Bool(SettingKeys.Blink, text.Blink, settings.Blink));
 
-            // ── 接続 ─────────────────────────────────────────
-            // ★ 入力の行はここに直に足さない。XrSettingsPanel は高さの上限で全体を縮めるので、
-            //   行が増えると文字が小さくなる——入力はサブページに逃がす
+            items.Add(SettingSpec.Section(text.SectionSync));
+            var syncOn = settings.AssetSync != SettingsMapping.AssetSyncOff;
+            items.Add(SettingSpec.Bool(
+                SettingKeys.AssetSync, text.XrSyncAssets,
+                syncOn,
+                note: text.AppliesFromNextLaunch));
+            // ★ note はどの状態でも出す。有無が変わると XrSettingsPanel.Signature が変わってパネルが
+            //   行を作り直し、押そうとした行がずれる。
+            items.Add(SettingSpec.Button(
+                SettingKeys.AssetSyncNow, text.XrSyncNow,
+                enabled: syncOn && !c.AssetSyncRunning,
+                note: c.AssetSyncRunning ? text.XrSyncing : !syncOn ? text.XrSyncOffNote : text.XrSyncNowNote));
+
+            // ── 接続・環境 ───────────────────────────────────
+            items.Add(SettingSpec.Tab(text.XrTabConnection));
             items.Add(SettingSpec.Section(text.SectionPairing));
+            // ★ note は接続の状態によらず常に出す（有無が変わるとパネルが行を作り直す）。
+            //   トークンは表示しない。
+            items.Add(SettingSpec.Info(
+                SettingKeys.ServerInfo, text.XrServerAddress,
+                c.ServerAddress ?? text.XrServerSearching,
+                note: c.ServerConnected ? text.XrServerConnectedNote : text.XrServerDisconnectedNote));
+            // ★ 入力の行はここに直に足さない。1 タブに載せる行が増えると文字が小さくなるので、
+            //   入力はサブページに逃がす
             items.Add(SettingSpec.Button(SettingKeys.PairingOpen, text.XrPairOpen));
 
-            // ── リセット ─────────────────────────────────────
+            // ★ 中身の無い見出しを出さない
+            if (c.XrDimmingSupported || c.XrPlanesAvailable) items.Add(SettingSpec.Section(text.SectionRoom));
+            if (c.XrDimmingSupported)
+            {
+                items.Add(SettingSpec.Choice(
+                    SettingKeys.XrDimming, text.XrDimming,
+                    SettingsMapping.Format(settings.XrDimming), SettingsMapping.XrDimmingChoices()));
+            }
+            if (c.XrPlanesAvailable) items.Add(SettingSpec.Bool(SettingKeys.XrShowPlanes, text.XrShowPlanes, settings.XrShowPlanes));
+
             items.Add(SettingSpec.Section(text.SectionReset));
             items.Add(SettingSpec.Button(SettingKeys.ResetPosition, text.XrResetPosition));
             // ★ 板が出ていなくても行は出す。有無が変わるとパネルが行を作り直してずれる
@@ -157,10 +178,33 @@ namespace ChatterMascot.Settings
             items.Add(SettingSpec.Button(
                 SettingKeys.ResetAll, text.XrResetAll, note: text.XrResetAllNote));
 
-            // ── 版 ───────────────────────────────────────────
-            // ★ 押す行ではないが、報告がどのビルドのものかを確かめる場所として末尾に置く。
-            //   行が増えた分だけ全体が縮む（上の「接続」の ★）ので、見出し1行に留める
-            items.Add(SettingSpec.Section(text.XrVersion(c.AppVersion)));
+            // ── 画面共有 ─────────────────────────────────────
+            if (c.XrScreenAvailable)
+            {
+                items.Add(SettingSpec.Tab(text.SectionScreenSharing));
+                // ★ note はどの状態でも出す（有無が変わるとパネルが行を作り直す）。
+                //   繋がっていなくても行は消さず、理由を note に書く
+                items.Add(SettingSpec.Button(
+                    SettingKeys.XrShareToggle,
+                    c.ShareLink == ShareLink.Sharing ? text.XrShareStop : text.XrShareStart,
+                    enabled: c.ShareLink != ShareLink.Disconnected,
+                    note: c.ShareLink == ShareLink.Sharing ? text.XrShareStopNote
+                        : c.ShareLink == ShareLink.Connected ? text.XrShareStartNote
+                        : text.XrShareOfflineNote));
+                items.Add(SettingSpec.Choice(
+                    SettingKeys.XrScreenScale, text.XrScreenScale,
+                    SettingsMapping.Format(SettingsMapping.RoundToStep(settings.XrScreenScale, SettingsMapping.XrScreenScaleStep)),
+                    SettingsMapping.XrScreenScaleChoices()));
+                items.Add(SettingSpec.Bool(SettingKeys.XrHandControl, text.XrHandControl, settings.XrHandControl));
+                // ★ note はどの状態でも出す。有無が変わると XrSettingsPanel.Signature が変わってパネルが行を作り直す。
+                items.Add(SettingSpec.Bool(
+                    SettingKeys.XrHostDim, text.XrHostDim, c.XrHostDim ?? false,
+                    enabled: c.XrHostDim.HasValue,
+                    note: c.XrHostDim.HasValue ? text.XrHostDimNote : text.XrHostDimOfflineNote));
+            }
+
+            // ★ 報告がどのビルドのものかを、どのタブを開いていても確かめられるようにする
+            items.Add(SettingSpec.Footer(text.XrVersion(c.AppVersion)));
 
             return items;
         }

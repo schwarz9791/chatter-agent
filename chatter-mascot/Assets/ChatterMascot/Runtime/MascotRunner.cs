@@ -225,6 +225,12 @@ namespace ChatterMascot
             get { return serverUrl; }
         }
 
+        /// <summary>今のクライアントがサーバーに繋がっているか。設定パネルの表示用。</summary>
+        public bool ServerConnected { get; private set; }
+
+        /// <summary>LAN から接続先を探している最中か。設定パネルの表示用。</summary>
+        public bool ServerDiscovering => _discovering;
+
         /// <summary>
         /// 非ループバックの接続に要る共有トークン（<c>connection.token</c>）。空なら未指定。
         ///
@@ -880,7 +886,12 @@ namespace ChatterMascot
             _client = c;
             c.FrameReceived += raw => { if (c == _client) OnFrame(raw); };
             c.Connected += () => { if (c == _client) OnConnected(); };
-            c.Disconnected += () => { if (c == _client) Dispatch(PlaybackEvent.Disconnected()); };
+            c.Disconnected += () =>
+            {
+                if (c != _client) return;
+                ServerConnected = false;
+                Dispatch(PlaybackEvent.Disconnected());
+            };
             c.Log += message => Debug.Log("[Mascot] " + message);
             c.Warn += message => Debug.LogWarning("[Mascot] " + message);
 
@@ -923,6 +934,7 @@ namespace ChatterMascot
 
             var old = _client;
             _client = null;
+            ServerConnected = false;
             Dispatch(PlaybackEvent.Disconnected());
             if (old != null) _ = old.CloseAsync();
             Connect();
@@ -1127,6 +1139,7 @@ namespace ChatterMascot
 
         private void OnConnected()
         {
+            ServerConnected = true;
             _connectedOnce = true;
             _warnedBadFrame = false;
             _warnedUnreachable = false;

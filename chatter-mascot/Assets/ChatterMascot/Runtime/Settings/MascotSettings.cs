@@ -47,6 +47,7 @@ namespace ChatterMascot.Settings
             float xrDimming,
             bool xrShowPlanes,
             bool xrHandControl,
+            float xrScreenScale,
             float scale)
         {
             Muted = muted;
@@ -68,6 +69,7 @@ namespace ChatterMascot.Settings
             XrDimming = xrDimming;
             XrShowPlanes = xrShowPlanes;
             XrHandControl = xrHandControl;
+            XrScreenScale = xrScreenScale;
             Scale = scale;
         }
 
@@ -202,6 +204,9 @@ namespace ChatterMascot.Settings
         /// <summary>Android XR で、手で Mac の画面を操作するか。既定は <b>true</b>。マウスには効かない。デスクトップの設定パネルには出さない。</summary>
         public bool XrHandControl { get; }
 
+        /// <summary>Android XR で、Mac の画面の板の表示倍率（0.5〜2.0、既定 1.0）。デスクトップの設定パネルには出さない。</summary>
+        public float XrScreenScale { get; }
+
         /// <summary>
         /// デスクトップのキャラクターの大きさ（ウィンドウの倍率。<b>0.5〜2.0</b>、既定 1.0）。
         ///
@@ -228,6 +233,7 @@ namespace ChatterMascot.Settings
                     SettingsMapping.XrDefaultDimming,
                     false,
                     true,
+                    SettingsMapping.XrDefaultScreenScale,
                     SettingsMapping.DefaultScale);
             }
         }
@@ -252,6 +258,7 @@ namespace ChatterMascot.Settings
             float? xrDimming = null,
             bool? xrShowPlanes = null,
             bool? xrHandControl = null,
+            float? xrScreenScale = null,
             float? scale = null)
         {
             return new MascotSettings(
@@ -274,6 +281,7 @@ namespace ChatterMascot.Settings
                 xrDimming ?? XrDimming,
                 xrShowPlanes ?? XrShowPlanes,
                 xrHandControl ?? XrHandControl,
+                xrScreenScale ?? XrScreenScale,
                 scale ?? Scale);
         }
 
@@ -296,6 +304,7 @@ namespace ChatterMascot.Settings
         public MascotSettings WithXrDimming(float value) => Copy(xrDimming: value);
         public MascotSettings WithXrShowPlanes(bool value) => Copy(xrShowPlanes: value);
         public MascotSettings WithXrHandControl(bool value) => Copy(xrHandControl: value);
+        public MascotSettings WithXrScreenScale(float value) => Copy(xrScreenScale: value);
         public MascotSettings WithScale(float value) => Copy(scale: value);
 
         /// <summary>
@@ -334,6 +343,7 @@ namespace ChatterMascot.Settings
                 && XrDimming.Equals(other.XrDimming)
                 && XrShowPlanes == other.XrShowPlanes
                 && XrHandControl == other.XrHandControl
+                && XrScreenScale.Equals(other.XrScreenScale)
                 && Scale.Equals(other.Scale);
         }
 
@@ -363,6 +373,7 @@ namespace ChatterMascot.Settings
             hash = (hash * 397) ^ XrDimming.GetHashCode();
             hash = (hash * 397) ^ (XrShowPlanes ? 1 : 0);
             hash = (hash * 397) ^ (XrHandControl ? 1 : 0);
+            hash = (hash * 397) ^ XrScreenScale.GetHashCode();
             hash = (hash * 397) ^ Scale.GetHashCode();
             return hash;
         }

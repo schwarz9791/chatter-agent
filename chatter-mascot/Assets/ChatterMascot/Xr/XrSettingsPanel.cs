@@ -83,6 +83,10 @@ namespace ChatterMascot.Xr
         private static readonly Color SectionColor = new Color(0.75f, 0.82f, 1f, 1f);
         private static readonly Color PinBoxColor = new Color(1f, 1f, 1f, 0.12f);
         private static readonly Color CloseRowColor = new Color(1f, 1f, 1f, 0.1f);
+        private static readonly Color TabSelectedColor = new Color(0.75f, 0.82f, 1f, 0.3f);
+
+        /// <summary>タブどうしの間隔。</summary>
+        private const float TabGapPixels = 6f;
 
         /// <summary>Choice で、ホバーしている側の ‹ / › を目立たせる色。</summary>
         private static readonly Color ChoiceActiveArrowColor = new Color(0.75f, 0.82f, 1f, 1f);
@@ -111,6 +115,20 @@ namespace ChatterMascot.Xr
             public bool Interactive;
         }
 
+        /// <summary>タブの列の 1 つ。</summary>
+        private sealed class TabButton
+        {
+            public RectTransform Rect;
+            public Image Background;
+        }
+
+        /// <summary>1 つのタブとその中身（次の <see cref="SettingKind.Tab"/> までの項目）。</summary>
+        private sealed class TabGroup
+        {
+            public string Label;
+            public readonly List<SettingSpec> Items = new List<SettingSpec>();
+        }
+
         /// <summary>行が押されたときの振る舞い。<b>キーの意味はここでは持たない</b>（値の作り方だけ）。</summary>
         private enum RowAction
         {
@@ -136,10 +154,26 @@ namespace ChatterMascot.Xr
         private Text _closeLabel;
 
         private readonly List<Row> _rows = new List<Row>();
+        private readonly List<TabButton> _tabButtons = new List<TabButton>();
 
         /// <summary>
-        /// <see cref="BuildRow"/> が <see cref="NewChild"/> で作った矩形の全部（行・note・見出し・
-        /// section の note）。<b><see cref="BuildCloseRow"/> の分は含めない</b>（作り直さない）。
+        /// 選んでいるタブのラベル。<b>ラベルで覚える</b>ので、パネルを閉じて開き直しても、
+        /// タブの無いページ（ペアリング）から戻っても保たれる。並びに無ければ先頭のタブを見せる。
+        /// </summary>
+        private string _selectedTab;
+
+        /// <summary>最後に渡された並び。タブを押したときの描き直しに使う。</summary>
+        private IReadOnlyList<SettingSpec> _lastItems;
+
+        private int _hoveredTab = -1;
+        private int _selectedTabIndex = -1;
+
+        /// <summary>直近のタブのあるページの高さ。タブの無いページ（ペアリング）も、この高さで縮尺を決める。</summary>
+        private float _tabbedPanelHeight;
+
+        /// <summary>
+        /// <see cref="Rebuild"/> が <see cref="NewChild"/> で作った矩形の全部（行・note・見出し・
+        /// section の note・タブ・フッター）。<b><see cref="BuildCloseRow"/> の分は含めない</b>（作り直さない）。
         /// <see cref="Rebuild"/> の作り直しで、ここに載っているものだけを破棄する。
         /// </summary>
         private readonly List<RectTransform> _builtRects = new List<RectTransform>();
@@ -236,6 +270,12 @@ namespace ChatterMascot.Xr
                 return true;
             }
 
+            if (_hoveredTab >= 0)
+            {
+                SelectTab(_hoveredTab);
+                return true;
+            }
+
             if (_hoveredRow != null && _hoveredRow.Interactive)
             {
                 Invoke(_hoveredRow, _hoveredIsNext, _hoveredColumn);
@@ -268,10 +308,21 @@ namespace ChatterMascot.Xr
         {
             var hoveringClose = _closeRect != null && TryRowLocalPoint(_closeRect, local, out _);
 
+            var tabHit = -1;
+            if (!hoveringClose)
+            {
+                for (var i = 0; i < _tabButtons.Count; i++)
+                {
+                    if (!TryRowLocalPoint(_tabButtons[i].Rect, local, out _)) continue;
+                    tabHit = i;
+                    break;
+                }
+            }
+
             Row hit = null;
             var isNext = false;
             var column = -1;
-            if (!hoveringClose)
+            if (!hoveringClose && tabHit < 0)
             {
                 foreach (var row in _rows)
                 {
@@ -285,9 +336,11 @@ namespace ChatterMascot.Xr
                 }
             }
 
-            if (hit == _hoveredRow && hoveringClose == _hoveringClose && isNext == _hoveredIsNext && column == _hoveredColumn) return;
+            if (hit == _hoveredRow && hoveringClose == _hoveringClose && isNext == _hoveredIsNext && column == _hoveredColumn
+                && tabHit == _hoveredTab) return;
 
             ClearHover();
+            _hoveredTab = tabHit;
             _hoveredRow = hit;
             _hoveredIsNext = isNext;
             _hoveredColumn = column;
@@ -300,6 +353,7 @@ namespace ChatterMascot.Xr
                 SetPinArrowColors(_hoveredRow, _hoveredColumn, _hoveredIsNext);
             }
             if (_hoveringClose && _closeBackground != null) _closeBackground.color = RowHoverColor;
+            if (_hoveredTab >= 0 && _hoveredTab < _tabButtons.Count) _tabButtons[_hoveredTab].Background.color = RowHoverColor;
         }
 
         /// <summary>
@@ -354,6 +408,8 @@ namespace ChatterMascot.Xr
                 SetPinArrowColors(_hoveredRow, -1, false);
             }
             if (_hoveringClose && _closeBackground != null) _closeBackground.color = CloseRowColor;
+            if (_hoveredTab >= 0 && _hoveredTab < _tabButtons.Count) _tabButtons[_hoveredTab].Background.color = TabColor(_hoveredTab);
+            _hoveredTab = -1;
             _hoveredRow = null;
             _hoveredColumn = -1;
             _hoveringClose = false;
@@ -487,32 +543,147 @@ namespace ChatterMascot.Xr
         }
 
         /// <summary>
-        /// 項目を反映する。構成（キー・種類の並び）が変わっていなければ行は作り直さず、
-        /// 値・有効/無効・note だけ差し替える。
+        /// 項目を反映する。構成（見えている項目のキー・種類の並び、選んでいるタブ）が変わっていなければ
+        /// 行は作り直さず、値・有効/無効・note だけ差し替える。
+        ///
+        /// ★ <b>パネルの高さは全タブの中で一番高いものにそろえる。</b> 中心で位置を合わせている
+        ///   （<see cref="XrPanelPlacement.Fit"/>）ので、タブごとに高さが違うと切り替えるたびに
+        ///   タブの列がレイの下からずれ、縮尺も変わる。
         /// </summary>
         private void Rebuild(IReadOnlyList<SettingSpec> items)
         {
-            var signature = Signature(items);
+            _lastItems = items;
+
+            var tabs = SplitTabs(items);
+            var hasTabs = tabs.Count > 0;
+            var selected = hasTabs ? SelectedTabIndex(tabs) : -1;
+            var visible = hasTabs ? tabs[selected].Items : items;
+            var footers = Footers(items);
+
+            var contentHeight = 0f;
+            if (hasTabs)
+            {
+                foreach (var tab in tabs) contentHeight = Mathf.Max(contentHeight, ContentExtent(tab.Items));
+            }
+            else
+            {
+                contentHeight = ContentExtent(items);
+            }
+
+            var signature = Signature(tabs, selected, visible, contentHeight, footers);
             if (signature == _layoutSignature)
             {
-                UpdateRows(items);
+                UpdateRows(visible);
                 return;
             }
 
             _layoutSignature = signature;
             ClearHover();
+            _selectedTabIndex = selected;
             foreach (var rect in _builtRects) Destroy(rect.gameObject);
             _builtRects.Clear();
             _rows.Clear();
+            _tabButtons.Clear();
 
             var y = -(PaddingPixels + RowHeightPixels) - RowSpacingPixels;
-            foreach (var spec in items) y = BuildRow(spec, y);
+            if (hasTabs)
+            {
+                BuildTabButtons(tabs, selected, y);
+                y -= RowHeightPixels + RowSpacingPixels;
+            }
 
-            _panelRect.sizeDelta = new Vector2(WidthPixels, PaddingPixels - y);
+            var top = y;
+            foreach (var spec in visible) y = BuildRow(spec, y);
+
+            // ★ フッターは一番高いタブの下に置く。低いタブでもパネルの下端に寄る
+            var bottom = BuildFooters(footers, top - contentHeight);
+
+            var height = PaddingPixels - bottom;
+            _panelRect.sizeDelta = new Vector2(WidthPixels, height);
+            if (hasTabs) _tabbedPanelHeight = height;
+            // ★ タブの無いページは行が少なく、自分の高さだけで縮尺を決めると大きく描かれる。
+            //   タブのページと同じ縮尺にそろえる
+            _placement.ScaleHeight = hasTabs ? 0f : _tabbedPanelHeight;
             _placement.Fit();
         }
 
-        private static string Signature(IReadOnlyList<SettingSpec> items)
+        private static List<SettingSpec> Footers(IReadOnlyList<SettingSpec> items)
+        {
+            var footers = new List<SettingSpec>();
+            foreach (var spec in items)
+            {
+                if (spec.Kind == SettingKind.Footer) footers.Add(spec);
+            }
+            return footers;
+        }
+
+        /// <returns>フッターの下端の y。</returns>
+        private float BuildFooters(List<SettingSpec> footers, float y)
+        {
+            foreach (var spec in footers)
+            {
+                var rect = NewChild(y, NoteHeightPixels);
+                _builtRects.Add(rect);
+                var text = InsetText(rect, TextAnchor.MiddleLeft, NoteFontSize, NoteColor);
+                text.text = spec.Label;
+                y -= NoteHeightPixels;
+            }
+            return y;
+        }
+
+        /// <summary>並びを <see cref="SettingKind.Tab"/> で区切る。<b>Tab が無ければ空</b>（全部を 1 ページとして描く）。</summary>
+        private static List<TabGroup> SplitTabs(IReadOnlyList<SettingSpec> items)
+        {
+            var tabs = new List<TabGroup>();
+            foreach (var spec in items)
+            {
+                if (spec.Kind == SettingKind.Tab) tabs.Add(new TabGroup { Label = spec.Label });
+                else if (spec.Kind != SettingKind.Footer && tabs.Count > 0) tabs[tabs.Count - 1].Items.Add(spec);
+            }
+            return tabs;
+        }
+
+        private int SelectedTabIndex(List<TabGroup> tabs)
+        {
+            for (var i = 0; i < tabs.Count; i++)
+            {
+                if (tabs[i].Label == _selectedTab) return i;
+            }
+            return 0;
+        }
+
+        private void SelectTab(int index)
+        {
+            var tabs = SplitTabs(_lastItems);
+            if (index < 0 || index >= tabs.Count) return;
+
+            _selectedTab = tabs[index].Label;
+            Rebuild(_lastItems);
+        }
+
+        private Color TabColor(int index) => index == _selectedTabIndex ? TabSelectedColor : RowColor;
+
+        private void BuildTabButtons(List<TabGroup> tabs, int selected, float y)
+        {
+            var inner = WidthPixels - SidePaddingPixels * 2f;
+            var width = (inner - TabGapPixels * (tabs.Count - 1)) / tabs.Count;
+            for (var i = 0; i < tabs.Count; i++)
+            {
+                var rect = NewChild(y, RowHeightPixels);
+                _builtRects.Add(rect);
+                rect.sizeDelta = new Vector2(width, RowHeightPixels);
+                rect.anchoredPosition = new Vector2(SidePaddingPixels + i * (width + TabGapPixels), y);
+
+                var background = rect.gameObject.AddComponent<Image>();
+                background.color = TabColor(i);
+                var label = BuildText(rect, Vector2.zero, Vector2.one, TextAnchor.MiddleCenter, LabelFontSize, LabelColor);
+                label.text = tabs[i].Label;
+                _tabButtons.Add(new TabButton { Rect = rect, Background = background });
+            }
+        }
+
+        private static string Signature(
+            List<TabGroup> tabs, int selected, IReadOnlyList<SettingSpec> items, float contentHeight, List<SettingSpec> footers)
         {
             var parts = new string[items.Count];
             for (var i = 0; i < items.Count; i++)
@@ -523,12 +694,45 @@ namespace ChatterMascot.Xr
                 //   後から付いた note を作り直さない UpdateRows が拾えず捨てられる
                 parts[i] = spec.Kind + ":" + (spec.Key ?? spec.Label) + (string.IsNullOrEmpty(spec.Note) ? "" : ":note");
             }
-            return string.Join("\u001f", parts);
+
+            // ★ 見えていないタブの構成が変わると高さが変わるので、高さも含める
+            var labels = new string[tabs.Count];
+            for (var i = 0; i < labels.Length; i++) labels[i] = tabs[i].Label;
+            var footerLabels = new string[footers.Count];
+            for (var i = 0; i < footerLabels.Length; i++) footerLabels[i] = footers[i].Label;
+            return string.Join("\u001e", labels) + "\u001d" + selected + "\u001d" + contentHeight.ToString("R")
+                + "\u001d" + string.Join("\u001e", footerLabels) + "\u001d" + string.Join("\u001f", parts);
+        }
+
+        /// <summary>項目の並びが縦に取る高さ。<see cref="BuildRow"/> の積み方と同じ <see cref="RowExtent"/> の合計。</summary>
+        private static float ContentExtent(IReadOnlyList<SettingSpec> items)
+        {
+            var total = 0f;
+            foreach (var spec in items) total += RowExtent(spec);
+            return total;
+        }
+
+        /// <summary>項目1件が縦に取る高さ（行・note・見出し・隙間）。<b>高さの式はここだけ</b>。</summary>
+        private static float RowExtent(SettingSpec spec)
+        {
+            var hasNote = !string.IsNullOrEmpty(spec.Note);
+            if (spec.Kind == SettingKind.Section)
+            {
+                return SectionGapPixels + RowHeightPixels + (hasNote ? NoteHeightPixels : 0f) + RowSpacingPixels;
+            }
+
+            if (!IsRowKind(spec)) return 0f;
+
+            var rowHeight = spec.Kind == SettingKind.Pin ? PinRowHeightPixels : RowHeightPixels;
+            return rowHeight + (hasNote ? NoteHeightPixels : 0f) + RowSpacingPixels;
         }
 
         /// <returns>次の行の開始 y（上端。負方向へ積む）。</returns>
         private float BuildRow(SettingSpec spec, float y)
         {
+            // ★ 次の行の開始 y は、積み方を RowExtent に一本化して求める（高さの計算と食い違わせない）
+            var next = y - RowExtent(spec);
+
             if (spec.Kind == SettingKind.Section)
             {
                 y -= SectionGapPixels;
@@ -545,22 +749,26 @@ namespace ChatterMascot.Xr
                     _builtRects.Add(sectionNoteRect);
                     var sectionNote = InsetText(sectionNoteRect, TextAnchor.UpperLeft, NoteFontSize, NoteColor);
                     sectionNote.text = spec.Note;
-                    y -= NoteHeightPixels;
                 }
-                return y - RowSpacingPixels;
+                return next;
             }
 
             if (!IsRowKind(spec))
             {
                 // ★★ 知らない Kind は描かない
-                return y;
+                return next;
             }
 
             var rowHeight = spec.Kind == SettingKind.Pin ? PinRowHeightPixels : RowHeightPixels;
             var rowRect = NewChild(y, rowHeight);
             _builtRects.Add(rowRect);
-            var background = rowRect.gameObject.AddComponent<Image>();
-            background.color = RowColor;
+            // ★ Info は背景を出さない（押せる行と見分けるため）
+            Image background = null;
+            if (spec.Kind != SettingKind.Info)
+            {
+                background = rowRect.gameObject.AddComponent<Image>();
+                background.color = RowColor;
+            }
 
             Text label = null;
             Text value = null;
@@ -617,7 +825,7 @@ namespace ChatterMascot.Xr
                 value = BuildText(rowRect, new Vector2(prevEnd, 0f), new Vector2(nextStart, 1f),
                     TextAnchor.MiddleCenter, ValueFontSize, LabelColor);
             }
-            else // Bool
+            else // Bool / Info
             {
                 label = BuildText(rowRect, new Vector2(0f, 0f), new Vector2(ValueColumnStart, 1f),
                     TextAnchor.MiddleLeft, LabelFontSize, LabelColor);
@@ -638,10 +846,7 @@ namespace ChatterMascot.Xr
                 noteRect = NewChild(y, NoteHeightPixels);
                 _builtRects.Add(noteRect);
                 note = InsetText(noteRect, TextAnchor.UpperLeft, NoteFontSize, NoteColor);
-                y -= NoteHeightPixels;
             }
-
-            y -= RowSpacingPixels;
 
             var row = new Row
             {
@@ -661,7 +866,7 @@ namespace ChatterMascot.Xr
             };
             _rows.Add(row);
             ApplyRowValues(row);
-            return y;
+            return next;
         }
 
         /// <summary>行の矩形の中に、列 <paramref name="column"/> の箱（▲・数字・▼）を作る。</summary>
@@ -688,7 +893,8 @@ namespace ChatterMascot.Xr
         private static bool IsRowKind(SettingSpec spec)
         {
             return spec.Kind == SettingKind.Bool || spec.Kind == SettingKind.Choice
-                || spec.Kind == SettingKind.Button || spec.Kind == SettingKind.Pin;
+                || spec.Kind == SettingKind.Button || spec.Kind == SettingKind.Pin
+                || spec.Kind == SettingKind.Info;
         }
 
         /// <summary>行を作り直さずに、値・有効/無効・note を反映する。</summary>
@@ -715,8 +921,13 @@ namespace ChatterMascot.Xr
             var noteColor = spec.Enabled ? NoteColor : DisabledNoteColor;
 
             // ★ Choice でラベルが空の行は Label が無い（値欄が行の全幅）
-            if (row.Label != null) row.Label.color = labelColor;
-            row.Background.color = row == _hoveredRow ? RowHoverColor : RowColor;
+            // ★ 状態でラベルが変わる行（共有ボタン）に追従する
+            if (row.Label != null)
+            {
+                row.Label.text = spec.Label;
+                row.Label.color = labelColor;
+            }
+            if (row.Background != null) row.Background.color = row == _hoveredRow ? RowHoverColor : RowColor;
 
             if (row.Value != null)
             {
@@ -752,7 +963,7 @@ namespace ChatterMascot.Xr
             if (row.NoteRect != null) row.NoteRect.gameObject.SetActive(!string.IsNullOrEmpty(spec.Note));
         }
 
-        /// <summary>Bool は ON/OFF、Choice は値ラベルだけ（‹ › は別の Text）、Button は値を持たない。</summary>
+        /// <summary>Bool は ON/OFF、Choice は値ラベルだけ（‹ › は別の Text）、Info は値そのまま、Button は値を持たない。</summary>
         private static string DisplayValue(SettingSpec spec)
         {
             switch (spec.Kind)
@@ -762,6 +973,9 @@ namespace ChatterMascot.Xr
 
                 case SettingKind.Choice:
                     return LabelOf(spec);
+
+                case SettingKind.Info:
+                    return spec.Value;
 
                 default:
                     return "";

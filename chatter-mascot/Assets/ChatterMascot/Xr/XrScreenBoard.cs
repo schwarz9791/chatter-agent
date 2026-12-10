@@ -67,9 +67,14 @@ namespace ChatterMascot.Xr
         private Vector2? _windowBoard;
         private bool _resizingWindow;
 
+        // 倍率 1 のときの大きさ（m）。つまむ前の大きさとして、拡縮の基準にする
         private Vector2 _sizeAtGrab;
 
-        private Vector2 Size => _windowBoard ?? XrBoardRules.Size(_longSide, _aspect);
+        // ★ 板が内部に持つ大きさ（_longSide・_windowBoard・つまむ前の値）は、すべて倍率 1 の単位。
+        //   世界での大きさは Size だけが倍率を掛けて返す。ウインドウの pt との換算と、覚えた大きさは倍率に依らない
+        private Vector2 UnscaledSize => _windowBoard ?? XrBoardRules.Size(_longSide, _aspect);
+
+        private Vector2 Size => UnscaledSize * _owner.ScreenScale;
 
         // カーソルが最後に指した板上の点（ローカル xy）と、そのフレーム
         private Vector2 _hoverLocal;
@@ -127,8 +132,11 @@ namespace ChatterMascot.Xr
             _order = value;
         }
 
-        /// <summary>板の大きさ（m）。</summary>
+        /// <summary>板の世界での大きさ（m）。表示の倍率を掛けた後。</summary>
         internal Vector2 BoardSize => Size;
+
+        /// <summary>表示の倍率が変わったので、板の見た目を作り直す。</summary>
+        internal void ApplyScale() => Apply();
 
         /// <summary>板の長辺（m）。</summary>
         public float LongSide => _longSide;
@@ -298,10 +306,11 @@ namespace ChatterMascot.Xr
                 {
                     _grabPoint = point;
                     _longSideAtGrab = _longSide;
-                    _sizeAtGrab = Size;
+                    _sizeAtGrab = UnscaledSize;
                     _resizingWindow = _windowBoard.HasValue;
+                    // 辺は世界のローカル座標で決めるので、世界での大きさと比べる
                     _sideAtGrab = XrBoardRules.SideOf(
-                        Quaternion.Inverse(_rotation) * (point - _position), _sizeAtGrab);
+                        Quaternion.Inverse(_rotation) * (point - _position), Size);
                     _hasDragBase = true;
                     Apply();
                     return;

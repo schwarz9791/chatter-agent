@@ -106,6 +106,11 @@ namespace ChatterMascot.Xr
             public Vector2Int Points;
         }
 
+        // 板の世界での大きさに掛ける倍率。板が持つ大きさ・覚えた大きさは倍率 1 の単位のまま保つ
+        private float _screenScale = 1f;
+
+        internal float ScreenScale => _screenScale;
+
         private readonly WaitForSeconds _poll = new WaitForSeconds(PollSeconds);
 
         /// <summary>出ている板。並びの順で、先頭が中心の板。</summary>
@@ -127,6 +132,16 @@ namespace ChatterMascot.Xr
 #else
             enabled = false;
 #endif
+        }
+
+        /// <summary>板の表示の倍率。今出ている板にもすぐ効かせる。0 以下と NaN は 1 とみなす。</summary>
+        public void SetScreenScale(float scale)
+        {
+            if (!(scale > 0f) || float.IsInfinity(scale)) scale = 1f;
+            if (Mathf.Approximately(scale, _screenScale)) return;
+            Debug.Log($"[Mascot] XR screen: scale {_screenScale:F2} -> {scale:F2}");
+            _screenScale = scale;
+            foreach (var board in _boards) board.ApplyScale();
         }
 
         /// <summary>この端末で部屋を暗くできるか。板が使える状態かには依らない。エディタでは常に false。</summary>

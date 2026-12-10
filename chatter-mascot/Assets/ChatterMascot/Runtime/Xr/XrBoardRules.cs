@@ -56,7 +56,7 @@ namespace ChatterMascot.Xr
         public const float DefaultLongSide = 1.2f;
 
         /// <summary>最初に置くときの、視点から板の中心までの距離（m）。</summary>
-        public const float DefaultDistance = 1.5f;
+        public const float DefaultDistance = 2f;
 
         public const float MinLongSide = 0.3f;
         public const float MaxLongSide = 3f;

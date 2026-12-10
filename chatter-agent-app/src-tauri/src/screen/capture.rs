@@ -187,6 +187,8 @@ impl Picker {
                     SCContentSharingPickerMode::SingleWindow
                         | SCContentSharingPickerMode::SingleDisplay,
                 );
+                // macOS の共有の項目に「ウインドウを追加…」を出すかはこの値で決まる
+                config.setAllowsChangingSelectedContent(true);
                 picker.setDefaultConfiguration(&config);
                 picker.addObserver(ProtocolObject::from_ref(&*observer.0));
                 picker.setActive(true);

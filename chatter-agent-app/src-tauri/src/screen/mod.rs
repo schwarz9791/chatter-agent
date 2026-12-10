@@ -96,8 +96,9 @@ enum Origin {
     Menu,
     /// 端末から。`seq` はその要求の番号、`window` は共有するウインドウ。
     Device { seq: u64, window: u32 },
-    /// macOS の共有の項目から足されたウインドウ。
-    Picker { window: u32 },
+    /// macOS の共有の項目から足されたウインドウ。`parent` は知らせを受けた共有の番号で、
+    /// それが消えていれば（全部やめた後など）置かない。
+    Picker { window: u32, parent: u32 },
 }
 
 /// 共有の記録を置けなかった理由。
@@ -436,7 +437,12 @@ impl Hub {
                 }
                 Some(window)
             }
-            Origin::Picker { window } => Some(window),
+            Origin::Picker { window, parent } => {
+                if !shares.iter().any(|s| s.stream == parent) {
+                    return Err(Refused::Superseded);
+                }
+                Some(window)
+            }
         };
         if let Some(window) = window_id {
             if shares.len() >= MAX_SHARES {
@@ -684,32 +690,34 @@ impl Hub {
 
     /// 知らせの宛先。`stream` があればその取得の共有、無ければ対象を選んでいる最中の共有。
     /// 取り除いた共有の古いストリームからの知らせは `None`。
-    fn picker_target(&self, stream: Option<&SCStream>) -> Option<(Arc<Capture>, Option<u32>)> {
+    fn picker_target(&self, stream: Option<&SCStream>) -> Option<(Arc<Capture>, u32, Option<u32>)> {
         lock(&self.shares)
             .iter()
             .find(|s| match stream {
                 Some(st) => s.capture.runs(st),
                 None => s.picking(),
             })
-            .map(|s| (s.capture.clone(), s.window_id))
+            .map(|s| (s.capture.clone(), s.stream, s.window_id))
     }
 
     fn picker_cancelled(&self, stream: Option<&SCStream>) {
-        if let Some((capture, _)) = self.picker_target(stream) {
+        if let Some((capture, _, _)) = self.picker_target(stream) {
             capture.picker_cancelled();
         }
     }
 
     fn picker_failed(&self, msg: &str) {
-        if let Some((capture, _)) = self.picker_target(None) {
-            capture.fail(format!("picker failed: {msg}"));
+        match self.picker_target(None) {
+            Some((capture, _, _)) => capture.fail(format!("picker failed: {msg}")),
+            None => self.log(&format!("Content sharing picker failed: {msg}")),
         }
     }
 
     /// ピッカーが内容を返した。macOS の共有の項目からウインドウを足したときは、
     /// 画面収録の許可があればウインドウごとの共有に分け、無ければ届いた形のまま 1 枚に映す。
     fn picker_updated(self: &Arc<Self>, filter: &SCContentFilter, stream: Option<&SCStream>) {
-        let Some((capture, own)) = self.picker_target(stream) else {
+        let Some((capture, parent, own)) = self.picker_target(stream) else {
+            self.log("Content sharing picker update ignored: no share for the stream");
             return;
         };
         let windows = windows::included(filter);
@@ -733,7 +741,7 @@ impl Hub {
                 continue;
             }
             let id = unsafe { window.windowID() };
-            match self.start_scwindow_share(window, Origin::Picker { window: id }) {
+            match self.start_scwindow_share(window, Origin::Picker { window: id, parent }) {
                 Ok(()) | Err(Refused::Superseded) => {}
                 Err(Refused::Full) => self.log(
                     "Window added from the macOS menu was not shared: the share limit is reached",

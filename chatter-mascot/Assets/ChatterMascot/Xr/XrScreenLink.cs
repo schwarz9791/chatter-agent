@@ -106,6 +106,11 @@ namespace ChatterMascot.Xr
             public Vector2Int Points;
         }
 
+        // 板の世界での大きさに掛ける倍率。板が持つ大きさ・覚えた大きさは倍率 1 の単位のまま保つ
+        private float _screenScale = 1f;
+
+        internal float ScreenScale => _screenScale;
+
         private readonly WaitForSeconds _poll = new WaitForSeconds(PollSeconds);
 
         /// <summary>出ている板。並びの順で、先頭が中心の板。</summary>
@@ -127,6 +132,16 @@ namespace ChatterMascot.Xr
 #else
             enabled = false;
 #endif
+        }
+
+        /// <summary>板の表示の倍率。今出ている板にもすぐ効かせる。0 以下と NaN は 1 とみなす。</summary>
+        public void SetScreenScale(float scale)
+        {
+            if (!(scale > 0f) || float.IsInfinity(scale)) scale = 1f;
+            if (Mathf.Approximately(scale, _screenScale)) return;
+            Debug.Log($"[Mascot] XR screen: scale {_screenScale:F2} -> {scale:F2}");
+            _screenScale = scale;
+            foreach (var board in _boards) board.ApplyScale();
         }
 
         /// <summary>この端末で部屋を暗くできるか。板が使える状態かには依らない。エディタでは常に false。</summary>
@@ -385,14 +400,33 @@ namespace ChatterMascot.Xr
         }
 
         /// <summary>
-        /// その板を並びの先頭（中心）へ移し、ほかの板の並びはそのままに、視線の正面を中心に並べ直す。
+        /// その板を並びの先頭（中心）へ移し、ほかの板の並びはそのままに、その板の今の向き・仰角・距離を基準に
+        /// 並べ直す（<see cref="XrBoardLayout.Arrange"/>）。中心の板はその場に残り、ほかの板は同じ距離で周りに並ぶ。
         /// 並べ替えた順は残るので、その後のリセットと板を足すときの枠もこの順に従う。
         /// </summary>
         internal void BringToCenter(XrScreenBoard board)
         {
             if (!_boards.Remove(board)) return;
             _boards.Insert(0, board);
-            ResetPosition();
+#if UNITY_ANDROID && !UNITY_EDITOR
+            var shown = _boards.FindAll(b => b.Shown && b.TryGetPose(out _, out _));
+            var camera = _origin.Camera;
+            if (shown.Count == 0 || camera == null || shown[0] != board) return;
+
+            var viewer = camera.transform.position;
+            board.TryGetPose(out var centerPosition, out _);
+            var sizes = new List<Vector2>(shown.Count);
+            foreach (var b in shown) sizes.Add(b.BoardSize);
+            var poses = XrBoardLayout.Arrange(viewer, centerPosition, sizes);
+
+            var offset = centerPosition - viewer;
+            var flat = new Vector2(offset.x, offset.z).magnitude;
+            Debug.Log($"[Mascot] XR arrange: stream={board.Stream} distance={offset.magnitude:F2} elevation={Mathf.Atan2(offset.y, flat) * Mathf.Rad2Deg:F1}");
+
+            // 並べる枠を超えた板は動かさない
+            for (var i = 0; i < poses.Length; i++) shown[i].PlaceAt(poses[i].position, poses[i].rotation);
+            ArrangeLayers();
+#endif
         }
 
         /// <summary>

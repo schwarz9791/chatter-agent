@@ -4,6 +4,7 @@ using System.Linq;
 using ChatterMascot.Settings;
 using ChatterMascot.Ui;
 using ChatterMascot.Vrm;
+using ChatterMascot.Xr;
 using NUnit.Framework;
 
 namespace ChatterMascot.Tests
@@ -23,7 +24,7 @@ namespace ChatterMascot.Tests
             foreach (var layout in XrLayouts())
             {
                 var keys = layout
-                    .Where(s => s.Kind != SettingKind.Section)
+                    .Where(s => s.Kind != SettingKind.Section && s.Kind != SettingKind.Tab && s.Kind != SettingKind.Footer)
                     .Select(s => s.Key)
                     .ToList();
 
@@ -34,11 +35,12 @@ namespace ChatterMascot.Tests
 
         /// <summary>見出し以外はキーを持ち、見出しはキーを持たない</summary>
         [Test]
-        public void SectionsHaveNoKeyAndEverythingElseDoes()
+        public void SectionsAndTabsHaveNoKeyAndEverythingElseDoes()
         {
             foreach (var spec in XrLayouts().SelectMany(l => l))
             {
-                if (spec.Kind == SettingKind.Section) Assert.That(spec.Key, Is.Null, spec.Label);
+                if (spec.Kind == SettingKind.Section || spec.Kind == SettingKind.Tab || spec.Kind == SettingKind.Footer)
+                    Assert.That(spec.Key, Is.Null, spec.Label);
                 else Assert.That(spec.Key, Is.Not.Null.And.Not.Empty, spec.Label);
                 // ★ 「モーションを確認」は見出しの直下に置くのでラベルを持たない
                 if (spec.Key != SettingKeys.MotionPreview) Assert.That(spec.Label, Is.Not.Null.And.Not.Empty);
@@ -49,7 +51,7 @@ namespace ChatterMascot.Tests
         [Test]
         public void ChoiceValuesExistInTheirChoices()
         {
-            foreach (var spec in XrLayouts().SelectMany(l => l).Where(s => s.Kind == SettingKind.Choice))
+            foreach (var spec in XrLayouts().SelectMany(l => l).Where(s => s.Kind == SettingKind.Choice || s.Kind == SettingKind.Slider))
             {
                 if (spec.Choices.Count == 0) continue;
                 Assert.That(spec.Choices.Select(c => c.Value), Contains.Item(spec.Value), spec.Key);
@@ -90,11 +92,11 @@ namespace ChatterMascot.Tests
         }
 
         [Test]
-        public void ShowsTheBuildVersionAtTheEndOfTheXrPage()
+        public void ShowsTheBuildVersionAsTheXrFooter()
         {
             var last = SettingsSchema.BuildXr(new SettingsContext { AppVersion = "1.2.3" }).Last();
 
-            Assert.That(last.Kind, Is.EqualTo(SettingKind.Section));
+            Assert.That(last.Kind, Is.EqualTo(SettingKind.Footer));
             Assert.That(last.Label, Does.Contain("1.2.3"));
         }
 
@@ -348,16 +350,169 @@ namespace ChatterMascot.Tests
 
             Assert.That(keys, Is.EqualTo(new[]
             {
-                SettingKeys.Mute, SettingKeys.XrShowPlanes,
-                SettingKeys.XrDimming,
-                null, SettingKeys.XrHandControl, SettingKeys.XrHostDim,
-                null, SettingKeys.XrHeight, SettingKeys.AssetSync, SettingKeys.AssetSyncNow,
+                null, null, SettingKeys.Mute, SettingKeys.Volume,
+                null, SettingKeys.XrHeight,
                 null, SettingKeys.MotionPreview, SettingKeys.MotionPreviewPlay,
                 SettingKeys.Walk, SettingKeys.CursorGaze, SettingKeys.Blink,
-                null, SettingKeys.PairingOpen,
+                null, SettingKeys.AssetSync, SettingKeys.AssetSyncNow,
+                null, null, SettingKeys.ServerInfo, SettingKeys.PairingOpen,
+                null, SettingKeys.XrDimming, SettingKeys.XrShowPlanes,
                 null, SettingKeys.ResetPosition, SettingKeys.ResetScreenPosition, SettingKeys.ResetAll,
+                null, SettingKeys.XrShareToggle, SettingKeys.XrScreenScale, SettingKeys.XrHandControl, SettingKeys.XrHostDim,
                 null,
             }));
+        }
+
+        /// <summary>タブごとの中身。次の Tab までの項目を、タブのラベルで引く。</summary>
+        private static List<KeyValuePair<string, List<SettingSpec>>> TabsOf(IReadOnlyList<SettingSpec> items)
+        {
+            var tabs = new List<KeyValuePair<string, List<SettingSpec>>>();
+            foreach (var spec in items)
+            {
+                if (spec.Kind == SettingKind.Tab) tabs.Add(new KeyValuePair<string, List<SettingSpec>>(spec.Label, new List<SettingSpec>()));
+                else if (tabs.Count > 0) tabs[tabs.Count - 1].Value.Add(spec);
+            }
+            return tabs;
+        }
+
+        private static bool IsPressable(SettingSpec spec)
+        {
+            return spec.Kind == SettingKind.Bool || spec.Kind == SettingKind.Choice || spec.Kind == SettingKind.Slider
+                || spec.Kind == SettingKind.Button || spec.Kind == SettingKind.Pin;
+        }
+
+        [Test]
+        public void XrHasThreeTabsEachWithAPressableRow()
+        {
+            var tabs = TabsOf(SettingsSchema.BuildXr(XrContext()));
+
+            Assert.That(tabs.Select(t => t.Key), Is.EqualTo(new[]
+            {
+                UiText.Ja.XrTabMascot, UiText.Ja.XrTabConnection, UiText.Ja.SectionScreenSharing,
+            }));
+            foreach (var tab in tabs) Assert.That(tab.Value.Any(IsPressable), Is.True, tab.Key);
+        }
+
+        [Test]
+        public void XrHasTwoTabsWithoutTheScreenBoard()
+        {
+            var context = XrContext();
+            context.XrScreenAvailable = false;
+
+            var tabs = TabsOf(SettingsSchema.BuildXr(context));
+
+            Assert.That(tabs.Count, Is.EqualTo(2));
+            foreach (var tab in tabs) Assert.That(tab.Value.Any(IsPressable), Is.True, tab.Key);
+        }
+
+        [Test]
+        public void XrPairingPageHasNoTabs()
+        {
+            var context = XrContext();
+            context.PairingOpen = true;
+
+            Assert.That(SettingsSchema.BuildXr(context).Any(s => s.Kind == SettingKind.Tab), Is.False);
+        }
+
+        [Test]
+        public void XrVolumeAndScreenScaleDefaultsExistInTheirChoices()
+        {
+            var items = SettingsSchema.BuildXr(XrContext());
+
+            foreach (var key in new[] { SettingKeys.Volume, SettingKeys.XrScreenScale })
+            {
+                var spec = Find(items, key);
+                Assert.That(spec.Choices.Select(c => c.Value), Contains.Item(spec.Value), key);
+            }
+            Assert.That(Find(items, SettingKeys.Volume).Choices.Last().Label, Is.EqualTo("100%"));
+            Assert.That(Find(items, SettingKeys.XrScreenScale).Choices.First().Label, Is.EqualTo("50%"));
+        }
+
+        [TestCase(0f)]
+        [TestCase(0.3f)]
+        [TestCase(0.7f)]
+        [TestCase(1f)]
+        public void XrVolumeValuesExistInTheirChoices(float volume)
+        {
+            var context = XrContext();
+            context.Settings = MascotSettings.Defaults.WithVolume(volume);
+
+            var spec = Find(SettingsSchema.BuildXr(context), SettingKeys.Volume);
+
+            Assert.That(spec.Choices.Select(c => c.Value), Contains.Item(spec.Value));
+        }
+
+        [TestCase(0.5f)]
+        [TestCase(1.25f)]
+        [TestCase(2f)]
+        public void XrScreenScaleValuesExistInTheirChoices(float scale)
+        {
+            var context = XrContext();
+            context.Settings = MascotSettings.Defaults.WithXrScreenScale(scale);
+
+            var spec = Find(SettingsSchema.BuildXr(context), SettingKeys.XrScreenScale);
+
+            Assert.That(spec.Choices.Select(c => c.Value), Contains.Item(spec.Value));
+        }
+
+        [Test]
+        public void XrServerInfoShowsTheAddressOrSearchingAndAlwaysHasANote()
+        {
+            var context = XrContext();
+
+            var searching = Find(SettingsSchema.BuildXr(context), SettingKeys.ServerInfo);
+            context.ServerAddress = "192.168.1.5:8570";
+            context.ServerConnected = true;
+            var connected = Find(SettingsSchema.BuildXr(context), SettingKeys.ServerInfo);
+
+            Assert.That(searching.Kind, Is.EqualTo(SettingKind.Info));
+            Assert.That(searching.Value, Is.EqualTo(UiText.Ja.XrServerSearching));
+            Assert.That(searching.Note, Is.EqualTo(UiText.Ja.XrServerDisconnectedNote));
+            Assert.That(connected.Value, Is.EqualTo("192.168.1.5:8570"));
+            Assert.That(connected.Note, Is.EqualTo(UiText.Ja.XrServerConnectedNote));
+        }
+
+        /// <summary>読めない接続先は、探している最中と見分けがつくように出す</summary>
+        [Test]
+        public void XrServerInfoDoesNotLookSearchingWhenTheAddressIsUnreadable()
+        {
+            var context = XrContext();
+            context.ServerAddress = "";
+
+            var spec = Find(SettingsSchema.BuildXr(context), SettingKeys.ServerInfo);
+
+            Assert.That(spec.Value, Is.Not.EqualTo(UiText.Ja.XrServerSearching).And.Not.Empty);
+        }
+
+        [Test]
+        public void XrShareToggleFollowsTheLinkAndAlwaysHasANote()
+        {
+            var context = XrContext();
+
+            var offline = Find(SettingsSchema.BuildXr(context), SettingKeys.XrShareToggle);
+            context.ShareLink = ShareLink.Connected;
+            var connected = Find(SettingsSchema.BuildXr(context), SettingKeys.XrShareToggle);
+            context.ShareLink = ShareLink.Sharing;
+            var sharing = Find(SettingsSchema.BuildXr(context), SettingKeys.XrShareToggle);
+
+            Assert.That(offline.Enabled, Is.False);
+            Assert.That(connected.Enabled, Is.True);
+            Assert.That(connected.Label, Is.EqualTo(UiText.Ja.XrShareStart));
+            Assert.That(sharing.Enabled, Is.True);
+            Assert.That(sharing.Label, Is.EqualTo(UiText.Ja.XrShareStop));
+            foreach (var spec in new[] { offline, connected, sharing }) Assert.That(spec.Note, Is.Not.Empty);
+        }
+
+        [Test]
+        public void XrOmitsTheRoomSectionWhenItWouldBeEmpty()
+        {
+            var context = XrContext();
+            context.XrDimmingSupported = false;
+            context.XrPlanesAvailable = false;
+
+            var labels = SettingsSchema.BuildXr(context).Where(s => s.Kind == SettingKind.Section).Select(s => s.Label);
+
+            Assert.That(labels, Has.None.EqualTo(UiText.Ja.SectionRoom));
         }
 
         [Test]
@@ -625,13 +780,24 @@ namespace ChatterMascot.Tests
             Assert.That(spec.Label, Is.Empty);
         }
 
+        /// <summary>段のある値はスライダーで出し、選べるスライダーは段を 2 つ以上持つ</summary>
+        [Test]
+        public void XrSteppedValuesAreSlidersWithSteps()
+        {
+            var sliders = XrLayouts().SelectMany(l => l).Where(s => s.Kind == SettingKind.Slider).ToList();
+            Assert.That(sliders.Select(s => s.Key), Does.Contain(SettingKeys.Volume));
+            Assert.That(sliders.Select(s => s.Key), Does.Contain(SettingKeys.XrHeight));
+            Assert.That(sliders.Select(s => s.Key), Does.Contain(SettingKeys.XrScreenScale));
+            foreach (var spec in sliders.Where(s => s.Enabled)) Assert.That(spec.Choices.Count, Is.GreaterThan(1), spec.Key);
+        }
+
         [Test]
         public void XrChoiceValuesExistInTheirChoices()
         {
             var context = XrContext();
             context.Settings = MascotSettings.Defaults.WithXrHeight(999f); // 実寸へクランプされる側
 
-            foreach (var spec in SettingsSchema.BuildXr(context).Where(s => s.Kind == SettingKind.Choice))
+            foreach (var spec in SettingsSchema.BuildXr(context).Where(s => s.Kind == SettingKind.Choice || s.Kind == SettingKind.Slider))
             {
                 if (spec.Choices.Count == 0) continue;
                 Assert.That(spec.Choices.Select(c => c.Value), Contains.Item(spec.Value), spec.Key);

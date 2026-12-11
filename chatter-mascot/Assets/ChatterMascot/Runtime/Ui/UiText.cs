@@ -31,7 +31,6 @@ namespace ChatterMascot.Ui
         public abstract string SectionScreenSharing { get; }
 
         // ── キャラクター ──────────────────────────────────
-        public abstract string SectionCharacter { get; }
         public abstract string Size { get; }
 
         // ── モーション ──────────────────────────────────
@@ -80,6 +79,25 @@ namespace ChatterMascot.Ui
         public abstract string XrResetAllNote { get; }
         public abstract string XrResetAllConfirmNote { get; }
         public abstract string XrClose { get; }
+
+        // ── XR: タブ・音量・接続先・画面共有の操作 ──────────────────────────────────
+        public abstract string XrTabMascot { get; }
+        public abstract string XrTabConnection { get; }
+        public abstract string SectionSync { get; }
+        public abstract string SectionAudio { get; }
+        public abstract string SectionModel { get; }
+        public abstract string SectionRoom { get; }
+        public abstract string Volume { get; }
+        public abstract string XrServerAddress { get; }
+        public abstract string XrServerSearching { get; }
+        public abstract string XrServerConnectedNote { get; }
+        public abstract string XrServerDisconnectedNote { get; }
+        public abstract string XrShareStart { get; }
+        public abstract string XrShareStop { get; }
+        public abstract string XrShareStartNote { get; }
+        public abstract string XrShareStopNote { get; }
+        public abstract string XrShareOfflineNote { get; }
+        public abstract string XrScreenScale { get; }
 
         // ── XR: 共有するウインドウを選ぶ ──────────────────────────────────
         public abstract string XrShareHeading { get; }

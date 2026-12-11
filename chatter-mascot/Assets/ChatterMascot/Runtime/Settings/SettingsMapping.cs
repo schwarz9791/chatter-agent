@@ -22,7 +22,7 @@ namespace ChatterMascot.Settings
 
         /// <summary>
         /// 音量の範囲と刻み。<b>0.0〜1.0</b>（画面には <b>0〜100%</b> で出る。
-        /// → <see cref="SettingDisplay.Percent"/>）。
+        /// → <see cref="VolumeChoices"/>）。
         ///
         /// ★★ <b>1.0 より上へ戻さないこと。</b> 1.0 超えが効くのは macOS
         ///   （<c>afplay -v</c>）だけで、Android の <see cref="UnityEngine.AudioSource.volume"/> は
@@ -43,7 +43,7 @@ namespace ChatterMascot.Settings
         ///
         /// ★★ <b><see cref="ScaleMin"/> / <see cref="ScaleMax"/>（デスクトップのウィンドウ倍率）とは
         ///   別物。</b> 混同しないよう、こちらは必ず <c>Xr</c> を頭に付けて区別する。
-        /// ★ 刻み（<c>Step</c>）は持たない。XR の設定パネルにスライダーを出さないので、
+        /// ★ 距離・方位・足元の深さは刻み（<c>Step</c>）を持たない。XR の設定パネルから変えないので、
         ///   刻みへ丸める理由が無い（→ <see cref="SettingsJson"/> の <c>xr</c> 読み取り）。
         /// ★ 既定は「机の上のミニチュアを、正面の画面を避けた右側に」置く。グラスの表示視野は
         ///   ヘッドセットより狭いので、方位と足元の深さは<b>起動時の正面を向いたまま全身が視野に
@@ -66,14 +66,33 @@ namespace ChatterMascot.Settings
         public const float XrDimmingStep = 0.25f;
         public const float XrDefaultDimming = 0f;
 
-        /// <summary>減光の選択肢（0〜100%）。表記は言語によらないので <c>UiText</c> を取らない。</summary>
-        public static IReadOnlyList<SettingChoice> XrDimmingChoices()
+        public const float XrScreenScaleMin = 0.5f;
+        public const float XrScreenScaleMax = 2f;
+        public const float XrScreenScaleStep = 0.25f;
+        public const float XrDefaultScreenScale = 1f;
+
+        /// <summary>音量の選択肢（0〜100%）。</summary>
+        public static IReadOnlyList<SettingChoice> VolumeChoices() => PercentChoices(VolumeMin, VolumeMax, VolumeStep);
+
+        /// <summary>画面の表示倍率の選択肢（50〜200%）。</summary>
+        public static IReadOnlyList<SettingChoice> XrScreenScaleChoices() =>
+            PercentChoices(XrScreenScaleMin, XrScreenScaleMax, XrScreenScaleStep);
+
+        /// <summary>減光の選択肢（0〜100%）。</summary>
+        public static IReadOnlyList<SettingChoice> XrDimmingChoices() => PercentChoices(XrDimmingMin, XrDimmingMax, XrDimmingStep);
+
+        /// <summary>
+        /// <paramref name="min"/>〜<paramref name="max"/> を刻みごとに並べた選択肢。値は <see cref="Format"/>、
+        /// ラベルは <c>70%</c> の形。表記は言語によらないので <c>UiText</c> を取らない。
+        /// </summary>
+        private static IReadOnlyList<SettingChoice> PercentChoices(float min, float max, float step)
         {
             var choices = new List<SettingChoice>();
-            for (var i = 0; i <= 4; i++)
+            var count = (int)Math.Round((max - min) / step);
+            for (var i = 0; i <= count; i++)
             {
-                var level = XrDimmingMin + i * XrDimmingStep;
-                choices.Add(new SettingChoice(Format(level), (i * 25) + "%"));
+                var level = RoundToStep(min + i * step, step);
+                choices.Add(new SettingChoice(Format(level), Math.Round(level * 100) + "%"));
             }
             return choices;
         }

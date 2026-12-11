@@ -9,6 +9,17 @@ namespace ChatterMascot.Tests
     [TestFixture]
     public sealed class ServerUrlTests
     {
+        /// <summary>★ 接続先の表示は host:port だけ。userinfo やクエリ（トークンを載せうる部分）は出さない</summary>
+        [TestCase("ws://192.168.1.5:8570", "192.168.1.5:8570")]
+        [TestCase("wss://mascot.example:443", "mascot.example:443")]
+        [TestCase("ws://user:secret@192.168.1.5:8570/?token=abc", "192.168.1.5:8570")]
+        [TestCase("", "")]
+        [TestCase(null, "")]
+        public void ToDisplayAddressKeepsOnlyHostAndPort(string url, string expected)
+        {
+            Assert.That(ServerUrl.ToDisplayAddress(url), Is.EqualTo(expected));
+        }
+
         [TestCase("ws://127.0.0.1:8570")]
         [TestCase("wss://mascot.example:443")]
         [TestCase("ws://192.168.1.5:8570")]

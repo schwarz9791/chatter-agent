@@ -15,34 +15,32 @@ namespace ChatterMascot.Settings
         /// <summary>見出し。値を持たない</summary>
         Section,
         Bool,
+
+        /// <summary>スライダー。選択肢（<see cref="SettingSpec.Choices"/>）を等間隔の目盛りに並べる（→ <see cref="SettingSpec.Slider"/>）</summary>
         Slider,
         Choice,
         Button,
 
         /// <summary>4 桁の PIN。<see cref="SettingSpec.Value"/> は 4 桁の数字の文字列</summary>
         Pin,
+
+        /// <summary>
+        /// タブ。値を持たない。次の <see cref="Tab"/> までの項目がそのタブの中身になる。
+        /// ★ 並びに 1 つも無ければタブの列は出ない（ペアリングのサブページ）。
+        /// </summary>
+        Tab,
+
+        /// <summary>表示だけの行。ラベルが左、<see cref="SettingSpec.Value"/> が右。押せない</summary>
+        Info,
+
+        /// <summary>
+        /// パネルの下端に寄せる小さな文字。値を持たず、押せない。
+        /// ★ タブに属さない。並びのどこに置いても、どのタブを開いていても出る。
+        /// </summary>
+        Footer,
     }
 
-    /// <summary>
-    /// <see cref="SettingKind.Slider"/> の読み値の<b>見せ方</b>。
-    ///
-    /// ★★ <b>値の意味は変えない。</b> スライダーが持つ値も、C# へ返る値も、
-    ///   <c>settings.json</c> に載る値も<b>常に生の数</b>（音量なら 0.0〜1.0）。
-    ///   ここで変えるのは<b>読み値のラベルだけ</b>。
-    ///
-    /// ★ <b>ネイティブに「その項目が何か」を知らせないための形。</b> 「音量なら % で出す」を
-    ///   ObjC に書くと、設定のキーを持たせないという作りの前提が崩れる。
-    /// </summary>
-    public enum SettingDisplay
-    {
-        /// <summary>生の数をそのまま（<c>1.5</c>）。倍率のスライダー（大きさ・話す速さ）はこちら</summary>
-        Number,
-
-        /// <summary>100 倍して <c>%</c> を付ける（<c>0.7</c> → <c>70%</c>）</summary>
-        Percent,
-    }
-
-    /// <summary><see cref="SettingKind.Choice"/> の選択肢1件</summary>
+    /// <summary><see cref="SettingKind.Choice"/> と <see cref="SettingKind.Slider"/> の選択肢1件</summary>
     public readonly struct SettingChoice : IEquatable<SettingChoice>
     {
         public SettingChoice(string value, string label)
@@ -99,7 +97,8 @@ namespace ChatterMascot.Settings
         public SettingKind Kind { get; private set; }
 
         /// <summary>
-        /// 変更通知で返ってくるキー。<see cref="SettingKind.Section"/> だけ <c>null</c>。
+        /// 変更通知で返ってくるキー。<see cref="SettingKind.Section"/> と <see cref="SettingKind.Tab"/>、
+        /// <see cref="SettingKind.Footer"/> は <c>null</c>。
         ///
         /// ★ <b>重複させないこと</b>（<c>SettingsSchemaTests</c> が落として教える）。
         ///   重複すると、どちらの項目を触っても同じ振り分け先に飛ぶ。
@@ -109,29 +108,11 @@ namespace ChatterMascot.Settings
         public string Label { get; private set; }
 
         /// <summary>
-        /// 現在の値。<b>文字列で持つ</b>（ネイティブへは JSON で渡すので、型ごとに枝を増やさない）。
+        /// 現在の値。<b>文字列で持つ</b>（型ごとに枝を増やさない）。
         /// <see cref="SettingKind.Bool"/> は <c>"true"</c> / <c>"false"</c>、
-        /// <see cref="SettingKind.Slider"/> は <c>InvariantCulture</c> の数字。
+        /// <see cref="SettingKind.Choice"/> と <see cref="SettingKind.Slider"/> は選択肢の <see cref="SettingChoice.Value"/>。
         /// </summary>
         public string Value { get; private set; }
-
-        public float Min { get; private set; }
-        public float Max { get; private set; }
-
-        /// <summary>
-        /// スライダーの刻み。<b>ネイティブは <c>NSSlider</c> に渡すだけ</b>
-        /// （<c>setNumberOfTickMarks:</c> / <c>setAllowsTickMarkValuesOnly:</c>）。
-        ///
-        /// ★ <b><c>max - min</c> を割り切ること</b>（<c>SettingsSchemaTests</c> が見ている）。
-        ///   割り切れないと、最大値にハンドルが止まらない。
-        /// </summary>
-        public float Step { get; private set; }
-
-        /// <summary>
-        /// 読み値の見せ方（<see cref="SettingKind.Slider"/> のときだけ意味がある）。
-        /// ★ 既定は <see cref="SettingDisplay.Number"/>。
-        /// </summary>
-        public SettingDisplay Display { get; private set; }
 
         public IReadOnlyList<SettingChoice> Choices { get; private set; }
 
@@ -161,6 +142,27 @@ namespace ChatterMascot.Settings
             return spec;
         }
 
+        /// <summary>タブ。タブの中の小見出しは <see cref="Section"/> を使う。</summary>
+        public static SettingSpec Tab(string label)
+        {
+            return new SettingSpec(SettingKind.Tab, null, label);
+        }
+
+        /// <summary>パネルの下端に寄せる文字（→ <see cref="SettingKind.Footer"/>）。</summary>
+        public static SettingSpec Footer(string label)
+        {
+            return new SettingSpec(SettingKind.Footer, null, label);
+        }
+
+        /// <summary>表示だけの行。キーは持つが、押されても変更通知は出ない。</summary>
+        public static SettingSpec Info(string key, string label, string value, string note = "")
+        {
+            var spec = new SettingSpec(SettingKind.Info, key, label);
+            spec.Value = value ?? "";
+            spec.Note = note ?? "";
+            return spec;
+        }
+
         public static SettingSpec Bool(string key, string label, bool value, bool enabled = true, string note = "")
         {
             var spec = new SettingSpec(SettingKind.Bool, key, label);
@@ -170,18 +172,21 @@ namespace ChatterMascot.Settings
             return spec;
         }
 
+        /// <summary>
+        /// 選択肢を等間隔の目盛りに並べたスライダー。値と変更通知は <see cref="Choice"/> と同じく選択肢の
+        /// <see cref="SettingChoice.Value"/>、読み値は <see cref="SettingChoice.Label"/>。
+        ///
+        /// ★ 選択肢の値の間隔はそろっていなくてよい（大きさの段は等比）。目盛りの間隔は常に等しい。
+        /// </summary>
         public static SettingSpec Slider(
-            string key, string label, float value, float min, float max, float step,
-            bool enabled = true, string note = "", SettingDisplay display = SettingDisplay.Number)
+            string key, string label, string value, IReadOnlyList<SettingChoice> choices,
+            bool enabled = true, string note = "")
         {
             var spec = new SettingSpec(SettingKind.Slider, key, label);
-            spec.Value = SettingsMapping.Format(SettingsMapping.RoundToStep(value, step));
-            spec.Min = min;
-            spec.Max = max;
-            spec.Step = step;
+            spec.Value = value ?? "";
+            spec.Choices = choices ?? NoChoices;
             spec.Enabled = enabled;
             spec.Note = note ?? "";
-            spec.Display = display;
             return spec;
         }
 
@@ -225,11 +230,7 @@ namespace ChatterMascot.Settings
             if (source == null) return null;
             var spec = new SettingSpec(source.Kind, source.Key, source.Label);
             spec.Value = source.Value;
-            spec.Min = source.Min;
-            spec.Max = source.Max;
-            spec.Step = source.Step;
-            // ★ ここに写し忘れると、注記が付いた瞬間だけ % が消える
-            spec.Display = source.Display;
+            // ★ ここに写し忘れると、注記が付いた瞬間だけ選択肢が消えて押せなくなる
             spec.Choices = source.Choices;
             spec.Enabled = source.Enabled;
             spec.Note = note ?? "";

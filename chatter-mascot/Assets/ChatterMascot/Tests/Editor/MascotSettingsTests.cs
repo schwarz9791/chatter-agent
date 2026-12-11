@@ -41,6 +41,16 @@ namespace ChatterMascot.Tests
         }
 
         [Test]
+        public void XrScreenScaleDefaultsToOneAndParticipatesInEquality()
+        {
+            Assert.That(MascotSettings.Defaults.XrScreenScale, Is.EqualTo(1f));
+            Assert.That(MascotSettings.Defaults.WithXrScreenScale(1.5f), Is.Not.EqualTo(MascotSettings.Defaults));
+            Assert.That(
+                MascotSettings.Defaults.WithXrScreenScale(1.5f).GetHashCode(),
+                Is.Not.EqualTo(MascotSettings.Defaults.GetHashCode()));
+        }
+
+        [Test]
         public void WithMutedKeepsTheOtherValues()
         {
             var settings = MascotSettings.Defaults.WithVolume(0.3f).WithMuted(true);

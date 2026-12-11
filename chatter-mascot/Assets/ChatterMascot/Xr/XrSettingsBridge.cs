@@ -88,6 +88,11 @@ namespace ChatterMascot.Xr
         /// <summary>直近に <see cref="RebuildContext"/> で見たホストの値（<see cref="WatchHostDim"/> が見る）。</summary>
         private bool? _lastHostDim;
 
+        /// <summary>直近に <see cref="RebuildContext"/> で見た接続と共有の状態（<see cref="WatchConnection"/> が見る）。</summary>
+        private string _lastServerAddress;
+        private bool _lastServerConnected;
+        private ShareLink _lastShareLink;
+
         private MascotRunner _runner;
 
         public void Begin(VrmStage stage, XROrigin origin, XrGrab grab, XrWalk walk, XrScreenLink screens, XrPlaneWires planeWires)
@@ -133,6 +138,7 @@ namespace ChatterMascot.Xr
             var startSettings = host != null ? host.Current : MascotSettings.Defaults;
             _walk.SetEnabled(startSettings.Walk);
             _screens.SetDimming(startSettings.XrDimming);
+            _screens.SetScreenScale(startSettings.XrScreenScale);
             _planeWires.SetVisible(startSettings.XrShowPlanes);
         }
 
@@ -152,6 +158,7 @@ namespace ChatterMascot.Xr
             WatchMotionClips();
             WatchAssetSync();
             WatchHostDim();
+            WatchConnection();
             WatchKeyboard();
             if (_screens != null) _screens.SetTyping(_keyboard != null);
             if (_sharePanel.IsOpen) _sharePanel.Refresh(_screens.Link, _screens.WindowListVersion, _screens.BoardsAppeared, Time.unscaledTime, () => _screens.WindowList, _screens.LastShares);
@@ -268,6 +275,33 @@ namespace ChatterMascot.Xr
             Refresh();
         }
 
+        /// <summary>
+        /// 接続先・接続の状態・共有の状態が変わったら、パネルを開いている間だけ追いつかせる
+        /// （<see cref="WatchHostDim"/> と同じ形）。
+        /// </summary>
+        private void WatchConnection()
+        {
+            if (!_panel.IsOpen) return;
+
+            var runner = ResolveRunner();
+            if (CurrentServerAddress(runner) == _lastServerAddress
+                && CurrentServerConnected(runner) == _lastServerConnected
+                && CurrentShareLink() == _lastShareLink) return;
+
+            Refresh();
+        }
+
+        /// <summary>表示用の <c>host:port</c>。探している最中は <c>null</c>、読めないときは空文字。</summary>
+        private static string CurrentServerAddress(MascotRunner runner)
+        {
+            if (runner == null) return "";
+            return runner.ServerDiscovering ? null : ServerUrl.ToDisplayAddress(runner.ServerUrl);
+        }
+
+        private static bool CurrentServerConnected(MascotRunner runner) => runner != null && runner.ServerConnected;
+
+        private ShareLink CurrentShareLink() => _screens != null && _screens.enabled ? _screens.Link : ShareLink.Disconnected;
+
         private bool? CurrentHostDim() => _screens != null && _screens.enabled ? _screens.HostDim : null;
 
         /// <summary>★ 1回引いたら使い回す（毎フレーム走査しない）。</summary>
@@ -350,13 +384,15 @@ namespace ChatterMascot.Xr
         /// <summary>
         /// pinch に入った瞬間に <see cref="Pick"/> の結果を渡して押す（<c>XrGrab.TryGrab</c>）。
         /// </summary>
-        internal void Press(Target target, Ray ray)
+        /// <returns>スライダーのドラッグを始めたか。true の間、<c>XrGrab</c> は離すまで <see cref="Drag"/> を渡し、
+        /// 離したら <see cref="EndDrag"/> を呼ぶ。</returns>
+        internal bool Press(Target target, Ray ray)
         {
             switch (target)
             {
                 case Target.Panel:
-                    _panel.TryPress(ray);
-                    break;
+                    _panel.TryPress(ray, out var dragStarted);
+                    return dragStarted;
                 case Target.SharePanel:
                     _sharePanel.TryPress(ray);
                     break;
@@ -365,19 +401,17 @@ namespace ChatterMascot.Xr
                     OpenPanel();
                     break;
                 case Target.PalmShareButton:
-                    if (_screens.Link == ShareLink.Sharing)
-                    {
-                        Debug.Log("[Mascot] XR: palm share button stopped all shares");
-                        _screens.StopAllSharesRemembering();
-                    }
-                    else
-                    {
-                        Debug.Log("[Mascot] XR: palm share button opened the share panel");
-                        OpenSharePanel();
-                    }
+                    ToggleShare("palm share button");
                     break;
             }
+            return false;
         }
+
+        /// <summary>スライダーをつまんでいる間、毎フレーム渡す（<c>XrGrab</c>）。パネルへ渡すだけ。</summary>
+        internal void Drag(Ray ray) => _panel.Drag(ray);
+
+        /// <summary>スライダーを離した・追跡が外れた・掴みを外された。</summary>
+        internal void EndDrag() => _panel.EndDrag();
 
         private static bool HitsButton(GameObject button, SphereCollider collider, Ray ray, float maxDistance, out Vector3 point)
         {
@@ -411,6 +445,25 @@ namespace ChatterMascot.Xr
         }
 
         // ── パネルの開閉 ───────────────────────────────────────
+
+        /// <summary>
+        /// 共有中ならすべて止め（前回の共有として再開できるよう覚える）、そうでなければ共有パネルを開く。
+        /// ★ 手のひらの共有ボタンと設定パネルの行は、同じ振る舞いにする（片方だけ変わらないよう、ここ 1 か所に置く）。
+        /// </summary>
+        private void ToggleShare(string via)
+        {
+            if (_screens.Link == ShareLink.Sharing)
+            {
+                Debug.Log($"[Mascot] XR: {via} stopped all shares");
+                _screens.StopAllSharesRemembering();
+                Refresh();
+            }
+            else
+            {
+                Debug.Log($"[Mascot] XR: {via} opened the share panel");
+                OpenSharePanel();
+            }
+        }
 
         /// <summary>共有パネルを開く。</summary>
         internal void OpenSharePanel()
@@ -446,6 +499,7 @@ namespace ChatterMascot.Xr
         {
             _walk.SetEnabled(next.Walk);
             if (previous.XrDimming != next.XrDimming) _screens.SetDimming(next.XrDimming);
+            if (previous.XrScreenScale != next.XrScreenScale) _screens.SetScreenScale(next.XrScreenScale);
             if (previous.XrShowPlanes != next.XrShowPlanes) _planeWires.SetVisible(next.XrShowPlanes);
             // ★ 大きさが外から変わったら実際の縮尺も追いつかせる。保存は不要（既に next が確定値）
             if (previous.XrHeight != next.XrHeight) RescaleTo(next.XrHeight);
@@ -481,6 +535,13 @@ namespace ChatterMascot.Xr
             var runner = ResolveRunner();
             _context.AssetSyncRunning = runner != null && runner.AssetSyncRunning;
             _lastAssetSyncRunning = _context.AssetSyncRunning;
+
+            _context.ServerAddress = CurrentServerAddress(runner);
+            _context.ServerConnected = CurrentServerConnected(runner);
+            _context.ShareLink = CurrentShareLink();
+            _lastServerAddress = _context.ServerAddress;
+            _lastServerConnected = _context.ServerConnected;
+            _lastShareLink = _context.ShareLink;
         }
 
         private IReadOnlyList<SettingSpec> BuildItems()
@@ -562,6 +623,25 @@ namespace ChatterMascot.Xr
                 case SettingKeys.Mute:
                     host.Apply(host.Current.WithMuted(SettingsPanelJson.ParseBool(value, host.Current.Muted)));
                     Refresh();
+                    return;
+
+                case SettingKeys.Volume:
+                    host.Apply(host.Current.WithVolume(SettingsMapping.Parse(value, host.Current.Volume)));
+                    Refresh();
+                    return;
+
+                case SettingKeys.XrScreenScale:
+                {
+                    var next = host.Current.WithXrScreenScale(SettingsMapping.Parse(value, host.Current.XrScreenScale));
+                    host.Apply(next);
+                    // ★ Apply は自分起点の変更なので ChangedExternally が来ない。ここで直接伝える
+                    _screens.SetScreenScale(next.XrScreenScale);
+                    Refresh();
+                    return;
+                }
+
+                case SettingKeys.XrShareToggle:
+                    ToggleShare("settings share row");
                     return;
 
                 case SettingKeys.XrHeight:
@@ -813,6 +893,7 @@ namespace ChatterMascot.Xr
             // ★ Apply は自分起点の変更なので ChangedExternally が来ない。ここで直接伝える
             _walk.SetEnabled(next.Walk);
             _screens.SetDimming(next.XrDimming);
+            _screens.SetScreenScale(next.XrScreenScale);
             _planeWires.SetVisible(next.XrShowPlanes);
             RescaleTo(next.XrHeight);
             _grab.ResetPosition();

@@ -179,7 +179,7 @@ namespace ChatterMascot
 
         /// <summary>
         /// 再生音量（<b>0.0〜1.0</b>。既定 1.0）。ChatterAgent が設定ファイルへ書き、次の発話から効く。
-        /// 画面には 0〜100% で出る（→ <c>Settings.SettingDisplay.Percent</c>）。
+        /// 画面には 0〜100% で出る（→ <c>Settings.SettingsMapping.VolumeChoices</c>）。
         ///
         /// ★★ <b>ミュートの代わりにしないこと。</b> <c>0</c> にしても
         ///   <c>afplay</c> のプロセスは起動し、実時間ぶん走る。ミュートは
@@ -188,8 +188,9 @@ namespace ChatterMascot
         ///
         /// ★ <b>効かせ方がプラットフォームで違う。</b> macOS は <c>afplay -v</c>
         ///   （getter を再生側へ渡してある）、Android は<b>テンプレートの
-        ///   <see cref="AudioSource.volume"/></b>（voice は発話ごとに作られるので、
-        ///   ここを書けば次の発話から効く）。
+        ///   <see cref="AudioSource.volume"/></b>（ふだんはテンプレート自身が鳴らすので、
+        ///   ここを書けば鳴っている最中の音にも効く。発話が重なったときだけ使う 2 本目以降の voice は、
+        ///   作ったときにテンプレートの設定を写す）。
         ///
         /// ★★ <b>上限が 1.0 なのは、その違いを設定に持ち込まないため</b>
         ///   （→ <c>Settings.SettingsMapping.VolumeMax</c>）。<see cref="AudioSource.volume"/> は
@@ -224,6 +225,12 @@ namespace ChatterMascot
         {
             get { return serverUrl; }
         }
+
+        /// <summary>今のクライアントがサーバーに繋がっているか。設定パネルの表示用。</summary>
+        public bool ServerConnected { get; private set; }
+
+        /// <summary>LAN から接続先を探している最中か。設定パネルの表示用。</summary>
+        public bool ServerDiscovering => _discovering;
 
         /// <summary>
         /// 非ループバックの接続に要る共有トークン（<c>connection.token</c>）。空なら未指定。
@@ -880,7 +887,12 @@ namespace ChatterMascot
             _client = c;
             c.FrameReceived += raw => { if (c == _client) OnFrame(raw); };
             c.Connected += () => { if (c == _client) OnConnected(); };
-            c.Disconnected += () => { if (c == _client) Dispatch(PlaybackEvent.Disconnected()); };
+            c.Disconnected += () =>
+            {
+                if (c != _client) return;
+                ServerConnected = false;
+                Dispatch(PlaybackEvent.Disconnected());
+            };
             c.Log += message => Debug.Log("[Mascot] " + message);
             c.Warn += message => Debug.LogWarning("[Mascot] " + message);
 
@@ -923,6 +935,7 @@ namespace ChatterMascot
 
             var old = _client;
             _client = null;
+            ServerConnected = false;
             Dispatch(PlaybackEvent.Disconnected());
             if (old != null) _ = old.CloseAsync();
             Connect();
@@ -1127,6 +1140,7 @@ namespace ChatterMascot
 
         private void OnConnected()
         {
+            ServerConnected = true;
             _connectedOnce = true;
             _warnedBadFrame = false;
             _warnedUnreachable = false;

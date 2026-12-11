@@ -84,8 +84,35 @@ namespace ChatterMascot.Xr
             var (_, facing) = XrBoardRules.InitialPose(viewer, viewerForward);
             var forward = facing * Vector3.forward;
             var yaw = Mathf.Atan2(forward.x, forward.z);
-            for (var i = 0; i < count; i++) result[i] = Slot(viewer, yaw, 0f, XrBoardRules.DefaultDistance, i, sizes);
+            return Fill(viewer, yaw, 0f, XrBoardRules.DefaultDistance, sizes);
+        }
+
+        /// <summary>
+        /// 中心の板（枠 0）の位置を基準に、全部の板を並べ直した姿勢。基準は <see cref="Around"/> と同じ
+        /// （見ている人から見た水平の角度・仰角・距離）で、枠 0 は中心の板のその場に残り、ほかの枠は同じ距離で周りに並ぶ。
+        /// 入力は並びの順の板の大きさで、出力はその先頭から <see cref="MaxBoards"/> 枚までの姿勢（同じ並び）。
+        /// </summary>
+        public static (Vector3 position, Quaternion rotation)[] Arrange(
+            Vector3 viewer, Vector3 centerPosition, IReadOnlyList<Vector2> sizes)
+        {
+            if (sizes.Count == 0) return new (Vector3, Quaternion)[0];
+            var (yaw, elevation, distance) = ReferenceOf(viewer, centerPosition);
+            return Fill(viewer, yaw, elevation, distance, sizes);
+        }
+
+        private static (Vector3 position, Quaternion rotation)[] Fill(
+            Vector3 viewer, float yaw, float elevation, float distance, IReadOnlyList<Vector2> sizes)
+        {
+            var result = new (Vector3, Quaternion)[Mathf.Min(sizes.Count, MaxBoards)];
+            for (var i = 0; i < result.Length; i++) result[i] = Slot(viewer, yaw, elevation, distance, i, sizes);
             return result;
+        }
+
+        /// <summary>中心の板を見ている人から見た、水平の角度・仰角・距離。枠の並びの基準。</summary>
+        private static (float yaw, float elevation, float distance) ReferenceOf(Vector3 viewer, Vector3 centerPosition)
+        {
+            var offset = centerPosition - viewer;
+            return (YawOf(offset), Mathf.Atan2(offset.y, Flat(offset).magnitude), Mathf.Max(offset.magnitude, Epsilon));
         }
 
         /// <summary>
@@ -93,6 +120,7 @@ namespace ChatterMascot.Xr
         /// 枠 1 がその左隣、枠 2 が右隣、枠 3 が真上。どの板も見ている人から <paramref name="distance"/> の距離で、こちらを向く。
         /// <paramref name="sizes"/> は枠の順の板の大きさ。自分の枠と、隣り合う枠の分だけ読む（無い枠は 0 として扱う）。
         /// 真上の枠は、枠 0〜2 の板の上端の仰角の最大に、隙間とツールバーの張り出しと自分の高さの半分を足した仰角に置く。
+        /// その仰角が <see cref="XrBoardRules.MaxElevationDegrees"/> を越えるときは、同じ間隔で真下に置く。
         /// 横の角度は、中心の仰角で縮んだ水平の距離で出す。
         /// </summary>
         public static (Vector3 position, Quaternion rotation) Slot(
@@ -111,7 +139,9 @@ namespace ChatterMascot.Xr
                 for (var i = 0; i < 3; i++) top = Mathf.Max(top, Mathf.Atan(HalfOf(sizes, i).y / distance));
                 // ツールバーが板の下へ張り出すぶんも隙間にする
                 var toolbarGap = Mathf.Atan((BoardGap + XrToolbarRules.Overhang) / distance);
-                elevation += top + toolbarGap + Mathf.Atan(HalfOf(sizes, slot).y / distance);
+                var rise = top + toolbarGap + Mathf.Atan(HalfOf(sizes, slot).y / distance);
+                // ★ 上限を越えて積むと天頂を回り込み、頭の後ろで逆さになる。越えるときは同じ間隔で真下に置く
+                elevation += elevation + rise <= XrBoardRules.MaxElevationDegrees * Mathf.Deg2Rad ? rise : -rise;
             }
 
             var direction = Quaternion.Euler(-elevation * Mathf.Rad2Deg, yaw * Mathf.Rad2Deg, 0f) * Vector3.forward;
@@ -130,10 +160,7 @@ namespace ChatterMascot.Xr
         public static (Vector3 position, Quaternion rotation) Around(
             Vector3 viewer, BoardFootprint center, Vector2 size, IReadOnlyList<BoardFootprint> others)
         {
-            var offset = center.Position - viewer;
-            var yaw = YawOf(offset);
-            var elevation = Mathf.Atan2(offset.y, Flat(offset).magnitude);
-            var distance = Mathf.Max(offset.magnitude, Epsilon);
+            var (yaw, elevation, distance) = ReferenceOf(viewer, center.Position);
 
             var sizes = new Vector2[MaxBoards];
             sizes[0] = center.Size;

@@ -683,6 +683,29 @@ namespace ChatterMascot.Tests
         }
 
         [Test]
+        public void RoundTripsXrScreenScale()
+        {
+            var written = SettingsJson.Write(MascotSettings.Defaults.WithXrScreenScale(1.75f));
+
+            Assert.That(Parse(written).XrScreenScale, Is.EqualTo(1.75f));
+            Assert.That(_warnings, Is.Empty);
+        }
+
+        [Test]
+        public void RoundsAndClampsXrScreenScale()
+        {
+            Assert.That(Parse("{\"xr\":{\"screenScale\":1.1}}").XrScreenScale, Is.EqualTo(1f));
+            Assert.That(Parse("{\"xr\":{\"screenScale\":5}}").XrScreenScale, Is.EqualTo(SettingsMapping.XrScreenScaleMax));
+            Assert.That(Parse("{\"xr\":{\"screenScale\":0}}").XrScreenScale, Is.EqualTo(SettingsMapping.XrScreenScaleMin));
+        }
+
+        [Test]
+        public void UsesTheDefaultXrScreenScaleWhenTheKeyIsMissing()
+        {
+            Assert.That(Parse("{\"xr\":{\"height\":60}}").XrScreenScale, Is.EqualTo(SettingsMapping.XrDefaultScreenScale));
+        }
+
+        [Test]
         public void RoundsXrDimmingToTheStep()
         {
             Assert.That(Parse("{\"xr\":{\"normalDimming\":0.3}}").XrDimming, Is.EqualTo(0.25f));

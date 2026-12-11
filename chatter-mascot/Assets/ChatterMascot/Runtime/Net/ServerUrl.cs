@@ -21,6 +21,16 @@ namespace ChatterMascot.Net
         }
 
         /// <summary>
+        /// 表示用の <c>host:port</c>（スキームを外した形）。読めない URL は空文字。
+        /// ★ URL にはトークンを載せない前提だが、userinfo などは落として host と port だけを返す。
+        /// </summary>
+        public static string ToDisplayAddress(string url)
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || string.IsNullOrEmpty(uri.Host)) return "";
+            return uri.Host + ":" + uri.Port;
+        }
+
+        /// <summary>
         /// 画面の配信の口（同じ host の <c>port + 1</c>。→ <c>docs/protocol.md</c>）。
         /// <paramref name="host"/> は IPv6 でも角括弧なし（Java の <c>InetSocketAddress</c> 向け）。
         /// ポート省略は <see cref="Uri"/> の既定（ws=80、wss=443）に従う。

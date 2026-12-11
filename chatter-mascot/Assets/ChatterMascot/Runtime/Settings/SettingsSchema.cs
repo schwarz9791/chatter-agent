@@ -167,7 +167,8 @@ namespace ChatterMascot.Settings
             {
                 items.Add(SettingSpec.Slider(
                     SettingKeys.XrDimming, text.XrDimming,
-                    SettingsMapping.Format(settings.XrDimming), SettingsMapping.XrDimmingChoices()));
+                    SettingsMapping.Format(settings.XrDimming), SettingsMapping.XrDimmingChoices(),
+                    note: text.XrDimmingNote));
             }
             if (c.XrPlanesAvailable) items.Add(SettingSpec.Bool(SettingKeys.XrShowPlanes, text.XrShowPlanes, settings.XrShowPlanes));
 

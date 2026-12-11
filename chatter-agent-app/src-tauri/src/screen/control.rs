@@ -15,9 +15,9 @@ use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFString, CGPoint, CGRect};
 use objc2_core_graphics::{
     kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowNumber, CGDisplayBounds, CGEvent, CGEventField,
-    CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton,
-    CGRectMakeWithDictionaryRepresentation, CGScrollEventUnit, CGSessionCopyCurrentDictionary,
-    CGWindowListCopyWindowInfo, CGWindowListOption,
+    CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventType,
+    CGMouseButton, CGRectMakeWithDictionaryRepresentation, CGScrollEventUnit,
+    CGSessionCopyCurrentDictionary, CGWindowListCopyWindowInfo, CGWindowListOption,
 };
 use objc2_foundation::NSObjectProtocol as _;
 use objc2_screen_capture_kit::{SCContentFilter, SCShareableContentStyle};
@@ -380,6 +380,25 @@ fn modifier_of_vk(vk: u16) -> Option<CGEventFlags> {
         _ => return None,
     };
     Some(CGEventFlags(mask.0 | side))
+}
+
+fn vk_text(code: u16) -> String {
+    mac_key(code).map_or_else(|| "none".into(), |vk| format!("0x{vk:02X}"))
+}
+
+/// 板 `stream` に Mac のカーソルを描くか。操作中の板があればそこだけ。
+/// まだ操作していない・その板の共有が終わっているときは全部に描く。
+fn shows_cursor(active: Option<u32>, live: &[u32], stream: u32) -> bool {
+    active.is_none_or(|a| a == stream || !live.contains(&a))
+}
+
+/// OS の修飾状態のうち、Session が持っていないもの（デバイス非依存のビット）。
+fn stray_modifiers(os: u64, held: u64) -> u64 {
+    let mask = CGEventFlags::MaskShift.0
+        | CGEventFlags::MaskControl.0
+        | CGEventFlags::MaskAlternate.0
+        | CGEventFlags::MaskCommand.0;
+    os & mask & !held
 }
 
 /// Linux のキーコードが修飾キーなら、立てるフラグ。
@@ -920,9 +939,22 @@ impl Hub {
             session.leave_stream(stream);
             return;
         }
+        // 修飾キーの押されたままを追うための診断。打った文字は残さないので、修飾キーだけ。
+        let modifier = match input {
+            Input::Key { code, .. } => modifier_flag(code).map(|_| code),
+            _ => None,
+        };
         // キーは差分なので、解放を捨てると Mac で押されたまま残る。ゲートに依らず通す。
         if let Input::Key { code, down: false } = input {
-            if let Some(key) = session.key(code, false) {
+            let key = session.key(code, false);
+            if modifier.is_some() {
+                self.log(&format!(
+                    "Modifier release received: stream={stream} code={code} vk={} held={}",
+                    vk_text(code),
+                    key.is_some()
+                ));
+            }
+            if let Some(key) = key {
                 if post_key(key) {
                     self.key_fn_dropped(key.vk);
                 }
@@ -930,6 +962,9 @@ impl Hub {
             return;
         }
         if !self.screen_control.load(Ordering::SeqCst) {
+            if let Some(code) = modifier {
+                self.modifier_dropped(stream, code, "control disabled");
+            }
             return;
         }
         // 今の共有に無い番号の操作は捨てる
@@ -938,6 +973,9 @@ impl Hub {
             .find(|s| s.stream == stream)
             .and_then(|s| Some((s.target, s.size?)))
         else {
+            if let Some(code) = modifier {
+                self.modifier_dropped(stream, code, "unknown stream");
+            }
             return;
         };
         if target == Target::Unknown {
@@ -952,9 +990,15 @@ impl Hub {
             }
         };
         if gate.locked {
+            if let Some(code) = modifier {
+                self.modifier_dropped(stream, code, "screen locked");
+            }
             return;
         }
         if !gate.allowed {
+            if let Some(code) = modifier {
+                self.modifier_dropped(stream, code, "accessibility not allowed");
+            }
             let acts = match input {
                 Input::Pointer(p) => p.buttons != 0,
                 Input::Scroll(_) => true,
@@ -977,6 +1021,12 @@ impl Hub {
                 }
                 *front_checked = Some(Instant::now());
             }
+            if modifier.is_some() {
+                self.log(&format!(
+                    "Modifier press posted: stream={stream} code={code} vk=0x{:02X}",
+                    key.vk
+                ));
+            }
             if post_key(key) {
                 self.key_fn_dropped(key.vk);
             }
@@ -988,10 +1038,14 @@ impl Hub {
         let flags = session.flags();
         // 別の板へ移ったら、前の板で押されたままのボタンを離してから、新しい板の最初のポインタとして扱う
         if matches!(input, Input::Pointer(_) | Input::Scroll(_)) {
+            let previous = session.stream;
             if let Some((at, actions)) = session.enter(stream) {
                 for action in actions {
                     post_action(action, at, flags);
                 }
+            }
+            if previous != Some(stream) {
+                self.sync_cursors(Some(stream));
             }
         }
         match input {
@@ -1002,6 +1056,9 @@ impl Hub {
                 let now = Instant::now();
                 let plan = session.pointer(p.buttons, at, now, double_click_interval());
                 let pressing = plan.actions.iter().any(|a| matches!(a, Action::Down(..)));
+                if pressing {
+                    self.log_stray_modifiers(flags);
+                }
                 if plan.activate {
                     bring_to_front(target, true);
                     *front_checked = Some(now);
@@ -1032,15 +1089,49 @@ impl Hub {
     }
 
     /// 押されたままのボタンとキーを離す。ボタンは最後の点で、ロック中や許可が無い間は入れない（キーの解放は入れる）。
-    pub(super) fn control_release(&self) {
-        Self::release_held(&mut lock(&self.control));
+    pub(super) fn control_release(&self, reason: &str) {
+        let released = Self::release_held(&mut lock(&self.control));
+        self.log_modifier_release(reason, &released);
     }
 
     /// 視聴者が居なくなる・替わるとき、離してから状態を捨てる。
-    pub(super) fn control_end(&self) {
+    pub(super) fn control_end(&self, reason: &str) {
         let mut control = lock(&self.control);
-        Self::release_held(&mut control);
+        let released = Self::release_held(&mut control);
         control.session = None;
+        self.log_modifier_release(reason, &released);
+        // 操作している板が無くなるので、全部の板に描く
+        self.sync_cursors(None);
+    }
+
+    /// 操作している板の番号。
+    fn active_stream(&self) -> Option<u32> {
+        lock(&self.control)
+            .session
+            .as_ref()
+            .and_then(|(_, s)| s.stream)
+    }
+
+    /// 共有が増減したあとに、カーソルを描く板を決め直す。`control` も `shares` も持たずに呼ぶ。
+    pub(super) fn refresh_cursors(&self) {
+        let active = self.active_stream();
+        self.sync_cursors(active);
+    }
+
+    /// 板ごとにカーソルを描くかを反映する。変わる板だけが設定を更新する。
+    /// ★ ロックの順は `control` → `shares`。`shares` を持ったまま呼ばないこと。
+    fn sync_cursors(&self, active: Option<u32>) {
+        let targets: Vec<_> = {
+            let shares = lock(&self.shares);
+            let live: Vec<u32> = shares.iter().map(|s| s.stream).collect();
+            shares
+                .iter()
+                .map(|s| (s.capture.clone(), shows_cursor(active, &live, s.stream)))
+                .collect()
+        };
+        for (capture, on) in targets {
+            capture.set_cursor(on);
+        }
     }
 
     /// 1 つの共有が終わる・選び直されるとき、その番号で押されたままのボタンだけを離す。
@@ -1062,15 +1153,16 @@ impl Hub {
         }
     }
 
-    fn release_held(control: &mut Control) {
+    /// 離した修飾キーの vk を返す。
+    fn release_held(control: &mut Control) -> Vec<u16> {
         let Some((_, session)) = control.session.as_mut() else {
-            return;
+            return Vec::new();
         };
         let flags = session.flags();
         let buttons = session.release();
         let keys = session.release_keys();
         if buttons.is_none() && keys.is_empty() {
-            return;
+            return Vec::new();
         }
         let gate = Gate::now();
         if gate.allowed && !gate.locked {
@@ -1081,8 +1173,42 @@ impl Hub {
             }
         }
         // キーの解放はゲートに依らず投げる（未許可の間は OS が捨てるだけ）
+        let mut modifiers = Vec::new();
         for key in keys {
+            if modifier_of_vk(key.vk).is_some() {
+                modifiers.push(key.vk);
+            }
             let _ = post_key(key);
+        }
+        modifiers
+    }
+
+    fn log_modifier_release(&self, reason: &str, vks: &[u16]) {
+        if !vks.is_empty() {
+            let list: Vec<String> = vks.iter().map(|v| format!("0x{v:02X}")).collect();
+            self.log(&format!(
+                "Released held modifier keys ({reason}): vk={}",
+                list.join(",")
+            ));
+        }
+    }
+
+    fn modifier_dropped(&self, stream: u32, code: u16, reason: &str) {
+        self.log(&format!(
+            "Modifier press discarded ({reason}): stream={stream} code={code} vk={}",
+            vk_text(code)
+        ));
+    }
+
+    /// クリックの直前に、Session が持っていない修飾が OS で立っていたら残す。状態が変わったときだけ。
+    fn log_stray_modifiers(&self, held: CGEventFlags) {
+        let os = CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState);
+        let stray = stray_modifiers(os.0, held.0);
+        if self.stray_modifiers_logged.swap(stray, Ordering::SeqCst) != stray && stray != 0 {
+            self.log(&format!(
+                "Click while the host has modifiers the viewer does not hold: os=0x{:X} held=0x{:X}",
+                os.0, held.0
+            ));
         }
     }
 
@@ -1133,6 +1259,27 @@ mod tests {
 
     fn pointer(body: &str) -> Option<Input> {
         parse(wire::POINTER, body.as_bytes()).map(|(_, i)| i)
+    }
+
+    #[test]
+    fn cursor_goes_only_to_the_active_stream() {
+        let live = [1, 2, 3];
+        assert!(live.iter().all(|&s| shows_cursor(None, &live, s)));
+        assert!(shows_cursor(Some(2), &live, 2));
+        assert!(!shows_cursor(Some(2), &live, 1));
+        assert!(!shows_cursor(Some(2), &live, 3));
+        // 操作していた板の共有が終わったら、全部に描く
+        assert!(live.iter().all(|&s| shows_cursor(Some(9), &live, s)));
+    }
+
+    #[test]
+    fn stray_modifiers_ignore_what_the_session_holds() {
+        let shift = CGEventFlags::MaskShift.0;
+        let cmd = CGEventFlags::MaskCommand.0;
+        assert_eq!(stray_modifiers(shift | cmd, shift), cmd);
+        assert_eq!(stray_modifiers(shift, shift | cmd), 0);
+        // 修飾でないビットは見ない
+        assert_eq!(stray_modifiers(CGEventFlags::MaskAlphaShift.0, 0), 0);
     }
 
     #[test]

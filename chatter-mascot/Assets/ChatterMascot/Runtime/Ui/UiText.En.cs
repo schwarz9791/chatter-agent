@@ -50,6 +50,7 @@ namespace ChatterMascot.Ui
         public override string XrDimming => "Room Dimming";
         public override string XrShowPlanes => "Show Detected Planes";
         public override string XrHandControl => "Use Hands to Control the Screen";
+        public override string XrDimmingNote => "Dims the room only while you look at a shared screen. At 0%, the glasses' own dimming is left as is.";
         public override string XrHostDim => "Darken the Host's Screen";
         public override string XrHostDimNote => "Turns the host's screen black while connected.";
         public override string XrHostDimOfflineNote => "Available while connected to the host.";

@@ -539,7 +539,7 @@ adb shell rm $D/animations/happy/<名前>.vrma
 Android ビルドは OpenXR（`com.unity.xr.androidxr-openxr`）で Full Space に入り、キャラクターを空間に固定して立たせる
 （[#99](https://github.com/schwarz9791/chatter-agent/issues/99)）。起動後は手でつまんで置き直せる
 （[#121](https://github.com/schwarz9791/chatter-agent/issues/121)。→ 下「キャラを手で置き直す」）。
-背景は environment blend mode を ADDITIVE（グラス）か ALPHA_BLEND（ヘッドセット）にして部屋を透かす（→ 下「背景に部屋を透かす」）。
+背景は environment blend mode を ALPHA_BLEND（持たないグラスのエミュレータでは ADDITIVE）にして部屋を透かす（→ 下「背景に部屋を透かす」）。
 Android XR Extensions for Unity（`com.google.xr.extensions`）は入れない（[#119](https://github.com/schwarz9791/chatter-agent/issues/119)。理由も同じ節）。
 実機（XREAL Aura）での見え方・視野・距離感は、使えているが測ってはいない（[#100](https://github.com/schwarz9791/chatter-agent/issues/100) は計測を省いて閉じた）。
 
@@ -937,8 +937,8 @@ hips の平行移動は 1cm 未満で、**root motion は焼かれていない**
 
 ### 背景に部屋を透かす（environment blend mode。[#119](https://github.com/schwarz9791/chatter-agent/issues/119)）
 
-**ランタイムの推奨順（`xrEnumerateEnvironmentBlendModes` の並び）で最初の OPAQUE 以外の environment blend mode
-にする。** 描かなかった所（カメラの背景はアルファ 0 の黒）から部屋が見える。グラス（光学シースルー）は
+**ALPHA_BLEND を持てばそれ、無ければランタイムの推奨順（`xrEnumerateEnvironmentBlendModes` の並び）で最初の OPAQUE 以外の
+environment blend mode にする**（ALPHA_BLEND を先にする理由は下「減光を共有中と視線に合わせる」の録画）。描かなかった所（カメラの背景はアルファ 0 の黒）から部屋が見える。グラス（光学シースルー）は
 加算で重ね、ヘッドセット（ビデオパススルー）はカメラ映像にアルファで重ねる。自前の OpenXR feature
 （`XrSeeThroughBlendFeature`）が `OnEnvironmentBlendModeChange` で要求する（呼ばれるのはセッションの準備時だけ）。
 
@@ -946,6 +946,7 @@ hips の平行移動は 1cm 未満で、**root motion は焼かれていない**
 |---|---|---|
 | グラス（`XR_Glasses`） | OPAQUE / ADDITIVE | ADDITIVE |
 | ヘッドセット（`XR_Headset2`） | OPAQUE / ALPHA_BLEND | ALPHA_BLEND |
+| XREAL Aura | OPAQUE / ADDITIVE / ALPHA_BLEND | ALPHA_BLEND |
 
 ログには `Available Environment Blend Modes: (2)` に続けて持つモードが並ぶ。OPAQUE のままだと背景は黒く、
 グラスのエミュレータでは減光（Environment Visibility）のスライダーも動かせない。
@@ -1400,7 +1401,7 @@ Spatial Containers は XREAL Aura の実機で試した。他のアプリを開�
 | ADDITIVE に戻す | 0.75 のまま | 0.75（部屋だけ暗くなる） |
 | ADDITIVE | 0.25 | 0.75 のまま |
 
-OPAQUE で値を届けて戻せば、部屋だけを暗くできる。5 段すべてで、ADDITIVE に戻して 0.5 秒後に読み直しても値は要求と一致した。値が残るのは仕様に書かれた動きではなく、仕様には「要求が今の値と違えばランタイムは honor しなければならない（must）」とあるので、実機では ADDITIVE のまま効くのかもしれない。実機では確かめていない（[#100](https://github.com/schwarz9791/chatter-agent/issues/100) は計測を省いて閉じた）。OPAQUE の間はエミュレータだと背景が真っ黒になる。ランタイムの `oxr_session_frame_end` は blend mode を見ずに値を渡しているので、無視しているのはコンポジタ側（SurfaceFlinger の中の CPM）と見られる。バイナリを読めないので、理由までは確かめていない。
+OPAQUE で値を届けて戻せば、部屋だけを暗くできる。5 段すべてで、ADDITIVE に戻して 0.5 秒後に読み直しても値は要求と一致した。値が残るのは仕様に書かれた動きではなく、仕様には「要求が今の値と違えばランタイムは honor しなければならない（must）」とあるので、実機では ADDITIVE のまま効くのかもしれない。XREAL Aura では ADDITIVE のまま効いた（→ 下「減光を共有中と視線に合わせる」）。OPAQUE の間はエミュレータだと背景が真っ黒になる。ランタイムの `oxr_session_frame_end` は blend mode を見ずに値を渡しているので、無視しているのはコンポジタ側（SurfaceFlinger の中の CPM）と見られる。バイナリを読めないので、理由までは確かめていない。
 
 ★★ **OPAQUE の途中で要求を変えると、その値が届かないことがある。** `XR_Glasses`（2026-11-04）で、0 から 0.5 を要求して OPAQUE にし、すぐ 0 を要求すると、0.5 が HAL に届いたあと 0 が届かず、部屋が暗いまま残った。そのまま OPAQUE を 0.5 秒保っても、一度戻してもう一度 OPAQUE にしても届かない。同じ値のまま約 1.7 秒後の OPAQUE では届いた。`TryRequestGlobalDimmingLevel` は値を静的変数に書くだけなので、同じ値で呼び直しても何も変わらない。
 
@@ -1852,6 +1853,43 @@ Mac はシートの大きさを変えられず（880×448pt のまま）、板�
 - 共有したまま端末をスリープ → 復帰で、3 枚とも前の大きさ（辺のハンドルで変えた縦横比を含む）で戻った
 - 手のひらで止める → 「前回の共有を再開」で、3 枚が元の姿勢・大きさ・並びで戻った。止めた後に棚から同じウインドウを選ぶと、前の大きさで出た
 - 共有したままマスコットを起動し直すと、つまんで決めた板はアプリごとに保存した大きさで戻った。つまんでいない板（ミュージック）は、何度共有しても同じ既定の大きさで出た
+
+### 減光を共有中と視線に合わせる（[#324](https://github.com/schwarz9791/chatter-agent/issues/324)）
+
+XREAL Aura（ファームウェア 16.1.04.413）、2026-12-11。アプリが要求した値と、グラス本体の減光で変えた値を、
+`xrGetGlobalDimmingLevelANDROID` とシステムのログ（`CPM: [GlobalDimming] Updating target dimming level`）で読んだ。
+
+★★ **Aura では ADDITIVE のまま要求が届く。** 0 / 0.25 / 0.5 / 0.75 / 1 を要求した 7 回すべてで、OPAQUE を挟まずに値が変わった（`heldOpaque=False`）。
+システムのログには要求から約 15ms で出て、目には部屋だけが暗く・明るくなる。上「ADDITIVE の間は要求が無視される」はエミュレータ（`XR_Glasses`）の挙動。
+
+| 要求 | 届いた値 |
+|---|---|
+| 0 | 0.1 |
+| 0.25 | 0.3 |
+| 0.5 | 0.5 |
+| 0.75 | 0.7 |
+| 1 | 0.9 |
+
+対応レベルは 0.1 / 0.3 / 0.5 / 0.7 / 0.9 の 5 段で、エミュレータ（切り下げ）と違い、一番近い段に寄せる。0 を要求しても 0.1 より明るくはならない。
+
+★★ **アプリの要求は、グラス本体の減光の設定にも書かれる。** 本体で後から変えればそちらが効き、アプリが前面にいても効く（エミュレータの「Dimmer is disabled」は出ない）。
+本体のボタンは 0.1 → 0.3 → … → 0.9 → 0.1 と一巡する。
+
+★ **本体で変えた値は `xrGetGlobalDimmingLevelANDROID` で読める。** 0.5 秒ごとに読むと、本体で変えた 5 段すべてを次の読みで返した。
+ただし起動直後は、本体が 0.1 なのに 0.00 を返した。最小の段より小さい値は、本体の値として扱わない。
+
+★ **前面に戻るたびに設定の値を要求し直すと、本体で変えた値が消える。** 画面の録画を始めると録画の UI にフォーカスを取られて戻るので、
+そのたびに設定の値（既定 0%）へ戻されていた。共有していない間は、アプリから要求しない。
+
+★ **板を見ているかは、板と視界が重なる割合で決める**（`XrDimmingRules`）。Aura の `Camera.fieldOfView` は 36.5（縦）、`aspect` は 1.60。
+Orca を共有して板の下端の入力欄を見ると、上へ外れた板の割合は 0.5 前後になった。上へ外れるときに外すしきい値を 0.5 にすると、
+入力欄を見るだけで部屋が透けたので、外す 0.35・戻す 0.5 にした。横へ外れるときは 0.17〜0.20 で外れ、0.35〜0.38 で戻った（外す 0.2・戻す 0.35）。
+板はウインドウの大きさが変わると作り直され、約 0.1 秒出ていない。その間に手放すと戻しと掛け直しが走るので、板が消えても 0.5 秒は握ったままにする。
+
+★ **AlphaBlend でも要求は届き、録画の見え方が良くなる。** 列挙は Opaque / Additive / AlphaBlend。AlphaBlend を要求するとシステムも
+`BLEND_MODE_ALPHA_BLEND` になり、アプリの要求も OPAQUE なしで届いた（4 回）。目での見え方はほぼ変わらない。画面の録画は、ADDITIVE だと
+板が白く飛んで透けるが、AlphaBlend だと板が暗い色のまま読め、キャラの色も濃く出る。どちらでも、減光の段階は録画の見え方を変えない
+（録画は、減光を通らないカメラの映像に絵を重ねていると見られる）。そのため ALPHA_BLEND を持つ端末ではそれを選ぶ。
 
 ### Spatial Containers で既製アプリと並べる（[#243](https://github.com/schwarz9791/chatter-agent/issues/243)）
 

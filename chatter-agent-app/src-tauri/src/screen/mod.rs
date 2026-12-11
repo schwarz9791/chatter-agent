@@ -165,6 +165,8 @@ pub struct Hub {
     control_access_asked: AtomicBool,
     /// ホストが付けた fn を外したこと。接続ごとに 1 回だけ残す。
     key_fn_logged: AtomicBool,
+    /// 直近のクリックで見つけた、Session が持たない OS の修飾ビット。同じ状態は続けて残さない。
+    stray_modifiers_logged: AtomicU64,
     /// 一覧を求められたのに画面収録の許可が無いこと。ログは接続ごとに 1 回、案内は起動ごとに 1 回。
     windows_denied_logged: AtomicBool,
     windows_access_asked: AtomicBool,
@@ -234,6 +236,7 @@ impl Screen {
             control_denied_logged: AtomicBool::new(false),
             control_access_asked: AtomicBool::new(false),
             key_fn_logged: AtomicBool::new(false),
+            stray_modifiers_logged: AtomicU64::new(0),
             windows_denied_logged: AtomicBool::new(false),
             windows_access_asked: AtomicBool::new(false),
             windows_seq: AtomicU64::new(0),
@@ -347,7 +350,7 @@ impl Screen {
     pub fn control_changed(&self, enabled: bool) {
         self.0.screen_control.store(enabled, Ordering::SeqCst);
         if !enabled {
-            self.0.control_release();
+            self.0.control_release("control disabled");
         }
     }
 
@@ -1292,6 +1295,7 @@ impl Hub {
         }
         // 繋いだままの相手が押していたボタンを、対象が変わる前に放す
         self.control_end_stream(stream);
+        self.refresh_cursors();
         self.announce_hello(stream, width, height);
         self.dim_sync();
         true
@@ -1403,8 +1407,9 @@ impl Hub {
             }
         } else {
             // 端末は映像が無い間はキーの解放を送らないので、最後の共有が終わるときにキーも離す
-            self.control_end();
+            self.control_end("last share ended");
         }
+        self.refresh_cursors();
         self.sync_audio();
         self.changed();
     }
@@ -1686,7 +1691,7 @@ impl Hub {
         self.windows_denied_logged.store(false, Ordering::SeqCst);
         self.share_seq.fetch_add(1, Ordering::SeqCst);
         self.grace_seq.fetch_add(1, Ordering::SeqCst);
-        self.control_end();
+        self.control_end("viewer replaced");
         self.mic_stop();
         // 前の相手が決めた大きさは、新しい相手に持ち越さない
         // 戻したときの `refit` が hello を送るので、その共有には続けて送らない
@@ -1740,7 +1745,7 @@ impl Hub {
             }
             self.has_viewer.store(false, Ordering::SeqCst);
             drop(guard);
-            self.control_end();
+            self.control_end("viewer detached");
             self.restore_current();
             self.mic_stop();
             self.sync_audio();

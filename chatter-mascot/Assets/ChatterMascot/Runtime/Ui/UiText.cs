@@ -71,6 +71,7 @@ namespace ChatterMascot.Ui
         public abstract string XrHandControl { get; }
         public abstract string XrHostDim { get; }
         public abstract string XrHostDimNote { get; }
+        public abstract string XrDimmingNote { get; }
         public abstract string XrHostDimOfflineNote { get; }
         public abstract string XrCursorGaze { get; }
         public abstract string XrResetPosition { get; }

@@ -188,8 +188,9 @@ namespace ChatterMascot
         ///
         /// ★ <b>効かせ方がプラットフォームで違う。</b> macOS は <c>afplay -v</c>
         ///   （getter を再生側へ渡してある）、Android は<b>テンプレートの
-        ///   <see cref="AudioSource.volume"/></b>（voice は発話ごとに作られるので、
-        ///   ここを書けば次の発話から効く）。
+        ///   <see cref="AudioSource.volume"/></b>（ふだんはテンプレート自身が鳴らすので、
+        ///   ここを書けば鳴っている最中の音にも効く。発話が重なったときだけ使う 2 本目以降の voice は、
+        ///   作ったときにテンプレートの設定を写す）。
         ///
         /// ★★ <b>上限が 1.0 なのは、その違いを設定に持ち込まないため</b>
         ///   （→ <c>Settings.SettingsMapping.VolumeMax</c>）。<see cref="AudioSource.volume"/> は

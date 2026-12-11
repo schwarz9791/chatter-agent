@@ -291,12 +291,11 @@ namespace ChatterMascot.Xr
             Refresh();
         }
 
-        /// <summary>表示用の <c>host:port</c>。探している最中・読めない間は <c>null</c>。</summary>
+        /// <summary>表示用の <c>host:port</c>。探している最中は <c>null</c>、読めないときは空文字。</summary>
         private static string CurrentServerAddress(MascotRunner runner)
         {
-            if (runner == null || runner.ServerDiscovering) return null;
-            var address = ServerUrl.ToDisplayAddress(runner.ServerUrl);
-            return address.Length > 0 ? address : null;
+            if (runner == null) return "";
+            return runner.ServerDiscovering ? null : ServerUrl.ToDisplayAddress(runner.ServerUrl);
         }
 
         private static bool CurrentServerConnected(MascotRunner runner) => runner != null && runner.ServerConnected;
@@ -402,16 +401,7 @@ namespace ChatterMascot.Xr
                     OpenPanel();
                     break;
                 case Target.PalmShareButton:
-                    if (_screens.Link == ShareLink.Sharing)
-                    {
-                        Debug.Log("[Mascot] XR: palm share button stopped all shares");
-                        _screens.StopAllSharesRemembering();
-                    }
-                    else
-                    {
-                        Debug.Log("[Mascot] XR: palm share button opened the share panel");
-                        OpenSharePanel();
-                    }
+                    ToggleShare("palm share button");
                     break;
             }
             return false;
@@ -455,6 +445,25 @@ namespace ChatterMascot.Xr
         }
 
         // ── パネルの開閉 ───────────────────────────────────────
+
+        /// <summary>
+        /// 共有中ならすべて止め（前回の共有として再開できるよう覚える）、そうでなければ共有パネルを開く。
+        /// ★ 手のひらの共有ボタンと設定パネルの行は、同じ振る舞いにする（片方だけ変わらないよう、ここ 1 か所に置く）。
+        /// </summary>
+        private void ToggleShare(string via)
+        {
+            if (_screens.Link == ShareLink.Sharing)
+            {
+                Debug.Log($"[Mascot] XR: {via} stopped all shares");
+                _screens.StopAllSharesRemembering();
+                Refresh();
+            }
+            else
+            {
+                Debug.Log($"[Mascot] XR: {via} opened the share panel");
+                OpenSharePanel();
+            }
+        }
 
         /// <summary>共有パネルを開く。</summary>
         internal void OpenSharePanel()
@@ -632,17 +641,7 @@ namespace ChatterMascot.Xr
                 }
 
                 case SettingKeys.XrShareToggle:
-                    if (_screens.Link == ShareLink.Sharing)
-                    {
-                        Debug.Log("[Mascot] XR settings: stopped all shares");
-                        _screens.StopAllSharesRemembering();
-                        Refresh();
-                    }
-                    else
-                    {
-                        Debug.Log("[Mascot] XR settings: opened the share panel");
-                        OpenSharePanel();
-                    }
+                    ToggleShare("settings share row");
                     return;
 
                 case SettingKeys.XrHeight:

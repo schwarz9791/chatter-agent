@@ -472,6 +472,18 @@ namespace ChatterMascot.Tests
             Assert.That(connected.Note, Is.EqualTo(UiText.Ja.XrServerConnectedNote));
         }
 
+        /// <summary>読めない接続先は、探している最中と見分けがつくように出す</summary>
+        [Test]
+        public void XrServerInfoDoesNotLookSearchingWhenTheAddressIsUnreadable()
+        {
+            var context = XrContext();
+            context.ServerAddress = "";
+
+            var spec = Find(SettingsSchema.BuildXr(context), SettingKeys.ServerInfo);
+
+            Assert.That(spec.Value, Is.Not.EqualTo(UiText.Ja.XrServerSearching).And.Not.Empty);
+        }
+
         [Test]
         public void XrShareToggleFollowsTheLinkAndAlwaysHasANote()
         {

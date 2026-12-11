@@ -56,7 +56,7 @@ namespace ChatterMascot.Settings
         public bool? XrHostDim { get; set; }
 
         /// <summary>
-        /// 接続先の表示用 <c>host:port</c>。LAN で探している最中は <c>null</c>。
+        /// 接続先の表示用 <c>host:port</c>。LAN で探している最中は <c>null</c>、接続先を読めないときは空文字。
         /// ★ URL そのものも、トークンも持たない。
         /// </summary>
         public string ServerAddress { get; set; }

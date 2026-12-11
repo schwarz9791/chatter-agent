@@ -84,8 +84,35 @@ namespace ChatterMascot.Xr
             var (_, facing) = XrBoardRules.InitialPose(viewer, viewerForward);
             var forward = facing * Vector3.forward;
             var yaw = Mathf.Atan2(forward.x, forward.z);
-            for (var i = 0; i < count; i++) result[i] = Slot(viewer, yaw, 0f, XrBoardRules.DefaultDistance, i, sizes);
+            return Fill(viewer, yaw, 0f, XrBoardRules.DefaultDistance, sizes);
+        }
+
+        /// <summary>
+        /// 中心の板（枠 0）の位置を基準に、全部の板を並べ直した姿勢。基準は <see cref="Around"/> と同じ
+        /// （見ている人から見た水平の角度・仰角・距離）で、枠 0 は中心の板のその場に残り、ほかの枠は同じ距離で周りに並ぶ。
+        /// 入力は並びの順の板の大きさで、出力はその先頭から <see cref="MaxBoards"/> 枚までの姿勢（同じ並び）。
+        /// </summary>
+        public static (Vector3 position, Quaternion rotation)[] Arrange(
+            Vector3 viewer, Vector3 centerPosition, IReadOnlyList<Vector2> sizes)
+        {
+            if (sizes.Count == 0) return new (Vector3, Quaternion)[0];
+            var (yaw, elevation, distance) = ReferenceOf(viewer, centerPosition);
+            return Fill(viewer, yaw, elevation, distance, sizes);
+        }
+
+        private static (Vector3 position, Quaternion rotation)[] Fill(
+            Vector3 viewer, float yaw, float elevation, float distance, IReadOnlyList<Vector2> sizes)
+        {
+            var result = new (Vector3, Quaternion)[Mathf.Min(sizes.Count, MaxBoards)];
+            for (var i = 0; i < result.Length; i++) result[i] = Slot(viewer, yaw, elevation, distance, i, sizes);
             return result;
+        }
+
+        /// <summary>中心の板を見ている人から見た、水平の角度・仰角・距離。枠の並びの基準。</summary>
+        private static (float yaw, float elevation, float distance) ReferenceOf(Vector3 viewer, Vector3 centerPosition)
+        {
+            var offset = centerPosition - viewer;
+            return (YawOf(offset), Mathf.Atan2(offset.y, Flat(offset).magnitude), Mathf.Max(offset.magnitude, Epsilon));
         }
 
         /// <summary>
@@ -130,10 +157,7 @@ namespace ChatterMascot.Xr
         public static (Vector3 position, Quaternion rotation) Around(
             Vector3 viewer, BoardFootprint center, Vector2 size, IReadOnlyList<BoardFootprint> others)
         {
-            var offset = center.Position - viewer;
-            var yaw = YawOf(offset);
-            var elevation = Mathf.Atan2(offset.y, Flat(offset).magnitude);
-            var distance = Mathf.Max(offset.magnitude, Epsilon);
+            var (yaw, elevation, distance) = ReferenceOf(viewer, center.Position);
 
             var sizes = new Vector2[MaxBoards];
             sizes[0] = center.Size;

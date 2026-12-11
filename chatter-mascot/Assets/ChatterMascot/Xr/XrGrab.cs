@@ -356,7 +356,9 @@ namespace ChatterMascot.Xr
             // ★ 板の光とハンドルは、カーソルが板を指している間と掴んでいる間だけ。手ごとではなく
             //   カーソルのレイで、1 フレーム 1 回だけ呼ぶ
             var holdingBoard = _grabbedHand != null && _grabbed == Grabbed.Board;
-            var hoverBoard = holdingBoard ? _heldBoard : aim.Target == AimTarget.Board ? aim.Board : null;
+            // ★ スライダーを動かしている間は、レイがパネルの外の板やキャラに当たっても、それを掴めるようには見せない
+            var holdingSlider = _grabbedHand != null && _grabbed == Grabbed.SettingsSlider;
+            var hoverBoard = holdingBoard ? _heldBoard : !holdingSlider && aim.Target == AimTarget.Board ? aim.Board : null;
             if (hoverBoard != null) hoverBoard.Hover(ray);
 
             var camera = _origin.Camera.transform.position;
@@ -370,10 +372,11 @@ namespace ChatterMascot.Xr
             }
 
             // ツールバーのボタンは押すだけで掴まない
-            var grabbable = (aim.Target == AimTarget.Board && aim.BoardPart != BoardPart.Body &&
-                             !XrToolbarRules.IsToolbar(aim.BoardPart)) ||
-                            aim.Target == AimTarget.WalkHandle ||
-                            (aim.Target == AimTarget.Model && !aim.WalksInstead);
+            var grabbable = !holdingSlider &&
+                            ((aim.Target == AimTarget.Board && aim.BoardPart != BoardPart.Body &&
+                              !XrToolbarRules.IsToolbar(aim.BoardPart)) ||
+                             aim.Target == AimTarget.WalkHandle ||
+                             (aim.Target == AimTarget.Model && !aim.WalksInstead));
             var look = armed ? XrCursorView.Look.Armed : grabbable ? XrCursorView.Look.Grab : XrCursorView.Look.Point;
             _cursor.Show(aim.Point, camera, look, hand.Down);
         }

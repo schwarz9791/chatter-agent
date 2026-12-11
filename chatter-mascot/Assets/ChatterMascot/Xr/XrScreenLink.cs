@@ -400,14 +400,33 @@ namespace ChatterMascot.Xr
         }
 
         /// <summary>
-        /// その板を並びの先頭（中心）へ移し、ほかの板の並びはそのままに、視線の正面を中心に並べ直す。
+        /// その板を並びの先頭（中心）へ移し、ほかの板の並びはそのままに、その板の今の向き・仰角・距離を基準に
+        /// 並べ直す（<see cref="XrBoardLayout.Arrange"/>）。中心の板はその場に残り、ほかの板は同じ距離で周りに並ぶ。
         /// 並べ替えた順は残るので、その後のリセットと板を足すときの枠もこの順に従う。
         /// </summary>
         internal void BringToCenter(XrScreenBoard board)
         {
             if (!_boards.Remove(board)) return;
             _boards.Insert(0, board);
-            ResetPosition();
+#if UNITY_ANDROID && !UNITY_EDITOR
+            var shown = _boards.FindAll(b => b.Shown && b.TryGetPose(out _, out _));
+            var camera = _origin.Camera;
+            if (shown.Count == 0 || camera == null || shown[0] != board) return;
+
+            var viewer = camera.transform.position;
+            board.TryGetPose(out var centerPosition, out _);
+            var sizes = new List<Vector2>(shown.Count);
+            foreach (var b in shown) sizes.Add(b.BoardSize);
+            var poses = XrBoardLayout.Arrange(viewer, centerPosition, sizes);
+
+            var offset = centerPosition - viewer;
+            var flat = new Vector2(offset.x, offset.z).magnitude;
+            Debug.Log($"[Mascot] XR arrange: stream={board.Stream} distance={offset.magnitude:F2} elevation={Mathf.Atan2(offset.y, flat) * Mathf.Rad2Deg:F1}");
+
+            // 並べる枠を超えた板は動かさない
+            for (var i = 0; i < poses.Length; i++) shown[i].PlaceAt(poses[i].position, poses[i].rotation);
+            ArrangeLayers();
+#endif
         }
 
         /// <summary>

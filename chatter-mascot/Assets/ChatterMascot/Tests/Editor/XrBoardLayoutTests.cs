@@ -388,5 +388,74 @@ namespace ChatterMascot.Tests
             var toolbarBottom = (row[3].position - row[3].rotation * Vector3.up * (Size.y * 0.5f + XrToolbarRules.Overhang)).y;
             for (var i = 0; i < 3; i++) Assert.That(toolbarBottom, Is.GreaterThan(row[i].position.y + Size.y * 0.5f));
         }
+
+        private static void AssertNoOverlap((Vector3 position, Quaternion rotation)[] poses, IReadOnlyList<Vector2> sizes)
+        {
+            for (var a = 0; a < poses.Length; a++)
+            {
+                for (var b = a + 1; b < poses.Length; b++)
+                {
+                    var oa = poses[a].position - Viewer;
+                    var ob = poses[b].position - Viewer;
+                    var fa = new Vector2(oa.x, oa.z).magnitude;
+                    var fb = new Vector2(ob.x, ob.z).magnitude;
+                    var dYaw = Mathf.Abs(Mathf.DeltaAngle(Mathf.Atan2(oa.x, oa.z) * Mathf.Rad2Deg, Mathf.Atan2(ob.x, ob.z) * Mathf.Rad2Deg)) * Mathf.Deg2Rad;
+                    var dElevation = Mathf.Abs(Mathf.Atan2(oa.y, fa) - Mathf.Atan2(ob.y, fb));
+                    var apartInYaw = dYaw >= Mathf.Atan(sizes[a].x * 0.5f / fa) + Mathf.Atan(sizes[b].x * 0.5f / fb);
+                    var apartInElevation = dElevation >= Mathf.Atan(sizes[a].y * 0.5f / oa.magnitude) + Mathf.Atan(sizes[b].y * 0.5f / ob.magnitude);
+                    Assert.That(apartInYaw || apartInElevation, Is.True, $"boards {a} and {b} overlap");
+                }
+            }
+        }
+
+        [Test]
+        public void ArrangeKeepsTheCenterBoardWhereItIs()
+        {
+            var center = Front(Size, distance: 2.3f, yawDegrees: 40f, height: 2.2f);
+            var poses = XrBoardLayout.Arrange(Viewer, center.Position, FourSizes());
+
+            Assert.That(poses.Length, Is.EqualTo(4));
+            Assert.That(Vector3.Distance(poses[0].position, center.Position), Is.LessThan(1e-4f));
+        }
+
+        [Test]
+        public void ArrangeKeepsTheOtherBoardsAtTheCentersDistance()
+        {
+            var center = Front(Size, distance: 2.3f, yawDegrees: -25f, height: 0.6f);
+            var poses = XrBoardLayout.Arrange(Viewer, center.Position, FourSizes());
+
+            var distance = Vector3.Distance(Viewer, center.Position);
+            foreach (var (position, rotation) in poses)
+            {
+                Assert.That(Vector3.Distance(Viewer, position), Is.EqualTo(distance).Within(1e-3f));
+                Assert.That(Vector3.Dot(rotation * Vector3.forward, (position - Viewer).normalized), Is.GreaterThan(0.9999f));
+            }
+        }
+
+        [Test]
+        public void ArrangedBoardsDoNotOverlapWhateverTheCentersHeight()
+        {
+            foreach (var height in new[] { -0.5f, 0.4f, 1.4f, 3.0f, 5.0f })
+            {
+                var center = Front(Size, distance: 2f, yawDegrees: 10f, height: height);
+                AssertNoOverlap(XrBoardLayout.Arrange(Viewer, center.Position, FourSizes()), FourSizes());
+            }
+        }
+
+        [Test]
+        public void ArrangedBoardsDoNotOverlapWhenScaledUp()
+        {
+            var sizes = new List<Vector2>();
+            foreach (var size in FourSizes()) sizes.Add(size * 2.5f);
+            var center = Front(sizes[0], distance: 2f, yawDegrees: 0f, height: 1.4f);
+
+            AssertNoOverlap(XrBoardLayout.Arrange(Viewer, center.Position, sizes), sizes);
+        }
+
+        [Test]
+        public void ArrangeOfNothingIsEmpty()
+        {
+            Assert.That(XrBoardLayout.Arrange(Viewer, Vector3.forward, new List<Vector2>()), Is.Empty);
+        }
     }
 }

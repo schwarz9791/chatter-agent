@@ -14,7 +14,7 @@ namespace ChatterMascot.Settings
         /// <summary>XR の設定パネルだけに出す</summary>
         public const string Mute = "mute";
 
-        /// <summary>音量（0〜1）。XR の設定パネルでは Choice で出す</summary>
+        /// <summary>音量（0〜1）。XR の設定パネルではスライダーで出す</summary>
         public const string Volume = "volume";
 
         /// <summary>接続先の表示。値は持たない（表示だけ）。XR の設定パネルだけに出す</summary>
@@ -96,9 +96,10 @@ namespace ChatterMascot.Settings
         /// XR の設定パネル（<c>Xr/XrSettingsPanel</c>）向けの並び。
         ///
         /// ★ <b>ここに出さないもの</b>: 待機モーションの ON/OFF・フレームレート・
-        ///   音声系（ミュートを除く）・AI要約・感情判定・終了。手のひらメニュー／歯車から開く前提で、
+        ///   音声系（ミュートと音量を除く）・AI要約・感情判定・終了。手のひらメニュー／歯車から開く前提で、
         ///   項目を絞る。
-        /// ★ <b>ミュートだけは出す。</b> XR にはパネル以外に切り替える手段が無い。
+        /// ★ <b>ミュートと音量は出す。</b> XR にはパネル以外に声だけを消す手段が無く、端末の音量は
+        ///   ほかのアプリと共有なので、声の大きさだけを合わせるにはパネルで変えるしかない。
         /// ★ <b>3 つのタブ</b>（マスコット／接続・環境／画面共有）。画面共有は
         ///   <see cref="SettingsContext.XrScreenAvailable"/> のときだけ。
         /// </summary>
@@ -153,7 +154,8 @@ namespace ChatterMascot.Settings
             //   トークンは表示しない。
             items.Add(SettingSpec.Info(
                 SettingKeys.ServerInfo, text.XrServerAddress,
-                c.ServerAddress ?? text.XrServerSearching,
+                // ★ 読めない接続先を「探しています…」と出さない（探していないのに探しているように見える）
+                c.ServerAddress == null ? text.XrServerSearching : c.ServerAddress.Length > 0 ? c.ServerAddress : "—",
                 note: c.ServerConnected ? text.XrServerConnectedNote : text.XrServerDisconnectedNote));
             // ★ 入力の行はここに直に足さない。1 タブに載せる行が増えると文字が小さくなるので、
             //   入力はサブページに逃がす

@@ -36,8 +36,8 @@ namespace ChatterMascot.Audio
         ///   Android は<b>テンプレートの <see cref="AudioSource.volume"/></b>
         ///   （<c>AudioClipPlayer.CopySettings</c> が各 voice に写す）。
         ///   ここで getter を渡しているのは macOS だけで、Android 側は
-        ///   <b>呼び出し側がテンプレートに書く</b> —— voice は発話ごとに作られるので、
-        ///   テンプレートを書き換えれば次の発話から効く。
+        ///   <b>呼び出し側がテンプレートに書く</b> —— ふだんはテンプレート自身が鳴らすので、
+        ///   書き換えれば鳴っている最中の音にも効く。
         /// </param>
         public static ISpeechPlayer Create(AudioSource template, System.Func<float> volume = null)
         {

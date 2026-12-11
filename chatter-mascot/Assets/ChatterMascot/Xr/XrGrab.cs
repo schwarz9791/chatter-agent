@@ -377,6 +377,16 @@ namespace ChatterMascot.Xr
                               !XrToolbarRules.IsToolbar(aim.BoardPart)) ||
                              aim.Target == AimTarget.WalkHandle ||
                              (aim.Target == AimTarget.Model && !aim.WalksInstead));
+            // ★ 板の中身で Mac を操作している間は、映像に映る Mac のカーソルだけを見せる（2 つ重ねると指す先が分からない）。
+            //   Mac が操作を受け付けているかは分からないので見ない。構えた合図と、板やスライダーを動かしている間は出す
+            var operatingMac = !armed && !holdingSlider &&
+                               aim.Target == AimTarget.Board && aim.BoardPart == BoardPart.Body &&
+                               (_grabbedHand == null || _grabbed == Grabbed.BoardBody) && MayControlScreen(hand);
+            if (operatingMac)
+            {
+                _cursor.Hide();
+                return;
+            }
             var look = armed ? XrCursorView.Look.Armed : grabbable ? XrCursorView.Look.Grab : XrCursorView.Look.Point;
             _cursor.Show(aim.Point, camera, look, hand.Down);
         }

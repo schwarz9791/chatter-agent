@@ -158,11 +158,14 @@ namespace ChatterMascot.Xr
             }
         }
 
-        /// <summary>減光（0〜1）。板の有無に依らず、その場で効かせる。</summary>
+        /// <summary>
+        /// 設定の減光（0〜1）を覚える。掛けるのは、0 より大きく、出ている板が 1 枚以上の間だけで、
+        /// 握っている間は次のフレームで目標を決め直す。0 のときはグラス本体の減光に任せる。
+        /// </summary>
         public void SetDimming(float level)
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
-            ApplyDimming(level);
+            _dimmingSetting = level;
 #endif
         }
 
@@ -529,6 +532,21 @@ namespace ChatterMascot.Xr
         private float[] _dimmingLevels = Array.Empty<float>();
         private float _dimmingTarget;
         private bool _dimmingRunning;
+        private float _dimmingSetting;
+
+        // 減光を握っている間（設定 > 0 かつ板が出ている間）の状態
+        private bool _dimmingHeld;
+        private bool _looking;
+        private float _lastRequested = float.NaN;
+
+        // 握る前の値。戻したのを確かめるか、戻さないと決めるまで持つ。負は「分からない」
+        private bool _savedPending;
+        private float _savedLevel = -1f;
+        private bool _restoreRequested;
+        private float _nextRestoreCheck;
+        private bool _cameraLogged;
+        private readonly List<XrScreenBoard> _shownBoards = new List<XrScreenBoard>();
+        private float _boardsSeenAt;
         private bool _focused = true;
         private bool _retryNow;
 
@@ -547,8 +565,6 @@ namespace ChatterMascot.Xr
             _focused = hasFocus;
             if (hasFocus)
             {
-                // 離れている間に値が保たれる保証は無いので、戻ってきたら要求し直す
-                ApplyDimming(_dimmingTarget);
                 _retryNow = true;
                 // 設定アプリで後から許可されることがあるので、戻ってきたら読み直す
                 if (!_micGranted) _micGranted = Permission.HasUserAuthorizedPermission(MicPermission);
@@ -775,6 +791,114 @@ namespace ChatterMascot.Xr
         {
             BridgeMic();
             foreach (var board in _boards) board.Tick();
+            TickDimming();
+        }
+
+        // 部屋の減光は、板を見ている間だけアプリが握る。グラス本体で変えた値を、アプリが上書きしないため
+        private void TickDimming()
+        {
+            var shown = _shownBoards;
+            shown.Clear();
+            if (_dimmingSetting > 0f)
+            {
+                foreach (var board in _boards)
+                {
+                    if (board.Shown && board.TryGetPose(out _, out _)) shown.Add(board);
+                }
+            }
+            // 板は大きさが変わると作り直され、一瞬だけ出ていない。その間に手放すと減光がちらつくので、少し待つ
+            if (shown.Count > 0) _boardsSeenAt = Time.unscaledTime;
+            var want = _dimmingSetting > 0f && DimmingSupported &&
+                       (shown.Count > 0 || (_dimmingHeld && Time.unscaledTime - _boardsSeenAt < DimmingSettleSeconds));
+            if (want && !_dimmingHeld) BeginDimming();
+            else if (!want && _dimmingHeld) EndDimming();
+
+            if (_dimmingHeld)
+            {
+                if (shown.Count > 0) UpdateLooking(shown);
+                var target = _looking ? _dimmingSetting : 0f;
+                if (target == _lastRequested) return;
+                _lastRequested = target;
+                ApplyDimming(target);
+            }
+            else if (_savedPending && !_dimmingRunning && Time.unscaledTime >= _nextRestoreCheck)
+            {
+                _nextRestoreCheck = Time.unscaledTime + DimmingSettleSeconds;
+                ResolveSavedDimming();
+            }
+        }
+
+        private void BeginDimming()
+        {
+            _dimmingHeld = true;
+            _looking = true;
+            _lastRequested = float.NaN;
+            _restoreRequested = false;
+            if (!_savedPending)
+            {
+                _savedPending = true;
+                _savedLevel = -1f;
+                try
+                {
+                    var result = ARCameraFeature.TryGetGlobalDimmingLevel();
+                    var min = _dimmingLevels.Length == 0 ? 0f : _dimmingLevels.Min();
+                    if (!result.status.IsError() && result.value >= min) _savedLevel = result.value;
+                }
+                catch (Exception e)
+                {
+                    Debug.LogWarning("[Mascot] XR screen: could not read the dimming level: " + e.Message);
+                }
+            }
+            Debug.Log($"[Mascot] XR screen: dimming taken, remembered={(_savedLevel < 0f ? "unknown" : _savedLevel.ToString("F2"))}");
+        }
+
+        private void EndDimming()
+        {
+            _dimmingHeld = false;
+            _nextRestoreCheck = 0f;
+            Debug.Log("[Mascot] XR screen: dimming released");
+        }
+
+        private void ResolveSavedDimming()
+        {
+            string outcome = null;
+            if (_savedLevel < 0f) outcome = "not restored (unknown)";
+            else if (DimmingReached(_savedLevel, out _)) outcome = "restored";
+            else if (_restoreRequested || float.IsNaN(_lastRequested) || !DimmingReached(_lastRequested, out _))
+                outcome = _restoreRequested ? "not restored (not reached)" : "not restored (changed elsewhere)";
+            else
+            {
+                _restoreRequested = true;
+                ApplyDimming(_savedLevel);
+                return;
+            }
+            Debug.Log($"[Mascot] XR screen: dimming {outcome} remembered={(_savedLevel < 0f ? "unknown" : _savedLevel.ToString("F2"))}");
+            _savedPending = false;
+            _savedLevel = -1f;
+        }
+
+        private void UpdateLooking(List<XrScreenBoard> shown)
+        {
+            var camera = _origin != null ? _origin.Camera : null;
+            if (camera == null) return;
+            if (!_cameraLogged)
+            {
+                _cameraLogged = true;
+                Debug.Log($"[Mascot] XR screen: camera fieldOfView={camera.fieldOfView:F1} aspect={camera.aspect:F2}");
+            }
+            var views = new List<BoardView>(shown.Count);
+            foreach (var board in shown)
+            {
+                board.TryGetPose(out var position, out var rotation);
+                views.Add(XrDimmingRules.Measure(
+                    position, rotation, board.BoardSize,
+                    camera.WorldToViewportPoint, v => camera.ViewportPointToRay(new Vector3(v.x, v.y, 0f))));
+            }
+            var looking = XrDimmingRules.IsLooking(_looking, views);
+            if (looking == _looking) return;
+            _looking = looking;
+            var coverage = string.Join(", ", views.ConvertAll(v => v.Coverage.ToString("F2") + (v.Above ? "^" : "")));
+            Debug.Log($"[Mascot] XR screen: {(looking ? "looking at" : "looking away from")} boards v=[{coverage}]");
         }
 
         private bool ProbeDimming()

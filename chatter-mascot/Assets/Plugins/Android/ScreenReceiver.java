@@ -334,13 +334,39 @@ public final class ScreenReceiver {
         Session s = current;
         if (s == null) return false;
         int code = e.getScanCode();
-        if (e.getAction() == KeyEvent.ACTION_UP) return s.releaseKey(code);
+        if (e.getAction() == KeyEvent.ACTION_UP) {
+            boolean held = s.releaseKey(code);
+            if (isModifier(code)) {
+                Log.i(TAG, LOG + "modifier up: code=" + code + " held=" + held + " live=" + s.live()
+                        + (e.isCanceled() ? " canceled" : ""));
+            }
+            return held;
+        }
         // リピートは押し始めの判断に従う（押し始めを Android に渡したキーのリピートを Mac へ送らない）
         if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() > 0) return s.repeatKey(code);
-        if (e.getAction() != KeyEvent.ACTION_DOWN || typing || code <= 0 || e.isSystem()) return false;
+        if (e.getAction() != KeyEvent.ACTION_DOWN) return false;
+        if (typing || code <= 0 || e.isSystem()) {
+            if (isModifier(code)) {
+                Log.i(TAG, LOG + "modifier down left to Android: code=" + code + " typing=" + typing
+                        + " system=" + e.isSystem());
+            }
+            return false;
+        }
         InputDevice d = e.getDevice();
         if (d == null || d.isVirtual() || d.getKeyboardType() != InputDevice.KEYBOARD_TYPE_ALPHABETIC) return false;
-        return s.pressKey(code);
+        boolean sent = s.pressKey(code);
+        if (isModifier(code)) Log.i(TAG, LOG + "modifier down: code=" + code + " stream=" + keyStream + " sent=" + sent);
+        return sent;
+    }
+
+    // 押されたまま残る修飾キーを追うため、修飾キーだけをログに残す（打った文字は残さない）
+    private static boolean isModifier(int code) {
+        switch (code) {
+            case 29: case 97: case 42: case 54: case 56: case 100: case 125: case 126:
+                return true;
+            default:
+                return false;
+        }
     }
 
     // フォーカスが外れると解放が届かないことがあるため、押しているキーを全部離す
@@ -681,10 +707,15 @@ public final class ScreenReceiver {
         void releaseAllKeys() {
             synchronized (inputLock) {
                 if (heldKeys.isEmpty()) return;
-                if (live()) {
+                boolean live = live();
+                if (live) {
                     for (int code : heldKeys) inputQueue.add(InputOp.key(keyStream, code, false));
                     inputLock.notifyAll();
                 }
+                StringBuilder modifiers = new StringBuilder();
+                for (int code : heldKeys) if (isModifier(code)) modifiers.append(' ').append(code);
+                Log.i(TAG, LOG + "released held keys: count=" + heldKeys.size() + " modifiers=[" + modifiers.toString().trim()
+                        + "] live=" + live);
                 heldKeys.clear();
             }
         }

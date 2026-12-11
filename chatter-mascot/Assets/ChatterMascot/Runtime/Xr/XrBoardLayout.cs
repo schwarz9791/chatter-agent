@@ -120,6 +120,7 @@ namespace ChatterMascot.Xr
         /// 枠 1 がその左隣、枠 2 が右隣、枠 3 が真上。どの板も見ている人から <paramref name="distance"/> の距離で、こちらを向く。
         /// <paramref name="sizes"/> は枠の順の板の大きさ。自分の枠と、隣り合う枠の分だけ読む（無い枠は 0 として扱う）。
         /// 真上の枠は、枠 0〜2 の板の上端の仰角の最大に、隙間とツールバーの張り出しと自分の高さの半分を足した仰角に置く。
+        /// その仰角が <see cref="XrBoardRules.MaxElevationDegrees"/> を越えるときは、同じ間隔で真下に置く。
         /// 横の角度は、中心の仰角で縮んだ水平の距離で出す。
         /// </summary>
         public static (Vector3 position, Quaternion rotation) Slot(
@@ -138,7 +139,9 @@ namespace ChatterMascot.Xr
                 for (var i = 0; i < 3; i++) top = Mathf.Max(top, Mathf.Atan(HalfOf(sizes, i).y / distance));
                 // ツールバーが板の下へ張り出すぶんも隙間にする
                 var toolbarGap = Mathf.Atan((BoardGap + XrToolbarRules.Overhang) / distance);
-                elevation += top + toolbarGap + Mathf.Atan(HalfOf(sizes, slot).y / distance);
+                var rise = top + toolbarGap + Mathf.Atan(HalfOf(sizes, slot).y / distance);
+                // ★ 上限を越えて積むと天頂を回り込み、頭の後ろで逆さになる。越えるときは同じ間隔で真下に置く
+                elevation += elevation + rise <= XrBoardRules.MaxElevationDegrees * Mathf.Deg2Rad ? rise : -rise;
             }
 
             var direction = Quaternion.Euler(-elevation * Mathf.Rad2Deg, yaw * Mathf.Rad2Deg, 0f) * Vector3.forward;

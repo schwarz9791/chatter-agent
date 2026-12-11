@@ -214,7 +214,7 @@ namespace ChatterMascot.Tests
         [Test]
         public void AroundPutsTheTopSlotAboveAnElevatedCenter()
         {
-            var center = Front(Size, height: 2.2f);
+            var center = Front(Size, height: 1.8f);
 
             var fourthPose = NextAround(center, Size, At(NextAround(center, Size), Size),
                 At(NextAround(center, Size, At(NextAround(center, Size), Size)), Size));
@@ -450,6 +450,19 @@ namespace ChatterMascot.Tests
             var center = Front(sizes[0], distance: 2f, yawDegrees: 0f, height: 1.4f);
 
             AssertNoOverlap(XrBoardLayout.Arrange(Viewer, center.Position, sizes), sizes);
+        }
+
+        [Test]
+        public void TopSlotGoesBelowWhenAboveWouldPassTheElevationLimit()
+        {
+            var center = Viewer + Quaternion.Euler(-55f, 20f, 0f) * Vector3.forward * 1.2f;
+            var poses = XrBoardLayout.Arrange(Viewer, center, FourSizes());
+
+            var centerElevation = Mathf.Atan2(center.y - Viewer.y, new Vector2(center.x - Viewer.x, center.z - Viewer.z).magnitude);
+            var top = poses[3].position - Viewer;
+            // 天頂を回り込むと方位が反転し、重なりの判定では拾えないので、仰角で見る
+            Assert.That(Mathf.Atan2(top.y, new Vector2(top.x, top.z).magnitude), Is.LessThan(centerElevation));
+            AssertNoOverlap(poses, FourSizes());
         }
 
         [Test]

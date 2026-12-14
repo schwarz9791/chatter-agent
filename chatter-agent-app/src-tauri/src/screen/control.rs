@@ -394,11 +394,7 @@ fn shows_cursor(active: Option<u32>, live: &[u32], stream: u32) -> bool {
 
 /// OS の修飾状態のうち、Session が持っていないもの（デバイス非依存のビット）。
 fn stray_modifiers(os: u64, held: u64) -> u64 {
-    let mask = CGEventFlags::MaskShift.0
-        | CGEventFlags::MaskControl.0
-        | CGEventFlags::MaskAlternate.0
-        | CGEventFlags::MaskCommand.0;
-    os & mask & !held
+    os & MODIFIERS & !held
 }
 
 /// Linux のキーコードが修飾キーなら、立てるフラグ。
@@ -624,9 +620,10 @@ fn take(carry: &mut f64, amount: f64) -> i32 {
 
 // ── CGEvent ──
 
-/// fn（🌐）を本来持つキー。矢印・Help・Home・End・PgUp・PgDn・Fwd Delete・F1〜F20。
-fn has_native_fn(vk: u16) -> bool {
-    matches!(
+/// キーが本来持つ fn（🌐）と NumericPad のビット。
+/// fn: 矢印・Help・Home・End・PgUp・PgDn・Fwd Delete・F1〜F20。NumericPad: 矢印・テンキー。
+fn native_flags(vk: u16) -> u64 {
+    let function = matches!(
         vk,
         0x72..=0x7E
             | 0x60..=0x65
@@ -641,26 +638,61 @@ fn has_native_fn(vk: u16) -> bool {
             | 0x4F
             | 0x50
             | 0x5A
-    )
+    );
+    let pad = matches!(
+        vk,
+        0x7B..=0x7E
+            | 0x41
+            | 0x43
+            | 0x45
+            | 0x47
+            | 0x4B
+            | 0x4C
+            | 0x4E
+            | 0x51..=0x59
+            | 0x5B
+            | 0x5C
+            | 0x5F
+    );
+    let mut bits = 0;
+    if function {
+        bits |= CGEventFlags::MaskSecondaryFn.0;
+    }
+    if pad {
+        bits |= CGEventFlags::MaskNumericPad.0;
+    }
+    bits
 }
 
-/// 生成時のフラグ（NumericPad・左右のビットなど）は消さずに、こちらの修飾を足す。
-/// ★ fn（SecondaryFn）は、本来持つキーにだけ残す。生成時のフラグはホストの今の状態を引き継ぐことがあり、
-///   fn が残ると文字キーが 🌐 のショートカット（🌐E で絵文字と記号、🌐D で音声入力）になる。
-fn merged_flags(created: u64, ours: u64, native_fn: bool) -> u64 {
-    let fn_bit = CGEventFlags::MaskSecondaryFn.0;
-    let keep = if native_fn { created & fn_bit } else { 0 };
-    (created & !fn_bit) | keep | ours
+/// ⇧⌃⌥⌘（デバイス非依存のビット）。
+const MODIFIERS: u64 = CGEventFlags::MaskShift.0
+    | CGEventFlags::MaskControl.0
+    | CGEventFlags::MaskAlternate.0
+    | CGEventFlags::MaskCommand.0;
+/// 修飾と、その左右のビット。
+const MODIFIER_BITS: u64 = MODIFIERS | 0x207F;
+/// 本来持つキーにだけ残すビット。
+const NATIVE_ONLY: u64 = CGEventFlags::MaskSecondaryFn.0 | CGEventFlags::MaskNumericPad.0;
+
+/// 生成時のフラグ（Caps Lock など）は消さずに、こちらの修飾を足す。
+/// 生成時のフラグはホストの今の状態を引き継ぎ、投げたイベントのフラグがホストの状態になる。
+/// ★ 修飾は Session だけで決める。生成時の修飾を残すと、一度ホストに紛れ込んだ修飾を以後のイベントが
+///   投げ直し続け、そのキーを押して離すまで押されたまま残る。
+/// ★ fn（SecondaryFn）と NumericPad は、本来持つキーにだけ残す。fn が残ると文字キーが 🌐 のショートカット
+///   （🌐E で絵文字と記号、🌐D で音声入力）になり、NumericPad が残ると修飾を厳密に比べるアプリで
+///   ⌘ のショートカットが一致しなくなる。
+fn merged_flags(created: u64, ours: u64, native: u64) -> u64 {
+    (created & !(NATIVE_ONLY | MODIFIER_BITS)) | (created & native) | ours
 }
 
-/// フラグを付ける。本来持たない fn を外したら `true`。
-fn add_flags(event: &CGEvent, flags: CGEventFlags, native_fn: bool) -> bool {
+/// フラグを付ける。`native` はそのキーが本来持つビット（マウス・スクロールは 0）。本来持たない fn を外したら `true`。
+fn add_flags(event: &CGEvent, flags: CGEventFlags, native: u64) -> bool {
     let created = CGEvent::flags(Some(event)).0;
     CGEvent::set_flags(
         Some(event),
-        CGEventFlags(merged_flags(created, flags.0, native_fn)),
+        CGEventFlags(merged_flags(created, flags.0, native)),
     );
-    !native_fn && created & CGEventFlags::MaskSecondaryFn.0 != 0
+    created & CGEventFlags::MaskSecondaryFn.0 & !native != 0
 }
 
 fn post_action(action: Action, at: Point, flags: CGEventFlags) {
@@ -682,7 +714,7 @@ fn post_action(action: Action, at: Point, flags: CGEventFlags) {
     if let Some(n) = click {
         CGEvent::set_integer_value_field(Some(&event), CGEventField::MouseEventClickState, n);
     }
-    add_flags(&event, flags, false);
+    add_flags(&event, flags, 0);
     CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
 }
 
@@ -691,7 +723,7 @@ fn post_key(key: KeyEvent) -> bool {
     let Some(event) = CGEvent::new_keyboard_event(None, key.vk, key.down) else {
         return false;
     };
-    let dropped = add_flags(&event, key.flags, has_native_fn(key.vk));
+    let dropped = add_flags(&event, key.flags, native_flags(key.vk));
     if key.repeat {
         CGEvent::set_integer_value_field(Some(&event), CGEventField::KeyboardEventAutorepeat, 1);
     }
@@ -703,7 +735,7 @@ fn post_scroll(vertical: i32, horizontal: i32, flags: CGEventFlags) {
     if let Some(event) =
         CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 2, vertical, horizontal, 0)
     {
-        add_flags(&event, flags, false);
+        add_flags(&event, flags, 0);
         CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
     }
 }
@@ -1689,21 +1721,46 @@ mod tests {
     }
 
     #[test]
-    fn fn_flag_kept_only_on_native_keys() {
+    fn fn_and_numeric_pad_kept_only_on_native_keys() {
         let fn_bit = CGEventFlags::MaskSecondaryFn.0;
         let shift = CGEventFlags::MaskShift.0;
         let pad = CGEventFlags::MaskNumericPad.0;
-        // E（0x0E）に引き継いだ fn は外し、修飾と生成時のほかのビットは残す
-        assert!(!has_native_fn(0x0E));
-        assert_eq!(merged_flags(fn_bit | 0x100, shift, false), 0x100 | shift);
+        // E（0x0E）に引き継いだ fn と NumericPad は外し、修飾と生成時のほかのビットは残す
+        assert_eq!(native_flags(0x0E), 0);
+        assert_eq!(merged_flags(fn_bit | pad | 0x100, shift, 0), 0x100 | shift);
         // ← は fn と NumericPad を持ったまま
-        assert!(has_native_fn(0x7B));
-        assert_eq!(merged_flags(fn_bit | pad, 0, true), fn_bit | pad);
-        // F1・Home・Fwd Delete・F20 は持つ。英数・かなは持たない
+        assert_eq!(
+            merged_flags(fn_bit | pad, 0, native_flags(0x7B)),
+            fn_bit | pad
+        );
+        // F1・Home・Fwd Delete・F20・F15 は fn だけ。英数・かなはどちらも持たない
         assert!([0x7A, 0x73, 0x75, 0x5A, 0x71]
             .iter()
-            .all(|vk| has_native_fn(*vk)));
-        assert!(!has_native_fn(0x66) && !has_native_fn(0x68));
+            .all(|vk| native_flags(*vk) == fn_bit));
+        assert_eq!(native_flags(0x66) | native_flags(0x68), 0);
+        // テンキーはどのキーも NumericPad だけ
+        for code in [
+            69, 98, 55, 74, 78, 96, 83, 117, 82, 79, 80, 81, 75, 76, 77, 71, 72, 73, 95,
+        ] {
+            assert_eq!(native_flags(mac_key(code).unwrap()), pad, "code={code}");
+        }
+    }
+
+    #[test]
+    fn created_modifiers_give_way_to_the_session() {
+        let shift = CGEventFlags::MaskShift.0;
+        let command = CGEventFlags::MaskCommand.0;
+        let pad = CGEventFlags::MaskNumericPad.0;
+        // ホストに残っていた左⌘と NumericPad は、クリックから外れる
+        assert_eq!(merged_flags(command | 0x8 | pad | 0x100, 0, 0), 0x100);
+        // ホストに右⇧が残っていても、Session が押している左⇧だけになる
+        assert_eq!(merged_flags(shift | 0x4, shift | 0x2, 0), shift | 0x2);
+        // 修飾の表のどのキーも、作った時点の修飾は外れる
+        for vk in 0x36..=0x3E {
+            if let Some(f) = modifier_of_vk(vk) {
+                assert_eq!(merged_flags(f.0, 0, 0), 0, "vk=0x{vk:02X}");
+            }
+        }
     }
 
     #[test]

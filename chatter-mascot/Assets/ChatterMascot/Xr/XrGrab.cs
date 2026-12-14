@@ -351,6 +351,13 @@ namespace ChatterMascot.Xr
             Debug.LogWarning($"[Mascot] XR grab: {permission} was denied");
         }
 
+        // ★ 設定アプリで後から許可されることがある。戻ってきたら読み直し、次の Update で平面検知を始める
+        private void OnApplicationFocus(bool hasFocus)
+        {
+            if (!hasFocus || _scenePermissionGranted || Application.platform != RuntimePlatform.Android) return;
+            _scenePermissionGranted = Permission.HasUserAuthorizedPermission(SceneUnderstandingCoarsePermission);
+        }
+
         private void Update()
         {
             EnsurePlaneManager();

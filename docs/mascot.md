@@ -466,6 +466,7 @@ logcat に出るはずの行:
 [Mascot] Stopped audio output because silence continued                              ← 発話が来れば「Reacquired audio output」が続く
 ```
 
+起動時のダイアログで拒否しても、後から設定アプリで許可すれば、アプリに戻ったときに平面検知が始まる（起動し直さなくてよい）。
 権限（`HAND_TRACKING` / `SCENE_UNDERSTANDING_COARSE`）を試し直すときは:
 
 ```bash

@@ -676,6 +676,10 @@ Palm（取れなければ Wrist）の関節姿勢から「手のひらが自分�
 `SCENE_UNDERSTANDING_COARSE` が許可されたら XR Origin の GameObject に `ARPlaneManager`（Horizontal）を
 `AddComponent` する（`RequireComponent(XROrigin)`。別の GameObject に付けると XROrigin が勝手に生える）。
 拒否されたら何もしない（#99 の配置のまま。権限エラーは出続けない）。
+後から設定アプリで許可されたら、アプリに戻ったとき（`OnApplicationFocus(true)`）に読み直して始める
+（[#245](https://github.com/schwarz9791/chatter-agent/issues/245)）。起動時の要求とそのコールバックしか見ないと、
+起動し直すまで平面検知が始まらない。`pm grant` は動いているアプリを落とさないので、adb から付け直して
+ホームへ出て戻れば確かめられる（`pm revoke` はアプリを落とす）。
 
 ★ **`HAND_TRACKING` のマニフェスト宣言は自前で足す**（`AndroidManifestPostProcessor`）。Hand Interaction
 Profile も同じ権限を要る（Android XR パッケージの doc）が、パッケージ側は Hand Tracking Subsystem の

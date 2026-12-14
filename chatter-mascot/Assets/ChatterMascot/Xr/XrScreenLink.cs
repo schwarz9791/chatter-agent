@@ -861,18 +861,26 @@ namespace ChatterMascot.Xr
 
         private void ResolveSavedDimming()
         {
-            string outcome = null;
-            if (_savedLevel < 0f) outcome = "not restored (unknown)";
-            else if (DimmingReached(_savedLevel, out _)) outcome = "restored";
-            else if (_restoreRequested || float.IsNaN(_lastRequested) || !DimmingReached(_lastRequested, out _))
-                outcome = _restoreRequested ? "not restored (not reached)" : "not restored (changed elsewhere)";
-            else
+            var known = _savedLevel >= 0f;
+            var target = known ? _savedLevel : 0f;
+            var everRequested = !float.IsNaN(_lastRequested);
+            var result = XrDimmingRules.ResolveRestore(
+                DimmingReached(target, out _), everRequested,
+                everRequested && DimmingReached(_lastRequested, out _), _restoreRequested);
+            if (result == DimmingRestore.RequestTarget)
             {
                 _restoreRequested = true;
-                ApplyDimming(_savedLevel);
+                ApplyDimming(target);
                 return;
             }
-            Debug.Log($"[Mascot] XR screen: dimming {outcome} remembered={(_savedLevel < 0f ? "unknown" : _savedLevel.ToString("F2"))}");
+            var outcome = result switch
+            {
+                DimmingRestore.Restored => known ? "restored" : "restored to the lowest level (unknown)",
+                DimmingRestore.ChangedElsewhere => "not restored (changed elsewhere)",
+                DimmingRestore.NotReached => "not restored (not reached)",
+                _ => "not restored (not requested)",
+            };
+            Debug.Log($"[Mascot] XR screen: dimming {outcome} remembered={(known ? _savedLevel.ToString("F2") : "unknown")}");
             _savedPending = false;
             _savedLevel = -1f;
         }

@@ -95,5 +95,37 @@ namespace ChatterMascot.Tests
             Assert.That(XrDimmingRules.IsLooking(true, none), Is.True);
             Assert.That(XrDimmingRules.IsLooking(false, none), Is.False);
         }
+
+        [Test]
+        public void Restore_ReachedTarget_IsDone()
+        {
+            Assert.AreEqual(DimmingRestore.Restored, XrDimmingRules.ResolveRestore(true, true, false, false));
+            Assert.AreEqual(DimmingRestore.Restored, XrDimmingRules.ResolveRestore(true, false, false, true));
+        }
+
+        [Test]
+        public void Restore_StillAtLastRequest_RequestsTarget()
+        {
+            Assert.AreEqual(DimmingRestore.RequestTarget, XrDimmingRules.ResolveRestore(false, true, true, false));
+        }
+
+        [Test]
+        public void Restore_ChangedElsewhere_IsLeftAlone()
+        {
+            Assert.AreEqual(DimmingRestore.ChangedElsewhere, XrDimmingRules.ResolveRestore(false, true, false, false));
+        }
+
+        [Test]
+        public void Restore_TriesOnce_ThenGivesUp()
+        {
+            Assert.AreEqual(DimmingRestore.NotReached, XrDimmingRules.ResolveRestore(false, true, true, true));
+            Assert.AreEqual(DimmingRestore.NotReached, XrDimmingRules.ResolveRestore(false, true, false, true));
+        }
+
+        [Test]
+        public void Restore_NeverRequested_IsLeftAlone()
+        {
+            Assert.AreEqual(DimmingRestore.NotRequested, XrDimmingRules.ResolveRestore(false, false, false, false));
+        }
     }
 }

@@ -381,7 +381,7 @@ namespace ChatterMascot.Xr
             //   Mac が操作を受け付けているかは分からないので見ない。構えた合図と、板やスライダーを動かしている間は出す
             var operatingMac = !armed && !holdingSlider &&
                                aim.Target == AimTarget.Board && aim.BoardPart == BoardPart.Body &&
-                               (_grabbedHand == null || _grabbed == Grabbed.BoardBody) && MayControlScreen(hand);
+                               (_grabbedHand == null || (_grabbed == Grabbed.BoardBody && aim.Board == _heldBoard)) && MayControlScreen(hand);
             if (operatingMac)
             {
                 _cursor.Hide();

@@ -979,6 +979,9 @@ impl Hub {
             return;
         };
         if target == Target::Unknown {
+            if let Some(code) = modifier {
+                self.modifier_dropped(stream, code, "unknown target");
+            }
             return;
         }
         let gate = match gate {
@@ -1088,12 +1091,6 @@ impl Hub {
         }
     }
 
-    /// 押されたままのボタンとキーを離す。ボタンは最後の点で、ロック中や許可が無い間は入れない（キーの解放は入れる）。
-    pub(super) fn control_release(&self, reason: &str) {
-        let released = Self::release_held(&mut lock(&self.control));
-        self.log_modifier_release(reason, &released);
-    }
-
     /// 視聴者が居なくなる・替わるとき、離してから状態を捨てる。
     pub(super) fn control_end(&self, reason: &str) {
         let mut control = lock(&self.control);
@@ -1104,18 +1101,10 @@ impl Hub {
         self.sync_cursors(None);
     }
 
-    /// 操作している板の番号。
-    fn active_stream(&self) -> Option<u32> {
-        lock(&self.control)
-            .session
-            .as_ref()
-            .and_then(|(_, s)| s.stream)
-    }
-
-    /// 共有が増減したあとに、カーソルを描く板を決め直す。`control` も `shares` も持たずに呼ぶ。
+    /// 共有が増減したあとに、カーソルを描く板を決め直す。`control` を持ったまま同期するので、`control` も `shares` も持たずに呼ぶ。
     pub(super) fn refresh_cursors(&self) {
-        let active = self.active_stream();
-        self.sync_cursors(active);
+        let control = lock(&self.control);
+        self.sync_cursors(control.session.as_ref().and_then(|(_, s)| s.stream));
     }
 
     /// 板ごとにカーソルを描くかを反映する。変わる板だけが設定を更新する。

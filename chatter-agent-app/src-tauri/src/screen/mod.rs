@@ -346,11 +346,11 @@ impl Screen {
         self.0.mic_sync();
     }
 
-    /// 操作の設定が変わったとき。切ったら押されたままのボタンを離す。
+    /// 操作の設定が変わったとき。切ったら押されたままのボタンを離し、操作の状態を捨てる。
     pub fn control_changed(&self, enabled: bool) {
         self.0.screen_control.store(enabled, Ordering::SeqCst);
         if !enabled {
-            self.0.control_release("control disabled");
+            self.0.control_end("control disabled");
         }
     }
 
@@ -1405,11 +1405,11 @@ impl Hub {
             for stream in streams {
                 self.control_end_stream(stream);
             }
+            self.refresh_cursors();
         } else {
             // 端末は映像が無い間はキーの解放を送らないので、最後の共有が終わるときにキーも離す
             self.control_end("last share ended");
         }
-        self.refresh_cursors();
         self.sync_audio();
         self.changed();
     }
@@ -1688,6 +1688,7 @@ impl Hub {
         self.audio_failure_logged.store(false, Ordering::SeqCst);
         self.mic_failure_logged.store(false, Ordering::SeqCst);
         self.key_fn_logged.store(false, Ordering::SeqCst);
+        self.stray_modifiers_logged.store(0, Ordering::SeqCst);
         self.windows_denied_logged.store(false, Ordering::SeqCst);
         self.share_seq.fetch_add(1, Ordering::SeqCst);
         self.grace_seq.fetch_add(1, Ordering::SeqCst);

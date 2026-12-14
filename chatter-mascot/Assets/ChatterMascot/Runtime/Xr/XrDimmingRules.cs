@@ -19,6 +19,25 @@ namespace ChatterMascot.Xr
         }
     }
 
+    /// <summary>減光を手放した後の戻しの判断結果。</summary>
+    public enum DimmingRestore
+    {
+        /// <summary>戻す先に届いている。終わり。</summary>
+        Restored,
+
+        /// <summary>戻す先を要求する。</summary>
+        RequestTarget,
+
+        /// <summary>今の値がアプリの最後の要求から動いている。本体で変えられたので戻さない。</summary>
+        ChangedElsewhere,
+
+        /// <summary>戻しを要求したが届かなかった。諦める。</summary>
+        NotReached,
+
+        /// <summary>アプリは一度も要求していない。戻さない。</summary>
+        NotRequested,
+    }
+
     /// <summary>板を見ているかの判定。<b>純粋関数。</b> Camera は使わず、投影は呼び元が関数で渡す。</summary>
     public static class XrDimmingRules
     {
@@ -97,6 +116,19 @@ namespace ChatterMascot.Xr
                 if (view.Coverage > (above ? OutThresholdAbove : OutThreshold)) allOut = false;
             }
             return looking && !allOut;
+        }
+
+        /// <summary>
+        /// 手放した後の戻しの判断。戻す先は、覚えた値が分かればその値、分からなければ最小の段（0 を要求する）。
+        /// 本体で変えられていたら戻さない。戻しの要求は 1 回だけ試す。
+        /// </summary>
+        public static DimmingRestore ResolveRestore(
+            bool targetReached, bool everRequested, bool lastRequestReached, bool restoreRequested)
+        {
+            if (targetReached) return DimmingRestore.Restored;
+            if (restoreRequested) return DimmingRestore.NotReached;
+            if (!everRequested) return DimmingRestore.NotRequested;
+            return lastRequestReached ? DimmingRestore.RequestTarget : DimmingRestore.ChangedElsewhere;
         }
     }
 }

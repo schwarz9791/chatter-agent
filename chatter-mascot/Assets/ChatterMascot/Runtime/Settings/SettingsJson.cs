@@ -80,6 +80,7 @@ namespace ChatterMascot.Settings
                 ["feetBelowEye"] = settings.XrFeetBelowEye,
                 ["normalDimming"] = Round(settings.XrDimming, SettingsMapping.XrDimmingStep),
                 ["showPlanes"] = settings.XrShowPlanes,
+                ["planeOffset"] = Round(settings.XrPlaneOffset, SettingsMapping.XrPlaneOffsetStep),
                 ["handControl"] = settings.XrHandControl,
                 ["screenScale"] = Round(settings.XrScreenScale, SettingsMapping.XrScreenScaleStep),
             };
@@ -438,6 +439,13 @@ namespace ChatterMascot.Settings
                     case "showPlanes":
                         settings = settings.WithXrShowPlanes(
                             ReadBool(property.Value, "xr.showPlanes", settings.XrShowPlanes, warn));
+                        break;
+
+                    case "planeOffset":
+                        settings = settings.WithXrPlaneOffset(ReadNumber(
+                            property.Value, "xr.planeOffset", settings.XrPlaneOffset,
+                            SettingsMapping.XrPlaneOffsetMin, SettingsMapping.XrPlaneOffsetMax,
+                            SettingsMapping.XrPlaneOffsetStep, warn));
                         break;
 
                     case "screenScale":

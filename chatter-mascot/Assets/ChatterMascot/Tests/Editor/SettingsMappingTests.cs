@@ -22,6 +22,16 @@ namespace ChatterMascot.Tests
         private const float BaseWidth = 540f;
         private const float BaseHeight = 540f;
 
+        [TestCase(1.5f, "+1.5cm")]
+        [TestCase(0f, "0.0cm")]
+        [TestCase(-1f, "-1.0cm")]
+        [TestCase(-0.04f, "0.0cm")]
+        [TestCase(5f, "+5.0cm")]
+        public void FormatsThePlaneOffsetWithASign(float cm, string expected)
+        {
+            Assert.That(SettingsMapping.FormatPlaneOffset(cm), Is.EqualTo(expected));
+        }
+
         /// <summary>
         /// ★★ キャラの大きさは<b>ウィンドウ</b>で変える。<c>VrmStage.headroom</c> は
         ///   「bounds をどれだけ余裕を持って収めるか」の係数で、1 を下回るとモデルが

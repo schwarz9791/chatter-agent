@@ -46,6 +46,7 @@ namespace ChatterMascot.Settings
             bool walk,
             float xrDimming,
             bool xrShowPlanes,
+            float xrPlaneOffset,
             bool xrHandControl,
             float xrScreenScale,
             float scale)
@@ -68,6 +69,7 @@ namespace ChatterMascot.Settings
             Walk = walk;
             XrDimming = xrDimming;
             XrShowPlanes = xrShowPlanes;
+            XrPlaneOffset = xrPlaneOffset;
             XrHandControl = xrHandControl;
             XrScreenScale = xrScreenScale;
             Scale = scale;
@@ -201,6 +203,12 @@ namespace ChatterMascot.Settings
         /// <summary>Android XR で、検知した平面を矩形で描くか。既定は <b>false</b>。デスクトップの設定パネルには出さない。</summary>
         public bool XrShowPlanes { get; }
 
+        /// <summary>
+        /// Android XR で、検知した平面の高さに足す補正（cm。正で上がる）。<b>-5.0〜+5.0</b>、既定 -1.0。
+        /// 使う面の高さ = 検知した面の高さ + この値。デスクトップの設定パネルには出さない。
+        /// </summary>
+        public float XrPlaneOffset { get; }
+
         /// <summary>Android XR で、手で Mac の画面を操作するか。既定は <b>true</b>。マウスには効かない。デスクトップの設定パネルには出さない。</summary>
         public bool XrHandControl { get; }
 
@@ -232,6 +240,7 @@ namespace ChatterMascot.Settings
                     true,
                     SettingsMapping.XrDefaultDimming,
                     false,
+                    SettingsMapping.XrDefaultPlaneOffset,
                     true,
                     SettingsMapping.XrDefaultScreenScale,
                     SettingsMapping.DefaultScale);
@@ -257,6 +266,7 @@ namespace ChatterMascot.Settings
             bool? walk = null,
             float? xrDimming = null,
             bool? xrShowPlanes = null,
+            float? xrPlaneOffset = null,
             bool? xrHandControl = null,
             float? xrScreenScale = null,
             float? scale = null)
@@ -280,6 +290,7 @@ namespace ChatterMascot.Settings
                 walk ?? Walk,
                 xrDimming ?? XrDimming,
                 xrShowPlanes ?? XrShowPlanes,
+                xrPlaneOffset ?? XrPlaneOffset,
                 xrHandControl ?? XrHandControl,
                 xrScreenScale ?? XrScreenScale,
                 scale ?? Scale);
@@ -303,6 +314,7 @@ namespace ChatterMascot.Settings
         public MascotSettings WithWalk(bool value) => Copy(walk: value);
         public MascotSettings WithXrDimming(float value) => Copy(xrDimming: value);
         public MascotSettings WithXrShowPlanes(bool value) => Copy(xrShowPlanes: value);
+        public MascotSettings WithXrPlaneOffset(float value) => Copy(xrPlaneOffset: value);
         public MascotSettings WithXrHandControl(bool value) => Copy(xrHandControl: value);
         public MascotSettings WithXrScreenScale(float value) => Copy(xrScreenScale: value);
         public MascotSettings WithScale(float value) => Copy(scale: value);
@@ -342,6 +354,7 @@ namespace ChatterMascot.Settings
                 && Walk == other.Walk
                 && XrDimming.Equals(other.XrDimming)
                 && XrShowPlanes == other.XrShowPlanes
+                && XrPlaneOffset.Equals(other.XrPlaneOffset)
                 && XrHandControl == other.XrHandControl
                 && XrScreenScale.Equals(other.XrScreenScale)
                 && Scale.Equals(other.Scale);
@@ -372,6 +385,7 @@ namespace ChatterMascot.Settings
             hash = (hash * 397) ^ (Walk ? 1 : 0);
             hash = (hash * 397) ^ XrDimming.GetHashCode();
             hash = (hash * 397) ^ (XrShowPlanes ? 1 : 0);
+            hash = (hash * 397) ^ XrPlaneOffset.GetHashCode();
             hash = (hash * 397) ^ (XrHandControl ? 1 : 0);
             hash = (hash * 397) ^ XrScreenScale.GetHashCode();
             hash = (hash * 397) ^ Scale.GetHashCode();

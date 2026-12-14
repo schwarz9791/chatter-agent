@@ -71,6 +71,20 @@ namespace ChatterMascot.Settings
         public const float XrScreenScaleStep = 0.25f;
         public const float XrDefaultScreenScale = 1f;
 
+        public const float XrPlaneOffsetMin = -5f;
+        public const float XrPlaneOffsetMax = 5f;
+        public const float XrPlaneOffsetStep = 0.5f;
+        public const float XrDefaultPlaneOffset = -1f;
+
+        /// <summary>平面の高さの補正（cm）の表示。<c>+1.5cm</c> / <c>0.0cm</c> / <c>-1.0cm</c>。表記は言語によらない。</summary>
+        public static string FormatPlaneOffset(float cm)
+        {
+            var text = cm.ToString("0.0", CultureInfo.InvariantCulture);
+            // 丸めて 0.0 になる負の値に符号を付けない
+            if (text == "-0.0") text = "0.0";
+            return (text != "0.0" && cm > 0f ? "+" : "") + text + "cm";
+        }
+
         /// <summary>音量の選択肢（0〜100%）。</summary>
         public static IReadOnlyList<SettingChoice> VolumeChoices() => PercentChoices(VolumeMin, VolumeMax, VolumeStep);
 

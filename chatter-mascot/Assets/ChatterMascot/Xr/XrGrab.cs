@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using ChatterMascot.Settings;
 using ChatterMascot.Vrm;
 using Unity.Collections;
 using Unity.XR.CoreUtils;
@@ -35,13 +36,6 @@ namespace ChatterMascot.Xr
         internal const string HandTrackingPermission = "android.permission.HAND_TRACKING";
         private const string SceneUnderstandingCoarsePermission = "android.permission.SCENE_UNDERSTANDING_COARSE";
 
-        /// <summary>
-        /// 検知した面の高さから差し引く量（メートル）。面に乗せたキャラが浮いて見えないようにする。
-        /// 着地・つまんでいる間の足元・平面の表示（<see cref="XrPlaneWires"/>）を同じだけ下げる。
-        /// </summary>
-        // ponytail: 端末も面も一律。端末や面によって違うと分かったら設定へ出す
-        internal const float PlaneHeightBiasMeters = 0.01f;
-
         /// <summary>追跡を短く見失っても、つまみを離したと判定しない猶予（秒）。</summary>
         private const float TrackingGraceSeconds = 0.2f;
 
@@ -69,6 +63,16 @@ namespace ChatterMascot.Xr
         private XrScreenLink _screens;
         private XrCursorView _cursor;
         private XrLandingGuide _landingGuide;
+        private XrPlaneOffsetSlider _planeSlider;
+
+        /// <summary>
+        /// 検知した面の高さに足す補正（cm。正で上がる）。使う面の高さ = 検知した面の高さ + この値。
+        /// 着地・つまんでいる間の足元・平面の表示（<see cref="XrPlaneWires"/>）が同じ値で動く。
+        /// </summary>
+        private float _planeOffsetCm = SettingsMapping.XrDefaultPlaneOffset;
+
+        public float PlaneOffsetCm => _planeOffsetCm;
+        public float PlaneOffsetMeters => _planeOffsetCm * 0.01f;
 
         private bool _scenePermissionGranted;
 
@@ -104,6 +108,9 @@ namespace ChatterMascot.Xr
         {
             Model,
             WalkHandle,
+
+            /// <summary>平面の高さの補正の縦スライダー。つまんでいる間、値を動かし続ける。</summary>
+            PlaneOffset,
             Board,
 
             /// <summary>設定パネルのスライダー。つまんでいる間、値を動かし続ける。</summary>
@@ -179,6 +186,10 @@ namespace ChatterMascot.Xr
             _screens = screens;
             _cursor = new GameObject("Aim Cursor").AddComponent<XrCursorView>();
             _landingGuide = new GameObject("Landing Guide").AddComponent<XrLandingGuide>();
+            _planeSlider = new GameObject("Plane Offset Slider").AddComponent<XrPlaneOffsetSlider>();
+            _planeSlider.Begin(origin, stage, walk, this);
+            var host = MascotSettingsHost.Instance;
+            _planeOffsetCm = host != null ? host.Current.XrPlaneOffset : SettingsMapping.XrDefaultPlaneOffset;
             // ★ ここまで ModelAnchor を動かすものは無い（起動時の配置は XR Origin 側を動かすだけ）
             //   ので、いまの位置・向きがそのまま「起動時の位置」になる
             _initialAnchorPosition = stage.ModelAnchor.position;
@@ -200,11 +211,13 @@ namespace ChatterMascot.Xr
                 else if (_grabbed == Grabbed.SettingsSlider) _settings?.EndDrag();
                 else if (_grabbed == Grabbed.BoardBody) CancelBoardBody();
                 else if (_grabbed == Grabbed.WalkHandle) _walk?.ReleaseHandle();
+                else if (_grabbed == Grabbed.PlaneOffset) EndPlaneOffsetDrag();
                 else _walk?.SetModelGrabbed(false);
                 _grabbedHand = null;
             }
 
             _landingGuide?.Hide();
+            _planeSlider?.Hide();
             var anchor = _stage.ModelAnchor;
             anchor.SetPositionAndRotation(_initialAnchorPosition, _initialAnchorRotation);
             // ★ 瞬間移動なので、揺れものが移動を慣性として拾わないよう戻す（Release と同じ理由）
@@ -214,11 +227,44 @@ namespace ChatterMascot.Xr
             Debug.Log("[Mascot] XR grab: position reset");
         }
 
+        /// <summary>
+        /// 平面の高さの補正を変える。面に乗っているキャラは、変えた差だけその場で上下する。
+        /// 保存はしない（設定への書き込みは呼び出し側）。
+        /// </summary>
+        public void SetPlaneOffset(float cm)
+        {
+            cm = Mathf.Clamp(cm, SettingsMapping.XrPlaneOffsetMin, SettingsMapping.XrPlaneOffsetMax);
+            if (cm == _planeOffsetCm) return;
+
+            var deltaMeters = (cm - _planeOffsetCm) * 0.01f;
+            _planeOffsetCm = cm;
+            _walk?.ShiftFloor(deltaMeters);
+        }
+
+        /// <summary>スライダーを離した（追跡が外れた・位置のリセットを含む）。いまの値を設定へ保存する。</summary>
+        private void EndPlaneOffsetDrag()
+        {
+            _planeSlider?.EndHold();
+            var host = MascotSettingsHost.Instance;
+            if (host != null && host.Current.XrPlaneOffset != _planeOffsetCm)
+            {
+                host.Apply(host.Current.WithXrPlaneOffset(_planeOffsetCm));
+            }
+
+            Debug.Log($"[Mascot] XR grab: plane offset set to {SettingsMapping.FormatPlaneOffset(_planeOffsetCm)}");
+        }
+
+        private void ApplyPlaneOffset(Ray ray)
+        {
+            if (_planeSlider != null && _planeSlider.TryValueFromRay(ray, out var cm)) SetPlaneOffset(cm);
+        }
+
         private void OnDestroy()
         {
             foreach (var hand in _hands) hand.Dispose();
             if (_cursor != null) Destroy(_cursor.gameObject);
             if (_landingGuide != null) Destroy(_landingGuide.gameObject);
+            if (_planeSlider != null) Destroy(_planeSlider.gameObject);
         }
 
         /// <summary>
@@ -349,6 +395,7 @@ namespace ChatterMascot.Xr
 
             var ray = ReadAimRay(hand, offset);
             var aim = Pick(ray);
+            if (aim.Target == AimTarget.PlaneOffset) _planeSlider.Extend();
             if (_grabbedHand == null) UpdateBoardHover(hand, ray, aim);
             // ★ 構えた間だけ見た目を変える（右クリックかドラッグに入れる合図）
             var armed = _grabbedHand != null && _grabbed == Grabbed.BoardBody && _boardPinch.Armed;
@@ -357,7 +404,7 @@ namespace ChatterMascot.Xr
             //   カーソルのレイで、1 フレーム 1 回だけ呼ぶ
             var holdingBoard = _grabbedHand != null && _grabbed == Grabbed.Board;
             // ★ スライダーを動かしている間は、レイがパネルの外の板やキャラに当たっても、それを掴めるようには見せない
-            var holdingSlider = _grabbedHand != null && _grabbed == Grabbed.SettingsSlider;
+            var holdingSlider = _grabbedHand != null && (_grabbed == Grabbed.SettingsSlider || _grabbed == Grabbed.PlaneOffset);
             var hoverBoard = holdingBoard ? _heldBoard : !holdingSlider && aim.Target == AimTarget.Board ? aim.Board : null;
             if (hoverBoard != null) hoverBoard.Hover(ray);
 
@@ -376,6 +423,7 @@ namespace ChatterMascot.Xr
                             ((aim.Target == AimTarget.Board && aim.BoardPart != BoardPart.Body &&
                               !XrToolbarRules.IsToolbar(aim.BoardPart)) ||
                              aim.Target == AimTarget.WalkHandle ||
+                             aim.Target == AimTarget.PlaneOffset ||
                              (aim.Target == AimTarget.Model && !aim.WalksInstead));
             // ★ 板の中身で Mac を操作している間は、映像に映る Mac のカーソルだけを見せる（2 つ重ねると指す先が分からない）。
             //   Mac が操作を受け付けているかは分からないので見ない。構えた合図と、板やスライダーを動かしている間は出す
@@ -532,6 +580,7 @@ namespace ChatterMascot.Xr
             None,
             Settings,
             WalkHandle,
+            PlaneOffset,
             Board,
             Model,
             WalkTo,
@@ -564,6 +613,7 @@ namespace ChatterMascot.Xr
         /// ★ 板の中身は深度を書くので、奥の歯車とハンドルは隠れて見えない。見えないものにつまみを吸わせない。
         ///   角も中身と同じに扱う（指せば L 字が出る）。外周の帯（角以外）は普段は見えない当たり判定なので
         ///   奥を隠さず、キャラクターに譲る（床の行き先の指示よりは先）。
+        /// ★ 補正の縦スライダーは、歩行範囲のハンドルの次・キャラクターより前に見る（出ている間だけ）。
         /// ★ 設定パネル・歯車を先に見る。当たっていればそちらを押して、キャラ・歩行範囲の掴みには進まない。
         /// ★ 板の中身・角とキャラクターは手前の方を見る。板の中身へのつまみは Mac の操作になり、
         ///   板に当たったら「行き先の指示」には進まない。
@@ -609,6 +659,13 @@ namespace ChatterMascot.Xr
             {
                 aim.Target = AimTarget.WalkHandle;
                 aim.Point = handlePoint;
+                return aim;
+            }
+
+            if (_planeSlider != null && _planeSlider.Hits(ray, visibleReach, out var sliderPoint))
+            {
+                aim.Target = AimTarget.PlaneOffset;
+                aim.Point = sliderPoint;
                 return aim;
             }
 
@@ -681,6 +738,15 @@ namespace ChatterMascot.Xr
                     _grabbedHand = hand;
                     _grabbed = Grabbed.WalkHandle;
                     Debug.Log($"[Mascot] XR grab: grabbed the walk area handle hand={hand.Name}");
+                    return;
+
+                case AimTarget.PlaneOffset:
+                    _planeSlider.BeginHold();
+                    _grabbedHand = hand;
+                    _grabbed = Grabbed.PlaneOffset;
+                    // ★ 溝のどこをつまんでも、その段へ飛ぶ
+                    ApplyPlaneOffset(ray);
+                    Debug.Log($"[Mascot] XR grab: grabbed the plane offset slider hand={hand.Name}");
                     return;
 
                 case AimTarget.Board:
@@ -766,6 +832,12 @@ namespace ChatterMascot.Xr
                 return;
             }
 
+            if (_grabbed == Grabbed.PlaneOffset)
+            {
+                ApplyPlaneOffset(ray);
+                return;
+            }
+
             if (_grabbed == Grabbed.SettingsSlider)
             {
                 _settings.Drag(ray);
@@ -809,6 +881,7 @@ namespace ChatterMascot.Xr
                 _dragging = true;
                 BeginDepth(ray);
                 _walk?.SetModelGrabbed(true);
+                _planeSlider?.Hide();
                 _grabOffset = _stage.ModelAnchor.position - ray.GetPoint(_heldDistance);
             }
 
@@ -957,6 +1030,12 @@ namespace ChatterMascot.Xr
                 return;
             }
 
+            if (_grabbed == Grabbed.PlaneOffset)
+            {
+                EndPlaneOffsetDrag();
+                return;
+            }
+
             if (_grabbed == Grabbed.WalkHandle)
             {
                 _walk?.ReleaseHandle();
@@ -976,6 +1055,7 @@ namespace ChatterMascot.Xr
             {
                 // ★ タップ。歯車と歩行範囲を出すだけで、位置・向き・歩行範囲の中心は変えない
                 _walk?.ShowArea();
+                _planeSlider?.ShowForAWhile();
                 if (_settings != null) _settings.ShowGearForAWhile();
                 Debug.Log("[Mascot] XR grab: tapped");
                 return;
@@ -1008,6 +1088,7 @@ namespace ChatterMascot.Xr
             if (groundY.HasValue)
             {
                 _walk?.PlaceAt(anchor.position, groundY.Value, faced ? yaw : anchor.rotation.eulerAngles.y);
+                _planeSlider?.ShowForAWhile();
             }
             else
             {
@@ -1073,8 +1154,8 @@ namespace ChatterMascot.Xr
         ///   ワールド距離なので、当たった点をワールドへ戻してから比べる。
         /// ★ 多角形（<c>boundary</c>）ではなく矩形（<c>extents</c>）で当てる。多角形は端末によって
         ///   形が崩れたり、頂点が空のまま返ったりして、見えている面に着地できない。
-        /// ★ <see cref="PlaneHeightBiasMeters"/> だけ下げた面に当てる。レイを同じだけ持ち上げて当て、
-        ///   当たった点を同じだけ下げる —— 返す点がレイの上に乗り、描いた矩形と着地できる範囲も揃う。
+        /// ★ 補正（<see cref="PlaneOffsetMeters"/>）を足した面に当てる。レイを同じだけ逆向きにずらして当て、
+        ///   当たった点を補正の分だけ戻す —— 返す点がレイの上に乗り、描いた矩形と着地できる範囲も揃う。
         /// </summary>
         private bool TryRaycastHorizontalPlane(Ray worldRay, float maxDistance, out Vector3 point, float? nearestToY = null)
         {
@@ -1084,7 +1165,7 @@ namespace ChatterMascot.Xr
 
             var trackablesParent = _origin.TrackablesParent;
             var localRay = new Ray(
-                trackablesParent.InverseTransformPoint(worldRay.origin + Vector3.up * PlaneHeightBiasMeters),
+                trackablesParent.InverseTransformPoint(worldRay.origin - Vector3.up * PlaneOffsetMeters),
                 trackablesParent.InverseTransformDirection(worldRay.direction));
 
             using var hits = _planeManager.Raycast(localRay, TrackableType.PlaneWithinBounds, Allocator.Temp);
@@ -1095,7 +1176,7 @@ namespace ChatterMascot.Xr
                 var plane = _planeManager.GetPlane(hit.trackableId);
                 if (plane == null || !CanLandOn(plane)) continue;
 
-                var worldPoint = trackablesParent.TransformPoint(hit.pose.position) + Vector3.down * PlaneHeightBiasMeters;
+                var worldPoint = trackablesParent.TransformPoint(hit.pose.position) + Vector3.up * PlaneOffsetMeters;
                 var worldDistance = Vector3.Distance(worldRay.origin, worldPoint);
                 var score = nearestToY.HasValue ? Mathf.Abs(worldPoint.y - nearestToY.Value) : worldDistance;
                 if (worldDistance > maxDistance || score >= bestScore) continue;

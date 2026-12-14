@@ -460,6 +460,7 @@ logcat に出るはずの行:
 [Mascot] Read 19,259,304 bytes from …: jar:file:///…/base.apk!/assets/vita.vrm       ← 同梱モデル
 [Mascot] XR: spatial anchor headLocalPosition=… → originPosition=… originYaw=…       ← XR 未起動なら「XR: not running, staying in flat display」
 [Mascot] XR grab: plane detection started                                            ← SCENE_UNDERSTANDING_COARSE が許可されていれば出る
+[Mascot] XR plane watch: total=… sized=… tracking=… landable=… …                     ← 面の数が変わったとき。rebuild attempt が続けば平面検知を動かし直した
 [Mascot] XR grab: grabbed hand=RightHand
 [Mascot] XR grab: released plane=… yaw=…                                             ← plane=none は面が見つからなかった場合
 [Mascot] Stopped audio output because silence continued                              ← 発話が来れば「Reacquired audio output」が続く

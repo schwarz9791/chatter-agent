@@ -905,6 +905,8 @@ namespace ChatterMascot.Xr
         {
             if (!Confirm(SettingKeys.Quit)) return;
             Debug.Log("[Mascot] XR: quit from the settings panel");
+            // 閉じられなかったときに確認の文言を残さない
+            Refresh();
             if (Application.platform != RuntimePlatform.Android) return;
             try
             {

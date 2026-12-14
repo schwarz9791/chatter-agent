@@ -1899,7 +1899,7 @@ Orca を共有して板の下端の入力欄を見ると、上へ外れた板の
 
 ### アプリを終了する（[#324](https://github.com/schwarz9791/chatter-agent/issues/324)）
 
-Unity のドキュメントは、Android では独自の終了を作らず OS の閉じる UI に任せるよう勧めている（[Quit a Unity Android application](https://docs.unity.com/en-us/engine/6000.6/manual/platform-specific/android/developing/quit)）。
+Unity のドキュメントは、Android では独自の終了を作らず OS の閉じる UI に任せるよう勧めている（[Quit a Unity Android application](https://docs.unity.com/en-us/engine/6000.3/manual/platform-specific/android/developing/quit)）。
 Android XR ではその UI がたどりにくいので、設定パネルに「アプリを終了」を置く。閉じ方は `Application.Quit` ではなく
 `Activity.finishAndRemoveTask`（OS で閉じたときと同じくタスクを消す。`onDestroy` でプロセスも終わる）。
 

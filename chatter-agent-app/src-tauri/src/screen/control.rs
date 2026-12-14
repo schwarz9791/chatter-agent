@@ -644,13 +644,23 @@ fn has_native_fn(vk: u16) -> bool {
     )
 }
 
-/// 生成時のフラグ（NumericPad・左右のビットなど）は消さずに、こちらの修飾を足す。
-/// ★ fn（SecondaryFn）は、本来持つキーにだけ残す。生成時のフラグはホストの今の状態を引き継ぐことがあり、
-///   fn が残ると文字キーが 🌐 のショートカット（🌐E で絵文字と記号、🌐D で音声入力）になる。
+/// 修飾（⇧⌃⌥⌘）と、その左右のビット。
+const MODIFIER_BITS: u64 = CGEventFlags::MaskShift.0
+    | CGEventFlags::MaskControl.0
+    | CGEventFlags::MaskAlternate.0
+    | CGEventFlags::MaskCommand.0
+    | 0x207F;
+
+/// 生成時のフラグ（NumericPad・Caps Lock など）は消さずに、こちらの修飾を足す。
+/// 生成時のフラグはホストの今の状態を引き継ぎ、投げたイベントのフラグがホストの状態になる。
+/// ★ 修飾は Session だけで決める。生成時の修飾を残すと、ホストがまだ反映していない解放の前の修飾を
+///   投げ直してしまい、以後のイベントが引き継ぎ続けて押されたまま残る。
+/// ★ fn（SecondaryFn）は、本来持つキーにだけ残す。fn が残ると文字キーが 🌐 のショートカット
+///   （🌐E で絵文字と記号、🌐D で音声入力）になる。
 fn merged_flags(created: u64, ours: u64, native_fn: bool) -> u64 {
     let fn_bit = CGEventFlags::MaskSecondaryFn.0;
     let keep = if native_fn { created & fn_bit } else { 0 };
-    (created & !fn_bit) | keep | ours
+    (created & !fn_bit & !MODIFIER_BITS) | keep | ours
 }
 
 /// フラグを付ける。本来持たない fn を外したら `true`。
@@ -1704,6 +1714,20 @@ mod tests {
             .iter()
             .all(|vk| has_native_fn(*vk)));
         assert!(!has_native_fn(0x66) && !has_native_fn(0x68));
+    }
+
+    #[test]
+    fn created_modifiers_give_way_to_the_session() {
+        let shift = CGEventFlags::MaskShift.0;
+        let command = CGEventFlags::MaskCommand.0;
+        let pad = CGEventFlags::MaskNumericPad.0;
+        // ホストに残っていた左⌘は外れ、NumericPad は残る
+        assert_eq!(
+            merged_flags(command | 0x8 | pad | 0x100, 0, false),
+            pad | 0x100
+        );
+        // ホストに右⇧が残っていても、Session が押している左⇧だけになる
+        assert_eq!(merged_flags(shift | 0x4, shift | 0x2, false), shift | 0x2);
     }
 
     #[test]

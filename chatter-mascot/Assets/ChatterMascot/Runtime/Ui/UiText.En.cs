@@ -60,6 +60,10 @@ namespace ChatterMascot.Ui
         public override string XrResetAll => "Reset All Settings";
         public override string XrResetAllNote => "Keeps the server connection.";
         public override string XrResetAllConfirmNote => "Press again to reset everything.";
+        public override string SectionApp => "App";
+        public override string XrQuit => "Quit the App";
+        public override string XrQuitNote => "Shared screens close too.";
+        public override string XrQuitConfirmNote => "Press again to quit.";
         public override string XrClose => "Close";
 
         public override string XrTabMascot => "Mascot";

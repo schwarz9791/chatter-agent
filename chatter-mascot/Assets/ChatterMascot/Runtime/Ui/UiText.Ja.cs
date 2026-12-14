@@ -60,6 +60,10 @@ namespace ChatterMascot.Ui
         public override string XrResetAll => "すべての設定をリセット";
         public override string XrResetAllNote => "接続先は残します";
         public override string XrResetAllConfirmNote => "もう一度押すとすべての設定をリセットします";
+        public override string SectionApp => "アプリ";
+        public override string XrQuit => "アプリを終了";
+        public override string XrQuitNote => "共有中の画面も閉じます";
+        public override string XrQuitConfirmNote => "もう一度押すと終了します";
         public override string XrClose => "閉じる";
 
         public override string XrTabMascot => "マスコット";

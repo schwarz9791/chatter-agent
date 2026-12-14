@@ -1897,6 +1897,12 @@ Orca を共有して板の下端の入力欄を見ると、上へ外れた板の
 板が白く飛んで透けるが、AlphaBlend だと板が暗い色のまま読め、キャラの色も濃く出る。どちらでも、減光の段階は録画の見え方を変えない
 （録画は、減光を通らないカメラの映像に絵を重ねていると見られる）。そのため ALPHA_BLEND を持つ端末ではそれを選ぶ。
 
+### アプリを終了する（[#324](https://github.com/schwarz9791/chatter-agent/issues/324)）
+
+Unity のドキュメントは、Android では独自の終了を作らず OS の閉じる UI に任せるよう勧めている（[Quit a Unity Android application](https://docs.unity.com/en-us/engine/6000.6/manual/platform-specific/android/developing/quit)）。
+Android XR ではその UI がたどりにくいので、設定パネルに「アプリを終了」を置く。閉じ方は `Application.Quit` ではなく
+`Activity.finishAndRemoveTask`（OS で閉じたときと同じくタスクを消す。`onDestroy` でプロセスも終わる）。
+
 ### Spatial Containers で既製アプリと並べる（[#243](https://github.com/schwarz9791/chatter-agent/issues/243)）
 
 **並べられない。他のアプリを開くと、システムがマスコットのタスクを最小化する。** managed にしても、他のアプリに対する振る舞いは

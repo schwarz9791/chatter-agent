@@ -358,6 +358,7 @@ namespace ChatterMascot.Tests
                 null, null, SettingKeys.ServerInfo, SettingKeys.PairingOpen,
                 null, SettingKeys.XrDimming, SettingKeys.XrShowPlanes,
                 null, SettingKeys.ResetPosition, SettingKeys.ResetScreenPosition, SettingKeys.ResetAll,
+                null, SettingKeys.Quit,
                 null, SettingKeys.XrShareToggle, SettingKeys.XrScreenScale, SettingKeys.XrHandControl, SettingKeys.XrHostDim,
                 null,
             }));

@@ -35,8 +35,8 @@ namespace ChatterMascot.Xr
         // ── 見た目の既定値（実測値ではない） ─────────────────────
         private const float InvokerCanvasPixels = 96f;
 
-        /// <summary>「すべての設定をリセット」の確認待ちの猶予（秒）。既定値。</summary>
-        private const float ResetAllConfirmSeconds = 4f;
+        /// <summary>確認を 1 段挟む行（すべての設定をリセット・アプリを終了）の確認待ちの猶予（秒）。既定値。</summary>
+        private const float ConfirmSeconds = 4f;
 
         private VrmStage _stage;
         private XROrigin _origin;
@@ -70,8 +70,9 @@ namespace ChatterMascot.Xr
         /// <summary>歯車を出し直した時刻——キャラをつまんだ・離した・歯車にレイが当たっている（<see cref="XrMenuRules"/> が見る）。</summary>
         private double _gearShownAt = double.NegativeInfinity;
 
-        /// <summary>この時刻までは「すべての設定をリセット」がもう一押しで確定する。</summary>
-        private double _resetAllArmedUntil = double.NegativeInfinity;
+        /// <summary>この時刻までは、この行がもう一押しで確定する。</summary>
+        private string _armedKey;
+        private double _armedUntil = double.NegativeInfinity;
 
         /// <summary>パネルの行にレイが当たったフレーム。</summary>
         private int _hoverHitFrame = -1;
@@ -154,7 +155,7 @@ namespace ChatterMascot.Xr
             var now = Time.unscaledTimeAsDouble;
             _hands.Tick(_origin, now);
             UpdateInvokers(now);
-            WatchResetAllConfirmExpiry(now);
+            WatchConfirmExpiry(now);
             WatchMotionClips();
             WatchAssetSync();
             WatchHostDim();
@@ -221,19 +222,42 @@ namespace ChatterMascot.Xr
         }
 
         /// <summary>
-        /// 「すべての設定をリセット」の確認待ちが切れたら note を引っ込める。
+        /// 確認待ちが切れたら note を引っ込める。
         ///
-        /// ★ <see cref="ApplyResetAllConfirmState"/> は <see cref="Refresh"/> が呼ばれたときにしか
+        /// ★ <see cref="ApplyConfirmState"/> は <see cref="Refresh"/> が呼ばれたときにしか
         ///   評価されない。確認待ちの間に何も操作しなければ <see cref="Refresh"/> 自体が来ないので、
         ///   ここで時刻を見て切れたことに気づき、1回だけ作り直す。
         /// </summary>
-        private void WatchResetAllConfirmExpiry(double now)
+        private void WatchConfirmExpiry(double now)
         {
-            if (double.IsNegativeInfinity(_resetAllArmedUntil)) return;
-            if (now < _resetAllArmedUntil) return;
+            if (_armedKey == null || now < _armedUntil) return;
 
-            _resetAllArmedUntil = double.NegativeInfinity;
+            Disarm();
             Refresh();
+        }
+
+        /// <summary>
+        /// 確認を 1 段挟む行。1 回目は確認待ちにするだけで、<see cref="ConfirmSeconds"/> 以内に
+        /// 同じ行をもう一度押したら true（パネル側にキーを書かずに <see cref="ApplyConfirmState"/> が note を差し替える）。
+        /// </summary>
+        private bool Confirm(string key)
+        {
+            var now = Time.unscaledTimeAsDouble;
+            if (_armedKey != key || now >= _armedUntil)
+            {
+                _armedKey = key;
+                _armedUntil = now + ConfirmSeconds;
+                Refresh();
+                return false;
+            }
+            Disarm();
+            return true;
+        }
+
+        private void Disarm()
+        {
+            _armedKey = null;
+            _armedUntil = double.NegativeInfinity;
         }
 
         /// <summary>
@@ -482,7 +506,7 @@ namespace ChatterMascot.Xr
         {
             _sharePanel.Close();
             _notices.Clear();
-            _resetAllArmedUntil = double.NegativeInfinity;
+            Disarm();
             RebuildContext();
             _panel.Open(_origin.Camera.transform, _context.Text.XrClose, BuildItems());
         }
@@ -492,7 +516,7 @@ namespace ChatterMascot.Xr
             CloseKeyboard();
             _context.PairingOpen = false;
             _notices.Clear();
-            _resetAllArmedUntil = double.NegativeInfinity;
+            Disarm();
         }
 
         private void OnSettingsChangedExternally(MascotSettings previous, MascotSettings next)
@@ -547,23 +571,24 @@ namespace ChatterMascot.Xr
         private IReadOnlyList<SettingSpec> BuildItems()
         {
             var items = SettingsSchema.BuildXr(_context);
-            items = ApplyResetAllConfirmState(items);
+            items = ApplyConfirmState(items);
             items = ApplyNotices(items);
             return items;
         }
 
         /// <summary>
-        /// 「すべての設定をリセット」の確認待ちを note へ差し込む。<b>パネルにキーを書かずに
-        /// 実現する</b>——ここ（キーの意味を知る側）が、出来上がった並びの該当行だけ差し替える。
+        /// 確認待ちを note へ差し込む。<b>パネルにキーを書かずに実現する</b>——ここ（キーの意味を知る側）が、
+        /// 出来上がった並びの該当行だけ差し替える。
         /// </summary>
-        private IReadOnlyList<SettingSpec> ApplyResetAllConfirmState(IReadOnlyList<SettingSpec> items)
+        private IReadOnlyList<SettingSpec> ApplyConfirmState(IReadOnlyList<SettingSpec> items)
         {
-            if (Time.unscaledTimeAsDouble >= _resetAllArmedUntil) return items;
+            if (_armedKey == null || Time.unscaledTimeAsDouble >= _armedUntil) return items;
 
+            var note = _armedKey == SettingKeys.Quit ? _context.Text.XrQuitConfirmNote : _context.Text.XrResetAllConfirmNote;
             var result = new List<SettingSpec>(items.Count);
             foreach (var spec in items)
             {
-                result.Add(spec.Key == SettingKeys.ResetAll ? SettingSpec.WithNote(spec, _context.Text.XrResetAllConfirmNote) : spec);
+                result.Add(spec.Key == _armedKey ? SettingSpec.WithNote(spec, note) : spec);
             }
             return result;
         }
@@ -751,6 +776,10 @@ namespace ChatterMascot.Xr
                     HandleResetAll();
                     return;
 
+                case SettingKeys.Quit:
+                    HandleQuit();
+                    return;
+
                 default:
                     Debug.LogWarning($"[Mascot] XR settings: unknown settings key: \"{key}\"");
                     return;
@@ -869,24 +898,36 @@ namespace ChatterMascot.Xr
         }
 
         /// <summary>
-        /// 「すべての設定をリセット」。<b>確認を1段挟む。</b> 1回目は確認待ちにするだけで、
-        /// <see cref="ResetAllConfirmSeconds"/> 以内の2回目で確定する
-        /// （パネル側にキーを書かずに <see cref="ApplyResetAllConfirmState"/> が note を差し替える）。
+        /// 「アプリを終了」。<b>確認を1段挟む</b>（<see cref="Confirm"/>）。OS で閉じたときと同じく、タスクごと閉じる
+        /// （Activity の破棄でプロセスも終わる）。
         /// </summary>
+        private void HandleQuit()
+        {
+            if (!Confirm(SettingKeys.Quit)) return;
+            Debug.Log("[Mascot] XR: quit from the settings panel");
+            if (Application.platform != RuntimePlatform.Android) return;
+            try
+            {
+                using (var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
+                {
+                    // ★ activity を using で包まない。runOnUiThread は後で走るので、ここで破棄すると参照が死ぬ
+                    var activity = player.GetStatic<AndroidJavaObject>("currentActivity");
+                    if (activity == null) return;
+                    activity.Call("runOnUiThread", new AndroidJavaRunnable(() => activity.Call("finishAndRemoveTask")));
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[Mascot] XR: could not quit: " + e.Message);
+            }
+        }
+
+        /// <summary>「すべての設定をリセット」。<b>確認を1段挟む</b>（<see cref="Confirm"/>）。</summary>
         private void HandleResetAll()
         {
             var host = MascotSettingsHost.Instance;
             if (host == null) return;
-
-            var now = Time.unscaledTimeAsDouble;
-            if (now >= _resetAllArmedUntil)
-            {
-                _resetAllArmedUntil = now + ResetAllConfirmSeconds;
-                Refresh();
-                return;
-            }
-
-            _resetAllArmedUntil = double.NegativeInfinity;
+            if (!Confirm(SettingKeys.ResetAll)) return;
 
             var next = host.Current.ResetKeepingConnection();
             host.Apply(next);

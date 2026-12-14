@@ -648,3 +648,12 @@ Mac 側で捨てる。入れると、同じ FlagsChanged がリピートの間�
 - **戻すと、他のアプリのガンマ調整も消える。** `CGDisplayRestoreColorSyncSettings()` は全ディスプレイを ColorSync の値へ戻すので、f.lux や、Lunar・BetterDisplay のソフトウェア減光などの調整は、そのアプリが掛け直すまで外れる。暗くする前の表を取って戻す形にすれば避けられるが、暗い間の抜き差しを扱う必要がある
 
 ★ macOS 26.3.1 / 26.4 の M5 世代の MacBook では、この API が効かない・プロセスが終わっても戻らないことがあるという報告がある（Apple Developer Forums の thread 819331。手元では確かめられていない）。
+
+## 映像のカーソルは `updateConfiguration` で共有ごとに切り替えられる
+
+ScreenCaptureKit のカーソルは `SCStreamConfiguration.showsCursor` で決まり、ストリームごとに持つ。重なった窓を別々の板に映すと、
+カーソルがある窓の範囲に入っていれば、手前に別の窓があってもその窓の板にも映る。動いているストリームの `updateConfiguration` で
+`showsCursor` だけを替えると、XR が操作した板にだけ映るようになった（XREAL Aura、重なった窓を複数共有、2026-12-11）。
+
+★ `updateConfiguration` には設定を丸ごと渡す。大きさの変更でも設定を作り直すので、カーソルの値はストリームの側に持ち、
+開始・大きさの変更・カーソルの切り替えのどれでも同じ値から作る。そうしないと、ウインドウの大きさが変わるたびに全部の板へ戻る。

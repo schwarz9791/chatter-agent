@@ -71,6 +71,7 @@ namespace ChatterMascot.Ui
         public abstract string XrHandControl { get; }
         public abstract string XrHostDim { get; }
         public abstract string XrHostDimNote { get; }
+        public abstract string XrDimmingNote { get; }
         public abstract string XrHostDimOfflineNote { get; }
         public abstract string XrCursorGaze { get; }
         public abstract string XrResetPosition { get; }
@@ -78,6 +79,10 @@ namespace ChatterMascot.Ui
         public abstract string XrResetAll { get; }
         public abstract string XrResetAllNote { get; }
         public abstract string XrResetAllConfirmNote { get; }
+        public abstract string SectionApp { get; }
+        public abstract string XrQuit { get; }
+        public abstract string XrQuitNote { get; }
+        public abstract string XrQuitConfirmNote { get; }
         public abstract string XrClose { get; }
 
         // ── XR: タブ・音量・接続先・画面共有の操作 ──────────────────────────────────

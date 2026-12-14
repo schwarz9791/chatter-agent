@@ -50,6 +50,7 @@ namespace ChatterMascot.Ui
         public override string XrDimming => "Room Dimming";
         public override string XrShowPlanes => "Show Detected Planes";
         public override string XrHandControl => "Use Hands to Control the Screen";
+        public override string XrDimmingNote => "Dims the room only while you look at a shared screen. At 0%, the device's own dimming is left as is.";
         public override string XrHostDim => "Darken the Host's Screen";
         public override string XrHostDimNote => "Turns the host's screen black while connected.";
         public override string XrHostDimOfflineNote => "Available while connected to the host.";
@@ -59,6 +60,10 @@ namespace ChatterMascot.Ui
         public override string XrResetAll => "Reset All Settings";
         public override string XrResetAllNote => "Keeps the server connection.";
         public override string XrResetAllConfirmNote => "Press again to reset everything.";
+        public override string SectionApp => "App";
+        public override string XrQuit => "Quit the App";
+        public override string XrQuitNote => "Shared screens close too.";
+        public override string XrQuitConfirmNote => "Press again to quit.";
         public override string XrClose => "Close";
 
         public override string XrTabMascot => "Mascot";

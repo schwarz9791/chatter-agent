@@ -81,6 +81,7 @@ namespace ChatterMascot.Settings
         public const string ResetPosition = "resetPosition";
         public const string ResetScreenPosition = "resetScreenPosition";
         public const string ResetAll = "resetAll";
+        public const string Quit = "quit";
     }
 
     /// <summary>
@@ -167,7 +168,8 @@ namespace ChatterMascot.Settings
             {
                 items.Add(SettingSpec.Slider(
                     SettingKeys.XrDimming, text.XrDimming,
-                    SettingsMapping.Format(settings.XrDimming), SettingsMapping.XrDimmingChoices()));
+                    SettingsMapping.Format(settings.XrDimming), SettingsMapping.XrDimmingChoices(),
+                    note: text.XrDimmingNote));
             }
             if (c.XrPlanesAvailable) items.Add(SettingSpec.Bool(SettingKeys.XrShowPlanes, text.XrShowPlanes, settings.XrShowPlanes));
 
@@ -179,6 +181,9 @@ namespace ChatterMascot.Settings
             //   同期して取ってきたものを次の起動でまた取りに行けばよいので、消す必要が無い
             items.Add(SettingSpec.Button(
                 SettingKeys.ResetAll, text.XrResetAll, note: text.XrResetAllNote));
+            // ★ OS の閉じる操作がたどりにくいので置く。手のひらには置かない（触れただけで落ちうる）
+            items.Add(SettingSpec.Section(text.SectionApp));
+            items.Add(SettingSpec.Button(SettingKeys.Quit, text.XrQuit, note: text.XrQuitNote));
 
             // ── 画面共有 ─────────────────────────────────────
             if (c.XrScreenAvailable)

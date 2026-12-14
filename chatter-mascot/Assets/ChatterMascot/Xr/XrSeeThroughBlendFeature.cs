@@ -12,9 +12,10 @@ using UnityEditor.XR.OpenXR.Features;
 namespace ChatterMascot.Xr
 {
     /// <summary>
-    /// ランタイムが推奨する順（<c>xrEnumerateEnvironmentBlendModes</c> の並び）で最初の OPAQUE 以外の
-    /// environment blend mode を要求する。描かなかった所（背景のアルファ 0 の黒）から部屋が見えるように
-    /// するため。列挙できなければ ADDITIVE を要求する。
+    /// ALPHA_BLEND を持てばそれを、無ければランタイムが推奨する順（<c>xrEnumerateEnvironmentBlendModes</c> の並び）で
+    /// 最初の OPAQUE 以外の environment blend mode を要求する。描かなかった所（背景のアルファ 0 の黒）から部屋が見えるように
+    /// するため。光学シースルーのグラスでも目に届く絵は ADDITIVE と変わらず、画面の録画（カメラの映像に絵を重ねる）で
+    /// 絵が白く飛ばない。列挙できなければ ADDITIVE を要求する。
     ///
     /// ★ <b>何を要求するかは、ランタイムが持つモードを列挙して決める。</b> <c>SetEnvironmentBlendMode</c> は
     ///   後で適用される予約で、<c>GetEnvironmentBlendMode</c> は予約を反映しない。「要求して通らなければ
@@ -68,7 +69,9 @@ namespace ChatterMascot.Xr
             var available = EnumerateBlendModes();
             var target = available == null
                 ? XrEnvironmentBlendMode.Additive
-                : (XrEnvironmentBlendMode)available.FirstOrDefault(m => m != (int)XrEnvironmentBlendMode.Opaque);
+                : available.Contains((int)XrEnvironmentBlendMode.AlphaBlend)
+                    ? XrEnvironmentBlendMode.AlphaBlend
+                    : (XrEnvironmentBlendMode)available.FirstOrDefault(m => m != (int)XrEnvironmentBlendMode.Opaque);
             var list = available == null ? "unavailable" : string.Join(", ", available.Select(m => (XrEnvironmentBlendMode)m));
 
             if (target == 0)

@@ -451,6 +451,11 @@ pub(crate) struct Inner {
     streaming: AtomicBool,
     /// 点から画素への倍率（`f64` のビット列）。選んだ時のまま固定。
     scale: AtomicU64,
+    /// Mac のカーソルを映像に描くか。大きさの変更でも設定を作り直すので、ここに持つ。
+    cursor: AtomicBool,
+    /// 設定の読み取りから `updateConfiguration` の呼び出しまでを直列化する。
+    /// 重なると古い大きさの設定が後から届き、映像が止まる。
+    config_order: Mutex<()>,
 }
 
 pub struct Capture {
@@ -471,6 +476,8 @@ impl Capture {
                 force_key: AtomicBool::new(false),
                 streaming: AtomicBool::new(false),
                 scale: AtomicU64::new(1f64.to_bits()),
+                cursor: AtomicBool::new(true),
+                config_order: Mutex::new(()),
             }),
             app,
         }
@@ -532,6 +539,11 @@ impl Capture {
 
     pub fn stop(&self) {
         self.inner.stop_stream();
+    }
+
+    /// カーソルを映像に描くかを替える。変わらなければ何もしない。取得が無い間は値だけ覚える。
+    pub(super) fn set_cursor(&self, on: bool) {
+        self.inner.set_cursor(on);
     }
 
     /// 視聴者が付いたとき、フレームが来ない間でも最初のキーフレームを出す。
@@ -617,6 +629,46 @@ impl Inner {
         }
         *lock(&self.encoder) = None;
         *lock(&self.latest) = None;
+    }
+
+    fn set_cursor(self: &Arc<Self>, on: bool) {
+        if self.cursor.swap(on, Ordering::SeqCst) != on {
+            self.update_stream(self.generation(), false);
+        }
+    }
+
+    /// 今の大きさと設定を、動いているストリームへ反映する。ストリームが無ければ次の `start` が拾う。
+    /// `resized` は大きさを替えた呼び出しか。失敗しても映像が続くカーソルだけの更新は、共有を終えない。
+    fn update_stream(self: &Arc<Self>, generation: u64, resized: bool) {
+        let _order = lock(&self.config_order);
+        let Some((w, h)) = self.encoder_size() else {
+            return;
+        };
+        let stream = lock(&self.objects)
+            .stream
+            .as_ref()
+            .map(|s| Unsync(s.0.clone()));
+        let Some(Unsync(stream)) = stream else {
+            return;
+        };
+        let inner = self.clone();
+        let done = RcBlock::new(move |err: *mut NSError| {
+            if let Some(e) = unsafe { err.as_ref() } {
+                // 選び直しで別の stream になっていれば関係ない
+                if inner.generation.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                let message = format!("updateConfiguration failed: {}", describe(e));
+                if resized {
+                    // 映像が止まったままになるので共有を終える
+                    inner.ended(Some(message));
+                } else {
+                    inner.hub.log(&message);
+                }
+            }
+        });
+        let config = stream_config(w, h, self.cursor.load(Ordering::SeqCst));
+        unsafe { stream.updateConfiguration_completionHandler(&config, Some(&done)) };
     }
 
     /// 映像の大きさを、ウインドウの大きさ（ポイント）に合わせる。変わらなければ hello だけ送り直す。
@@ -770,24 +822,7 @@ impl Inner {
         *lock(&self.latest) = None;
         self.force_key.store(true, Ordering::SeqCst);
         drop(encoder);
-        let stream = lock(&self.objects)
-            .stream
-            .as_ref()
-            .map(|s| Unsync(s.0.clone()));
-        if let Some(Unsync(stream)) = stream {
-            let inner = self.clone();
-            let done = RcBlock::new(move |err: *mut NSError| {
-                if let Some(e) = unsafe { err.as_ref() } {
-                    // 映像が止まったままになるので共有を終える。選び直しで別の stream になっていれば関係ない
-                    if inner.generation.load(Ordering::SeqCst) == generation {
-                        inner.ended(Some(format!("updateConfiguration failed: {}", describe(e))));
-                    }
-                }
-            });
-            unsafe {
-                stream.updateConfiguration_completionHandler(&stream_config(w, h), Some(&done))
-            };
-        }
+        self.update_stream(generation, true);
         true
     }
 
@@ -797,7 +832,8 @@ impl Inner {
         let handler = Handler::new(self.clone(), generation);
         let queue = DispatchQueue::new("chatter-agent.screen", None);
         unsafe {
-            let config = stream_config(w, h);
+            let cursor = self.cursor.load(Ordering::SeqCst);
+            let config = stream_config(w, h, cursor);
             let stream = SCStream::initWithFilter_configuration_delegate(
                 SCStream::alloc(),
                 filter,
@@ -823,20 +859,25 @@ impl Inner {
             let mut o = lock(&self.objects);
             o.stream = Some(Unsync(stream));
             o.handler = Some(Unsync(handler));
+            drop(o);
+            // 設定を作ってからストリームを置くまでの間に替わっていたら、反映し直す
+            if self.cursor.load(Ordering::SeqCst) != cursor {
+                self.update_stream(generation, false);
+            }
         }
         Ok(generation)
     }
 }
 
-/// 開始時と大きさの変更で同じ設定を使う。
-fn stream_config(w: u32, h: u32) -> Retained<SCStreamConfiguration> {
+/// 開始時・大きさの変更・カーソルの切り替えで同じ設定を使う。
+fn stream_config(w: u32, h: u32, cursor: bool) -> Retained<SCStreamConfiguration> {
     unsafe {
         let config = SCStreamConfiguration::new();
         config.setWidth(w as usize);
         config.setHeight(h as usize);
         config.setMinimumFrameInterval(CMTime::new(1, wire::FPS));
         config.setPixelFormat(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
-        config.setShowsCursor(true);
+        config.setShowsCursor(cursor);
         config.setPreservesAspectRatio(true);
         config.setQueueDepth(6);
         config

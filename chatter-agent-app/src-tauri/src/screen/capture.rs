@@ -1,6 +1,7 @@
 //! 画面の取得（ScreenCaptureKit）と H.264 エンコード（VideoToolbox）。
-//! 取得の許可はシステムのピッカーで選んだ内容だけに掛かるので、画面収録の権限は要らない。
+//! ピッカーで選んだ内容の取得に、画面収録の権限は要らない。ウインドウをディスプレイから切り出して映すのは、権限があるときだけ。
 
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::{null_mut, NonNull};
@@ -14,7 +15,9 @@ use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass};
-use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
+use objc2_core_foundation::{
+    CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize,
+};
 use objc2_core_media::{
     kCMTimeInvalid, kCMVideoCodecType_H264, CMClock, CMSampleBuffer, CMTime,
     CMVideoFormatDescriptionGetH264ParameterSetAtIndex,
@@ -39,7 +42,8 @@ use objc2_video_toolbox::{
     VTSessionSetProperty,
 };
 
-use super::control::Target;
+use super::control::{Rect, Target};
+use super::crop::{self, Crop, Placement, Tracker};
 use super::wire::{self, Frame};
 use super::Hub;
 use crate::server::lock;
@@ -456,6 +460,12 @@ pub(crate) struct Inner {
     /// 設定の読み取りから `updateConfiguration` の呼び出しまでを直列化する。
     /// 重なると古い大きさの設定が後から届き、映像が止まる。
     config_order: Mutex<()>,
+    /// 窓をディスプレイから切り出して映しているときの、窓とディスプレイの位置。
+    crop: Mutex<Option<Placement>>,
+    /// 切り出しの間、窓が画面に出ていないか。ディスプレイは映り続けるので、その間のフレームは捨てる。
+    hold: AtomicBool,
+    /// 窓が見えていた最後の確認の時点の画。見えなくなったときに、黒い画の代わりに戻す。
+    shown: Mutex<Option<Unsync<CFRetained<CVImageBuffer>>>>,
 }
 
 pub struct Capture {
@@ -478,6 +488,9 @@ impl Capture {
                 scale: AtomicU64::new(1f64.to_bits()),
                 cursor: AtomicBool::new(true),
                 config_order: Mutex::new(()),
+                crop: Mutex::new(None),
+                hold: AtomicBool::new(false),
+                shown: Mutex::new(None),
             }),
             app,
         }
@@ -513,7 +526,7 @@ impl Capture {
 
     /// ピッカーが返したフィルターで取得を始め直す。
     pub(super) fn picked(&self, filter: &SCContentFilter) {
-        self.inner.selected(filter, None);
+        self.inner.selected(filter, None, None);
     }
 
     pub(super) fn picker_cancelled(&self) {
@@ -534,7 +547,12 @@ impl Capture {
 
     /// ピッカーを介さず、与えられたフィルターで取得を始める。対象は呼び側が知っているものを渡す。
     pub fn start_with(&self, filter: &SCContentFilter, target: Target) {
-        self.inner.selected(filter, Some(target));
+        self.inner.selected(filter, Some(target), None);
+    }
+
+    /// ディスプレイから窓を切り出すフィルターで、取得を始める。
+    pub(super) fn start_crop(&self, filter: &SCContentFilter, target: Target, crop: Crop) {
+        self.inner.selected(filter, Some(target), Some(crop));
     }
 
     pub fn stop(&self) {
@@ -608,6 +626,9 @@ impl Inner {
         let Some(image) = (unsafe { buffer.image_buffer() }) else {
             return;
         };
+        if self.hold.load(Ordering::SeqCst) {
+            return;
+        }
         *lock(&self.latest) = Some(Unsync(image.clone()));
         if self.hub.has_viewer() {
             self.encode(&image);
@@ -629,6 +650,9 @@ impl Inner {
         }
         *lock(&self.encoder) = None;
         *lock(&self.latest) = None;
+        *lock(&self.shown) = None;
+        *lock(&self.crop) = None;
+        self.hold.store(false, Ordering::SeqCst);
     }
 
     fn set_cursor(self: &Arc<Self>, on: bool) {
@@ -667,7 +691,8 @@ impl Inner {
                 }
             }
         });
-        let config = stream_config(w, h, self.cursor.load(Ordering::SeqCst));
+        let crop = *lock(&self.crop);
+        let config = stream_config(w, h, self.cursor.load(Ordering::SeqCst), crop.as_ref());
         unsafe { stream.updateConfiguration_completionHandler(&config, Some(&done)) };
     }
 
@@ -699,27 +724,47 @@ impl Inner {
             .map(|e| (e.width as u32, e.height as u32))
     }
 
-    fn selected(self: &Arc<Self>, filter: &SCContentFilter, known: Option<Target>) {
+    /// `crop` があるときは、フィルターはディスプレイ全体を指すので、大きさと映っているものは窓から決める。
+    fn selected(
+        self: &Arc<Self>,
+        filter: &SCContentFilter,
+        known: Option<Target>,
+        crop: Option<Crop>,
+    ) {
         self.stop_stream();
-        let (rect, scale) = unsafe { (filter.contentRect(), filter.pointPixelScale() as f64) };
+        let (size, scale, shared) = unsafe {
+            let scale = filter.pointPixelScale() as f64;
+            match &crop {
+                // 映っているのは窓のアプリだけ。入力メソッドのプロセスは数えない
+                Some(c) => (
+                    (c.placement.window.w, c.placement.window.h),
+                    scale,
+                    super::mic::Shared::Apps(HashSet::from([c.tracker.pid])),
+                ),
+                None => {
+                    let rect = filter.contentRect();
+                    (
+                        (rect.size.width, rect.size.height),
+                        scale,
+                        super::mic::Shared::of(filter),
+                    )
+                }
+            }
+        };
         self.scale.store(scale.to_bits(), Ordering::SeqCst);
         let (w, h) = wire::fit_size(
-            (rect.size.width * scale).max(0.0) as u32,
-            (rect.size.height * scale).max(0.0) as u32,
+            (size.0 * scale).max(0.0) as u32,
+            (size.1 * scale).max(0.0) as u32,
         );
+        *lock(&self.crop) = crop.as_ref().map(|c| c.placement);
+        self.hold
+            .store(crop.as_ref().is_some_and(|c| !c.visible), Ordering::SeqCst);
         let target = known.unwrap_or_else(|| Target::of(filter));
         let window = match target {
-            Target::Window { id, pid } => Some(super::sizing::window_info(
-                id,
-                pid,
-                (rect.size.width, rect.size.height),
-            )),
+            Target::Window { id, pid } => Some(super::sizing::window_info(id, pid, size)),
             _ => None,
         };
-        if !self
-            .hub
-            .selected(self, w, h, super::mic::Shared::of(filter), target, window)
-        {
+        if !self.hub.selected(self, w, h, shared, target, window) {
             return;
         }
         match self.start(filter, w, h) {
@@ -733,7 +778,7 @@ impl Inner {
                 // ponytail: 点から画素への倍率は選んだ時のまま固定で、密度の違う画面へ窓を動かしても追わない。
                 // ponytail: 画面の共有はディスプレイのモード変更に追従しない。
                 if matches!(target, Target::Window { .. }) {
-                    self.watch_resize(generation, target, scale);
+                    self.watch_resize(generation, target, scale, crop.map(|c| c.tracker));
                 }
             }
             Err(e) => self.ended(Some(e)),
@@ -743,7 +788,14 @@ impl Inner {
     /// 窓の大きさが 2 回続けて変わったままなら、接続を切らずに映像の大きさを替える。
     /// 大きさが決められている間は、Mac で変えられても映像は追わず、決めた大きさへ戻す。
     /// 窓が 2 回続けて見つからなければ、閉じられたものとして共有を終える。
-    fn watch_resize(self: &Arc<Self>, generation: u64, target: Target, scale: f64) {
+    /// 切り出しているときは、窓の位置・ディスプレイ・フィルターの条件にも追従する。
+    fn watch_resize(
+        self: &Arc<Self>,
+        generation: u64,
+        target: Target,
+        scale: f64,
+        mut tracker: Option<Tracker>,
+    ) {
         let Target::Window { id, pid } = target else {
             return;
         };
@@ -755,8 +807,12 @@ impl Inner {
             while inner.generation.load(Ordering::SeqCst) == generation {
                 thread::sleep(RESIZE_POLL);
                 // 閉じられた・戻せない形で画面から消えたら、共有を終える。消えている間の大きさは追わない
-                let state = super::control::window_state(id);
+                let (state, siblings) =
+                    super::control::window_scan(id, tracker.as_ref().map(|_| pid));
                 let visible = matches!(state, Some((_, true)));
+                if tracker.is_some() {
+                    inner.track_visibility(visible);
+                }
                 if !visible {
                     previous = None;
                     previous_points = None;
@@ -772,6 +828,9 @@ impl Inner {
                 let Some((Some(rect), _)) = state else {
                     continue;
                 };
+                if let Some(t) = tracker.as_mut() {
+                    inner.follow_crop(generation, t, rect, &siblings);
+                }
                 // Mission Control の間は `kCGWindowBounds` が縮小表示の大きさになるので、引ければ AX の大きさを使う
                 let (w, h) = inner
                     .hub
@@ -800,6 +859,84 @@ impl Inner {
                 previous = Some(seen);
             }
         });
+    }
+
+    /// 切り出しの間、窓が見えなくなったら映像を止め、見えていた最後の画を出し直す。見えたら再開する。
+    /// ponytail: 窓が消えてから次の確認までの間は、ディスプレイの映像がそのまま流れる。
+    fn track_visibility(&self, visible: bool) {
+        if visible {
+            if !self.hold.swap(false, Ordering::SeqCst) {
+                *lock(&self.shown) = lock(&self.latest).as_ref().map(|b| Unsync(b.0.clone()));
+            }
+        } else if !self.hold.swap(true, Ordering::SeqCst) {
+            let shown = lock(&self.shown).as_ref().map(|b| Unsync(b.0.clone()));
+            *lock(&self.latest) = shown.as_ref().map(|b| Unsync(b.0.clone()));
+            if let Some(Unsync(image)) = shown {
+                self.force_key.store(true, Ordering::SeqCst);
+                self.encode(&image);
+            }
+        }
+    }
+
+    /// 窓の位置の変化を取得の設定へ、フィルターの条件（ディスプレイ・入力メソッド・映さない窓）の変化をフィルターへ反映する。
+    /// 失敗しても共有は続ける。
+    fn follow_crop(
+        self: &Arc<Self>,
+        generation: u64,
+        tracker: &mut Tracker,
+        window: Rect,
+        siblings: &[(u32, i64)],
+    ) {
+        let Some(members) = tracker.desired(window, siblings) else {
+            return;
+        };
+        let refreshed = (members != tracker.members).then(|| {
+            // 失敗しても同じ条件で毎回取り直さない
+            tracker.members = members;
+            super::windows::shareable()
+                .and_then(|c| crop::filter(&c, tracker.id, tracker.pid, &tracker.members))
+        });
+        let Some(display) = crop::display_frame(tracker.members.display) else {
+            return;
+        };
+        let placement = Placement { window, display };
+        let moved = {
+            let mut current = lock(&self.crop);
+            let moved = *current != Some(placement);
+            *current = Some(placement);
+            moved
+        };
+        match refreshed {
+            Some(Some(filter)) => self.update_filter(generation, &filter),
+            Some(None) => self
+                .hub
+                .log("Failed to refresh the content filter of the window share"),
+            None if moved => self.update_stream(generation, false),
+            None => {}
+        }
+    }
+
+    /// 動いているストリームのフィルターを替え、位置の設定も合わせる。
+    fn update_filter(self: &Arc<Self>, generation: u64, filter: &SCContentFilter) {
+        let stream = lock(&self.objects)
+            .stream
+            .as_ref()
+            .map(|s| Unsync(s.0.clone()));
+        let Some(Unsync(stream)) = stream else {
+            return;
+        };
+        let inner = self.clone();
+        let done = RcBlock::new(move |err: *mut NSError| {
+            if let Some(e) = unsafe { err.as_ref() } {
+                if inner.generation.load(Ordering::SeqCst) == generation {
+                    inner
+                        .hub
+                        .log(&format!("updateContentFilter failed: {}", describe(e)));
+                }
+            }
+        });
+        unsafe { stream.updateContentFilter_completionHandler(filter, Some(&done)) };
+        self.update_stream(generation, false);
     }
 
     /// エンコーダと取得の大きさを替える。この世代のストリームが続いていなければ `false`。
@@ -833,7 +970,8 @@ impl Inner {
         let queue = DispatchQueue::new("chatter-agent.screen", None);
         unsafe {
             let cursor = self.cursor.load(Ordering::SeqCst);
-            let config = stream_config(w, h, cursor);
+            let crop = *lock(&self.crop);
+            let config = stream_config(w, h, cursor, crop.as_ref());
             let stream = SCStream::initWithFilter_configuration_delegate(
                 SCStream::alloc(),
                 filter,
@@ -870,7 +1008,13 @@ impl Inner {
 }
 
 /// 開始時・大きさの変更・カーソルの切り替えで同じ設定を使う。
-fn stream_config(w: u32, h: u32, cursor: bool) -> Retained<SCStreamConfiguration> {
+/// `crop` があれば、ディスプレイの映像から窓の範囲だけを出力へ写す。
+fn stream_config(
+    w: u32,
+    h: u32,
+    cursor: bool,
+    crop: Option<&Placement>,
+) -> Retained<SCStreamConfiguration> {
     unsafe {
         let config = SCStreamConfiguration::new();
         config.setWidth(w as usize);
@@ -880,6 +1024,11 @@ fn stream_config(w: u32, h: u32, cursor: bool) -> Retained<SCStreamConfiguration
         config.setShowsCursor(cursor);
         config.setPreservesAspectRatio(true);
         config.setQueueDepth(6);
+        if let Some(g) = crop.and_then(|p| crop::geometry(p, (w, h))) {
+            let cg = |r: Rect| CGRect::new(CGPoint::new(r.x, r.y), CGSize::new(r.w, r.h));
+            config.setSourceRect(cg(g.source));
+            config.setDestinationRect(cg(g.dest));
+        }
         config
     }
 }

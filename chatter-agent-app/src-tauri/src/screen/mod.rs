@@ -5,6 +5,7 @@ mod audio;
 mod ax;
 mod capture;
 mod control;
+mod crop;
 mod dim;
 mod hal;
 mod mic;
@@ -23,8 +24,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use objc2::AllocAnyThread as _;
-use objc2_screen_capture_kit::{SCContentFilter, SCStream, SCWindow};
+use objc2::{AllocAnyThread as _, Message as _};
+use objc2_screen_capture_kit::{SCContentFilter, SCShareableContent, SCStream, SCWindow};
 use rustls::{ServerConfig, ServerConnection};
 use tauri::{AppHandle, Manager as _};
 use tauri_plugin_dialog::{DialogExt as _, MessageDialogKind};
@@ -660,7 +661,7 @@ impl Hub {
             return;
         };
         // 後から別の要求が来ていたり、上限や重複に当たったりしたら、何も始めない
-        match self.start_scwindow_share(&window, Origin::Device { seq, window: id }) {
+        match self.start_scwindow_share(&window, &content, Origin::Device { seq, window: id }) {
             Ok(()) | Err(Refused::Superseded) => {}
             Err(Refused::Full) => {
                 self.log(
@@ -673,21 +674,35 @@ impl Hub {
         }
     }
 
-    /// 新しい共有として置き、そのウインドウ単独で取得を始める。
+    /// 画面収録の許可があるとき、ウインドウの共有はディスプレイから窓を切り出して取る。
+    /// 切り出せなければ、そのウインドウ単独のフィルターで取る。
+    fn start_window(&self, capture: &Capture, window: &SCWindow, content: &SCShareableContent) {
+        let target = window_target(window);
+        match crop::build(content, window) {
+            Some((filter, c)) => capture.start_crop(&filter, target, c),
+            None => {
+                self.log("Window share falls back to the single-window filter: cannot build the display filter");
+                capture.start_with(&window_filter(window), target);
+            }
+        }
+    }
+
+    /// 新しい共有として置き、ウインドウの取得を始める。`content` は画面収録の許可があるときに取ったもの。
     fn start_scwindow_share(
         self: &Arc<Self>,
         window: &SCWindow,
+        content: &SCShareableContent,
         origin: Origin,
     ) -> Result<(), Refused> {
         let capture = Arc::new(Capture::new(self.app.clone(), self.clone()));
         self.install_share(&capture, origin)?;
         self.changed();
         let target = window_target(window);
-        // 最小化されている間はフレームが来ない
+        // 最小化されている間は映らない
         if let Target::Window { id, pid } = target {
             ax::unminimize(pid, id);
         }
-        capture.start_with(&window_filter(window), target);
+        self.start_window(&capture, window, content);
         Ok(())
     }
 
@@ -716,44 +731,70 @@ impl Hub {
         }
     }
 
-    /// ピッカーが内容を返した。macOS の共有の項目からウインドウを足したときは、
-    /// 画面収録の許可があればウインドウごとの共有に分け、無ければ届いた形のまま 1 枚に映す。
+    /// ピッカーが内容を返した。画面収録の許可があれば、ウインドウは切り出して映す。
+    /// macOS の共有の項目からウインドウを足したときは、ウインドウごとの共有に分ける。
+    /// 許可が無ければ、単独のウインドウも複数の窓も届いた形のまま 1 枚に映す。
     fn picker_updated(self: &Arc<Self>, filter: &SCContentFilter, stream: Option<&SCStream>) {
         let Some((capture, parent, own)) = self.picker_target(stream) else {
             self.log("Content sharing picker update ignored: no share for the stream");
             return;
         };
         let windows = windows::included(filter);
-        if windows.len() < 2 {
+        if windows.is_empty() {
             capture.picked(filter);
             return;
         }
         if !windows::permitted() {
-            self.log("Windows added from the macOS menu are shown on one board: Screen Recording access is not allowed");
+            if windows.len() > 1 {
+                self.log("Windows added from the macOS menu are shown on one board: Screen Recording access is not allowed");
+            }
             capture.picked(filter);
             return;
         }
-        let at = windows
-            .iter()
-            .position(|w| Some(unsafe { w.windowID() }) == own)
-            .unwrap_or(0);
-        // システムが選んだ内容を当てられる前に、自分のウインドウだけへ作り直す
-        capture.start_with(&window_filter(&windows[at]), window_target(&windows[at]));
-        for (i, window) in windows.iter().enumerate() {
-            if i == at {
-                continue;
+        // コールバックは UI のスレッドで来うるので、共有できる内容の取得（応答待ち）は別のスレッドでする
+        let (hub, filter, windows) = (
+            self.clone(),
+            capture::Unsync(filter.retain()),
+            capture::Unsync(windows),
+        );
+        thread::spawn(move || {
+            // フィールドではなく丸ごと取り込ませる
+            let (filter, windows) = (filter, windows);
+            let (filter, windows) = (filter.0, windows.0);
+            let Some(content) = windows::shareable() else {
+                hub.log("Content sharing picker update was shown as picked: cannot list shareable content");
+                capture.picked(&filter);
+                return;
+            };
+            if let [window] = windows.as_slice() {
+                match crop::build(&content, window) {
+                    Some((f, c)) => capture.start_crop(&f, window_target(window), c),
+                    None => capture.picked(&filter),
+                }
+                return;
             }
-            let id = unsafe { window.windowID() };
-            match self.start_scwindow_share(window, Origin::Picker { window: id, parent }) {
-                Ok(()) | Err(Refused::Superseded) => {}
-                Err(Refused::Full) => self.log(
-                    "Window added from the macOS menu was not shared: the share limit is reached",
-                ),
-                Err(Refused::AlreadyShared) => self.log(
-                    "Window added from the macOS menu was not shared: the window is already shared",
-                ),
+            let at = windows
+                .iter()
+                .position(|w| Some(unsafe { w.windowID() }) == own)
+                .unwrap_or(0);
+            // システムが選んだ内容を当てられる前に、自分のウインドウだけへ作り直す
+            hub.start_window(&capture, &windows[at], &content);
+            for (i, window) in windows.iter().enumerate() {
+                if i == at {
+                    continue;
+                }
+                let id = unsafe { window.windowID() };
+                match hub.start_scwindow_share(window, &content, Origin::Picker { window: id, parent }) {
+                    Ok(()) | Err(Refused::Superseded) => {}
+                    Err(Refused::Full) => hub.log(
+                        "Window added from the macOS menu was not shared: the share limit is reached",
+                    ),
+                    Err(Refused::AlreadyShared) => hub.log(
+                        "Window added from the macOS menu was not shared: the window is already shared",
+                    ),
+                }
             }
-        }
+        });
     }
 
     /// 端末がウインドウの大きさを決めた。ウインドウの共有の間だけ受け、必ず hello を返す。

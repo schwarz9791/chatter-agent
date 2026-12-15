@@ -473,6 +473,37 @@ Mac に出すことがある（`replayd` の `SCAlert userAcknowledgementAlertWi
   - 同じ起動の間の、その後の端末からの共有では出なかった（`replayd` は `requirePrivacyHint` だけ）
 - ★ **未確認:** どのくらいの間隔で出し直すか。ビルドし直し（cdhash の変化）や、ビルドの置き場所の変化で出るか
 
+## メニュー・変換候補・`<select>` の候補は別のウインドウ
+
+メニュー・ポップアップ・`<select>` の候補・入力メソッドの変換候補は、共有している窓とは別のウインドウで、持ち主もアプリ自身とは限らない。
+ウインドウ単独のフィルターには映らないので、ディスプレイから窓を切り抜いて取っている（→ [`../agent.md`](../agent.md)「画面共有」の「ウインドウの切り抜き」）。
+
+- 2026-12-15（macOS 27.2.1。`CGWindowListCopyWindowInfo` を 0.25 秒ごとに引き、出入りしたウインドウを見た）:
+
+| 出したもの | 持ち主 | layer |
+|---|---|---|
+| 通常のウインドウ | アプリ | 0 |
+| ことえりの変換候補 | 入力しているアプリ | 20 |
+| Meltype の変換候補 | Meltype（`~/Library/Input Methods/`。入力ソースと同じバンドル ID） | 20 |
+| Mozc（OSS 版）の変換候補 | `MozcRenderer`（`/Library/Input Methods/Mozc.app/Contents/Resources/`。`org.mozc.inputmethod.Japanese.Renderer`） | 99・101・104 |
+| 右クリックメニュー・`<select>` の候補（Ardia） | アプリ | 101 |
+| `<select>` の候補（Safari） | アプリ | 101 |
+| Raycast のパネル | Raycast | 8 |
+
+  - Mozc の Renderer は、最初の変換で起動した。窓は複数出る（候補の一覧のほか、枠とモードの表示らしい小さい窓）
+  - 入力メソッドのプロセス（Meltype・`MozcRenderer`）は `SCShareableContent.applications` に載り、窓も引けた
+  - Raycast のパネルが出ても、`NSWorkspace.frontmostApplication` は変わらなかった
+  - Google 日本語入力も、候補を描くのは別のプロセス（`GoogleJapaneseInput.app/Contents/Resources/GoogleJapaneseInputRenderer.app`、`com.google.inputmethod.Japanese.Renderer`）。この Mac では Converter と Renderer が BTM に起動を拒まれ（`error 0xa1 - Service cannot be launched because of BTM policy`）、変換候補は確かめていない
+- 切り抜きに変えた前後の CPU（2026-12-15。macOS 27.2.1。同じ証明書で署名した、この変更の前と後のビルド。Orca・Slack・Ardia の 3 枚を共有し、Mac と端末を触らずに `top` を 5 秒おきに 12 回。前後を続けて測った）:
+
+| | ウインドウ単独のフィルター | 切り抜き |
+|---|---|---|
+| ChatterAgent | 6.4% | 4.5% |
+| WindowServer | 16.7% | 9.4% |
+| replayd | 1.9% | 1.6% |
+
+  各 1 回の比較で、増えていないことの確認に留まる。減った理由は確かめていない。切り抜きのビルドで、共有している窓の中をスクロールしている間は、ChatterAgent が 11〜17%、WindowServer が 33〜53% まで上がった
+
 ## ローカルで作った証明書は v3 にする
 
 macOS の `openssl req -x509`（LibreSSL）は、拡張を指定しないと X.509 **v1** を作る。rustls の検証は v1 を

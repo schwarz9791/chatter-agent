@@ -525,6 +525,7 @@ namespace ChatterMascot.Xr
             if (previous.XrDimming != next.XrDimming) _screens.SetDimming(next.XrDimming);
             if (previous.XrScreenScale != next.XrScreenScale) _screens.SetScreenScale(next.XrScreenScale);
             if (previous.XrShowPlanes != next.XrShowPlanes) _planeWires.SetVisible(next.XrShowPlanes);
+            if (previous.XrPlaneOffset != next.XrPlaneOffset) _grab.SetPlaneOffset(next.XrPlaneOffset);
             // ★ 大きさが外から変わったら実際の縮尺も追いつかせる。保存は不要（既に next が確定値）
             if (previous.XrHeight != next.XrHeight) RescaleTo(next.XrHeight);
             Refresh();
@@ -938,6 +939,7 @@ namespace ChatterMascot.Xr
             _screens.SetDimming(next.XrDimming);
             _screens.SetScreenScale(next.XrScreenScale);
             _planeWires.SetVisible(next.XrShowPlanes);
+            _grab.SetPlaneOffset(next.XrPlaneOffset);
             RescaleTo(next.XrHeight);
             _grab.ResetPosition();
             XrScreenLink.ForgetMac();

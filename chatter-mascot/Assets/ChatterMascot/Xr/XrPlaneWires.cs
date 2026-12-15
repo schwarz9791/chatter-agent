@@ -27,6 +27,7 @@ namespace ChatterMascot.Xr
         private static readonly Color FillColor = new Color(0.08f, 0.2f, 0.55f, 0.08f);
 
         private ARPlaneManager _manager;
+        private XrGrab _grab;
         private Material _wireMaterial;
         private Material _fillMaterial;
         private Mesh _quad;
@@ -95,7 +96,8 @@ namespace ChatterMascot.Xr
 
                 var c = plane.centerInPlaneSpace;
                 var e = plane.extents;
-                const float y = -XrGrab.PlaneHeightBiasMeters;
+                // ★ 着地と同じ補正を掛けた高さに描く（矩形の高さ = 使う面の高さ）
+                var y = _grab != null ? _grab.PlaneOffsetMeters : 0f;
                 line.SetPosition(0, new Vector3(c.x - e.x, y, c.y - e.y));
                 line.SetPosition(1, new Vector3(c.x + e.x, y, c.y - e.y));
                 line.SetPosition(2, new Vector3(c.x + e.x, y, c.y + e.y));
@@ -126,6 +128,7 @@ namespace ChatterMascot.Xr
         private void FindManager()
         {
             if (_manager == null) TryGetComponent(out _manager);
+            if (_grab == null) TryGetComponent(out _grab);
         }
 
         private LineRenderer Setup(Transform plane)

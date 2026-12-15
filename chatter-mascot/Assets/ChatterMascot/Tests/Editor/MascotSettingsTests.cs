@@ -51,6 +51,16 @@ namespace ChatterMascot.Tests
         }
 
         [Test]
+        public void XrPlaneOffsetDefaultsToMinusOneAndParticipatesInEquality()
+        {
+            Assert.That(MascotSettings.Defaults.XrPlaneOffset, Is.EqualTo(-1f));
+            Assert.That(MascotSettings.Defaults.WithXrPlaneOffset(1.5f), Is.Not.EqualTo(MascotSettings.Defaults));
+            Assert.That(
+                MascotSettings.Defaults.WithXrPlaneOffset(1.5f).GetHashCode(),
+                Is.Not.EqualTo(MascotSettings.Defaults.GetHashCode()));
+        }
+
+        [Test]
         public void WithMutedKeepsTheOtherValues()
         {
             var settings = MascotSettings.Defaults.WithVolume(0.3f).WithMuted(true);

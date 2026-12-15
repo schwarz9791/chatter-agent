@@ -377,7 +377,7 @@ ChatterAgent の設定パネルで行う。やり取りの仕組み（依頼箱�
   "character": { "idleMotion": true, "cursorGaze": true, "blink": true, "vrm": "", "walk": true, "scale": 1.0 },
   "display": { "frameRate": 30 },
   "connection": { "serverUrl": "", "token": "", "assetSync": "auto" },
-  "xr": { "height": 25, "distance": 0.6, "azimuth": 20, "feetBelowEye": 0.2, "normalDimming": 0, "showPlanes": false, "handControl": true, "screenScale": 1.0 }
+  "xr": { "height": 25, "distance": 0.6, "azimuth": 20, "feetBelowEye": 0.2, "normalDimming": 0, "showPlanes": false, "planeOffset": -1.0, "handControl": true, "screenScale": 1.0 }
 }
 ```
 
@@ -412,6 +412,11 @@ XR の設定パネルの「表示の倍率」から切り替える。
 
 `xr.showPlanes`（既定 `false`）は、着地できる面（上向きの水平面）を矩形の塗りと輪郭で描くか。矩形の中がそのまま着地できる範囲。その場で反映される。表示している間は、平面の値を毎秒ログへ出す（`XR planes:`）。
 XR の設定パネルには、平面検知を始めている間だけ行を出す。
+
+`xr.planeOffset`（cm。**-5.0〜+5.0、刻み 0.5、既定 -1.0**）は、検知した面の高さに足す補正。**正でキャラが上がる**
+（使う面の高さ = 検知した面の高さ + この値）。着地・つまんでいる間の案内・平面の表示が同じ値で動き、その場で反映される。
+設定パネルには出さず、**キャラをタップすると足元の横に出る縦のスライダー**で変える（→ 下の「つまんで置き直す／歩く範囲を決める」）。
+範囲外の値は端へ寄せて警告し、刻み外の値は近い段へ寄せる。「すべての設定をリセット」で既定（-1.0）へ戻る。
 
 `display.frameRate` は `30` か `60` のみ（既定 `30`。それ以外は既定へフォールバック）。反映は
 デスクトップ限定——Android はこのキーを読むだけで反映しない（XR ではランタイムがフレームペーシングを握る）。
@@ -455,11 +460,13 @@ logcat に出るはずの行:
 [Mascot] Read 19,259,304 bytes from …: jar:file:///…/base.apk!/assets/vita.vrm       ← 同梱モデル
 [Mascot] XR: spatial anchor headLocalPosition=… → originPosition=… originYaw=…       ← XR 未起動なら「XR: not running, staying in flat display」
 [Mascot] XR grab: plane detection started                                            ← SCENE_UNDERSTANDING_COARSE が許可されていれば出る
+[Mascot] XR plane watch: total=… sized=… tracking=… landable=… …                     ← 面の数が変わったとき。rebuild attempt が続けば平面検知を動かし直した
 [Mascot] XR grab: grabbed hand=RightHand
 [Mascot] XR grab: released plane=… yaw=…                                             ← plane=none は面が見つからなかった場合
 [Mascot] Stopped audio output because silence continued                              ← 発話が来れば「Reacquired audio output」が続く
 ```
 
+起動時のダイアログで拒否しても、後から設定アプリで許可すれば、アプリに戻ったときに平面検知が始まる（起動し直さなくてよい）。
 権限（`HAND_TRACKING` / `SCENE_UNDERSTANDING_COARSE`）を試し直すときは:
 
 ```bash
@@ -679,7 +686,8 @@ Mac の画面の中身を指して操作している間は、カーソルを出�
 **キャラクターは、手でもマウスでもレイの先に浮かんだまま動き**、足元から真下へ引いた線と点が、
 離したときに降りる面を示す。面の中へは押し込まれない。手を前後に動かすと奥行きが変わる
 （レイに沿って 0.3〜3m）。マウスは掴んだときの距離のまま動く。**すぐ離したつまみ（タップ）は
-置き直さない** —— 頭上の歯車と歩行範囲の円を出すだけで、位置・向き・円の中心は変わらない。
+置き直さない** —— 頭上の歯車と歩行範囲の円（と、面に乗っていれば下の補正のスライダー）を出すだけで、
+位置・向き・円の中心は変わらない。
 **平面に乗せた直後とタップしたときに、足元に歩行範囲の円が 10 秒出る。** フチのハンドルを
 つまんで前後に動かすと半径が変わる（身長 25cm のとき 10〜60cm、既定 20cm。実際の広さは
 キャラクターの大きさに比例して伸び縮みする）。キャラクターは発話が止まってからしばらくすると
@@ -692,6 +700,12 @@ Mac の画面の中身を指して操作している間は、カーソルを出�
 - 発話中・掴んでいる間は歩かない
 - **つまんで置き直しても、変えた半径は保たれる。** 既定（身長 25cm のとき 20cm）へ戻すのはパネルの「位置をリセット」だけ
 - 半径と置いた位置は保存されない。再起動すると起動時の配置と既定半径に戻る
+
+**キャラが浮いて見える・めり込んで見えるときは、足元の横の縦のスライダーで合わせる**（`xr.planeOffset`）。
+面に乗せた直後とタップしたときに、カメラから見てキャラの右側に 10 秒出る（面に乗っているときだけ。歩行が OFF でも出る）。
+溝のどこをつまんでもその段へ飛び、そのままドラッグで 0.5cm ずつ動かせる。キャラ・歩行範囲の円・平面の線が
+一緒に上下するので、天板に接して見える段を目で選べる。値は横に `+1.5cm` の形で出て、離したときに保存される。
+つまんでいる間とレイが当たっている間は出し続け、キャラを掴んでドラッグしている間は隠す。
 
 ### 接続
 

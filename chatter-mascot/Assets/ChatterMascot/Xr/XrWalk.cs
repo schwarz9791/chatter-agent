@@ -145,6 +145,25 @@ namespace ChatterMascot.Xr
             if (_character != null && _character.IsWalking) _character.StopWalking();
         }
 
+        /// <summary>キャラクターが面に乗っている（歩行の設定が OFF でも true）。</summary>
+        public bool Placed => _placed;
+
+        /// <summary>
+        /// 面の高さの補正が変わった分だけ、接地高さとモデルを上下させる。面に乗っていなければ何もしない。
+        ///
+        /// ★ 歩行が OFF の間は <see cref="Update"/> がモデルの位置を書かないので、ここで直接動かす。
+        ///   掴まれている間は <c>XrGrab</c> が位置を握っているので触らない（離したときに着地し直す）。
+        /// </summary>
+        public void ShiftFloor(float deltaMeters)
+        {
+            if (!_placed) return;
+
+            _floorY += deltaMeters;
+            if (_modelHeld) return;
+
+            _stage.ModelAnchor.position += Vector3.up * deltaMeters;
+        }
+
         /// <summary>
         /// 「位置をリセット」の一部。半径を既定へ戻し、未配置にする。次に <see cref="PlaceAt"/> が
         /// 呼ばれるまで歩行は無効のまま。

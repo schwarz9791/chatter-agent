@@ -683,6 +683,42 @@ namespace ChatterMascot.Tests
         }
 
         [Test]
+        public void RoundTripsXrPlaneOffset()
+        {
+            var written = SettingsJson.Write(MascotSettings.Defaults.WithXrPlaneOffset(2.5f));
+
+            Assert.That(Parse(written).XrPlaneOffset, Is.EqualTo(2.5f));
+            Assert.That(_warnings, Is.Empty);
+        }
+
+        [Test]
+        public void UsesTheDefaultXrPlaneOffsetWhenTheKeyIsMissing()
+        {
+            Assert.That(Parse("{\"xr\":{\"height\":60}}").XrPlaneOffset, Is.EqualTo(SettingsMapping.XrDefaultPlaneOffset));
+        }
+
+        [Test]
+        public void ClampsXrPlaneOffsetToTheRange()
+        {
+            Assert.That(Parse("{\"xr\":{\"planeOffset\":9}}").XrPlaneOffset, Is.EqualTo(SettingsMapping.XrPlaneOffsetMax));
+            Assert.That(Parse("{\"xr\":{\"planeOffset\":-9}}").XrPlaneOffset, Is.EqualTo(SettingsMapping.XrPlaneOffsetMin));
+            Assert.That(_warnings, Is.Not.Empty);
+        }
+
+        [Test]
+        public void RoundsXrPlaneOffsetToTheNearestStep()
+        {
+            Assert.That(Parse("{\"xr\":{\"planeOffset\":1.4}}").XrPlaneOffset, Is.EqualTo(1.5f));
+        }
+
+        [Test]
+        public void KeepsTheDefaultXrPlaneOffsetWhenTheTypeIsWrong()
+        {
+            Assert.That(Parse("{\"xr\":{\"planeOffset\":\"low\"}}").XrPlaneOffset, Is.EqualTo(SettingsMapping.XrDefaultPlaneOffset));
+            Assert.That(_warnings, Is.Not.Empty);
+        }
+
+        [Test]
         public void RoundTripsXrScreenScale()
         {
             var written = SettingsJson.Write(MascotSettings.Defaults.WithXrScreenScale(1.75f));

@@ -21,7 +21,7 @@ namespace ChatterMascot.Xr
 
         private readonly XrPlaneHealth _health = new XrPlaneHealth();
         private ARPlaneManager _manager;
-        private string _lastSummary;
+        private (int total, int sized, int tracking, int landable, bool enabled, bool running, PlaneDetectionMode requested, PlaneDetectionMode current, bool sameSubsystem)? _lastSummary;
         private float _nextSummaryAt;
         private bool _summaryNow;
         private float _restoreModeAt = -1f;
@@ -35,6 +35,8 @@ namespace ChatterMascot.Xr
         private void OnApplicationPause(bool paused)
         {
             Debug.Log($"[Mascot] XR plane watch: pause={paused}");
+            // ★ 平面検知が死ぬきっかけは復帰なので、戻るたびに試行を数え直す。眠っている間の経過を「死んでいる時間」に数えない
+            if (!paused) _health.Reset();
             _summaryNow = true;
         }
 
@@ -68,16 +70,20 @@ namespace ChatterMascot.Xr
             var loaderSubsystem = XRGeneralSettings.Instance?.Manager?.activeLoader?.GetLoadedSubsystem<XRPlaneSubsystem>();
             var sameSubsystem = subsystem != null && ReferenceEquals(subsystem, loaderSubsystem);
 
-            var summary = $"total={total} sized={sized} tracking={tracking} landable={landable} " +
-                          $"enabled={_manager.enabled} running={subsystem != null && subsystem.running} " +
-                          $"requested={_manager.requestedDetectionMode} current={_manager.currentDetectionMode} " +
-                          $"sameAsLoader={sameSubsystem}";
+            // ★ 毎フレーム文字列を作らないよう、値のまま比べて、出すときだけ組み立てる
+            var enabled = _manager.enabled;
+            var running = subsystem != null && subsystem.running;
+            var requested = _manager.requestedDetectionMode;
+            var current = _manager.currentDetectionMode;
+            var summary = (total, sized, tracking, landable, enabled, running, requested, current, sameSubsystem);
             if (_summaryNow || (now >= _nextSummaryAt && summary != _lastSummary))
             {
                 _summaryNow = false;
                 _nextSummaryAt = now + SummaryIntervalSeconds;
                 _lastSummary = summary;
-                Debug.Log($"[Mascot] XR plane watch: {summary}");
+                Debug.Log($"[Mascot] XR plane watch: total={total} sized={sized} tracking={tracking} landable={landable} " +
+                          $"enabled={enabled} running={running} requested={requested} current={current} " +
+                          $"sameAsLoader={sameSubsystem}");
             }
 
             if (!_health.ShouldRebuild(total, sized, now)) return;

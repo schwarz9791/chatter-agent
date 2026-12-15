@@ -80,6 +80,27 @@ namespace ChatterMascot.Tests
         }
 
         [Test]
+        public void ResetStartsOverAfterTheLimit()
+        {
+            var health = new XrPlaneHealth();
+            var now = 0.0;
+            health.ShouldRebuild(60, 0, now);
+            now += Dead;
+            for (var i = 0; i < XrPlaneHealth.MaxAttempts; i++)
+            {
+                Assert.That(health.ShouldRebuild(60, 0, now), Is.True);
+                now += Retry;
+            }
+
+            Assert.That(health.ShouldRebuild(60, 0, now), Is.False);
+
+            health.Reset();
+            Assert.That(health.Attempts, Is.EqualTo(0));
+            Assert.That(health.ShouldRebuild(60, 0, now), Is.False);
+            Assert.That(health.ShouldRebuild(60, 0, now + Dead), Is.True);
+        }
+
+        [Test]
         public void EmptyInBetweenDoesNotResetAttempts()
         {
             var health = new XrPlaneHealth();

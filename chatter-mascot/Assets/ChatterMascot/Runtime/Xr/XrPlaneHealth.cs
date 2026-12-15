@@ -5,8 +5,9 @@ namespace ChatterMascot.Xr
     ///
     /// ★ 死んでいる＝面は届いているのに、大きさのある面が1枚も無い。面が0枚なのは単に何も見えていない
     ///   だけなので、死んでいるとはみなさない。
-    /// ★ 試行の回数を戻すのは、大きさのある面が見えたときだけ。立て直しの最中に面が一度0枚になっても、
-    ///   試行が無限に繰り返されないようにする。
+    /// ★ 試行の回数を戻すのは、大きさのある面が見えたときと、<see cref="Reset"/> されたときだけ。
+    ///   立て直しの最中に面が一度0枚になっても戻さないので、試行が無限に繰り返されない
+    ///   （<see cref="Reset"/> は一時停止からの復帰で呼ばれ、それはユーザーの操作でしか起きない）。
     /// ★ テスト asmdef が <c>ChatterMascot.Xr</c> を参照しないので、<see cref="XrMouseActivity"/> と同じく
     ///   Runtime に置く。
     /// </summary>
@@ -18,7 +19,7 @@ namespace ChatterMascot.Xr
         /// <summary>試行と試行の間隔（秒）。既定値。</summary>
         public const double RetrySeconds = 20;
 
-        /// <summary>1回の「死んでいる期間」あたりの試行回数の上限。既定値。</summary>
+        /// <summary>健全に戻るか <see cref="Reset"/> されるまでの、試行回数の上限。既定値。</summary>
         public const int MaxAttempts = 3;
 
         private double _deadSince = double.NaN;
@@ -27,6 +28,14 @@ namespace ChatterMascot.Xr
 
         /// <summary>これまでの試行回数（健全に戻ると 0）。</summary>
         public int Attempts => _attempts;
+
+        /// <summary>一時停止から戻ったときに呼ぶ。眠っている間の経過を数えないよう、状態を最初から数え直す。</summary>
+        public void Reset()
+        {
+            _deadSince = double.NaN;
+            _lastAttemptAt = double.NegativeInfinity;
+            _attempts = 0;
+        }
 
         /// <param name="total">全体の枚数。</param>
         /// <param name="sized">大きさのある枚数。</param>

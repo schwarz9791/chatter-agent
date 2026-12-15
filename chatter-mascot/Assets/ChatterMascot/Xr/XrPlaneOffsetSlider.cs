@@ -102,10 +102,24 @@ namespace ChatterMascot.Xr
 
             // ★ 毎フレーム動かしているので、Raycast の前に当たり判定を取り直す（XrWalk.HitsHandle と同じ）
             Physics.SyncTransforms();
+            // ★ 始点が箱の中だと Raycast は当たらない。手を伸ばしてつまむと、奥のキャラや床に取られてしまう
+            if (Inside(_collider, ray.origin))
+            {
+                point = _collider.bounds.center;
+                return true;
+            }
+
             if (!_collider.Raycast(ray, out var hit, maxDistance)) return false;
 
             point = hit.point;
             return true;
+        }
+
+        private static bool Inside(BoxCollider box, Vector3 origin)
+        {
+            var local = box.transform.InverseTransformPoint(origin) - box.center;
+            var half = box.size * 0.5f;
+            return Mathf.Abs(local.x) <= half.x && Mathf.Abs(local.y) <= half.y && Mathf.Abs(local.z) <= half.z;
         }
 
         public void BeginHold()
@@ -203,8 +217,9 @@ namespace ChatterMascot.Xr
             _groove.localScale = new Vector3(GrooveWidthMeters * k, _lengthMeters, 1f);
             _collider.size = new Vector3(HitWidthMeters * k, _lengthMeters + ThumbRadiusMeters * 2f * k, 0.05f * k);
 
-            var t = Mathf.InverseLerp(SettingsMapping.XrPlaneOffsetMin, SettingsMapping.XrPlaneOffsetMax, cm);
-            var thumbY = Mathf.Lerp(-_lengthMeters * 0.5f, _lengthMeters * 0.5f, t);
+            // ★ 位置 → 値（TryValueFromRay）と同じ段の規則で、値 → 位置を出す
+            var index = Mathf.RoundToInt((cm - SettingsMapping.XrPlaneOffsetMin) / SettingsMapping.XrPlaneOffsetStep);
+            var thumbY = XrSliderRules.StepX(index, -_lengthMeters * 0.5f, _lengthMeters * 0.5f, StepCount);
             // ★ 溝よりわずかにカメラ側へ出す（同じ面だと食い合う）
             _thumb.localPosition = new Vector3(0f, thumbY, -ThumbLiftMeters);
             _thumb.localScale = new Vector3(ThumbRadiusMeters * k, 1f, ThumbRadiusMeters * k);

@@ -2,18 +2,18 @@
 //! 窓単独のフィルターには、メニュー・ポップアップ・IME の候補窓のような別ウインドウが映らない。
 //! 持ち主のアプリと入力メソッドのプロセスだけを含むディスプレイのフィルターなら、
 //! それらが映り、他のアプリの窓が重なっても共有する窓は隠れない。
-//! 判定は純粋な関数に分け、ScreenCaptureKit とプロセスの一覧に触る部分を薄く保つ。
+//! 判定は純粋な関数に分け、ScreenCaptureKit とプロセスの情報に触る部分を薄く保つ。
 
 use std::collections::{BTreeSet, HashMap};
-use std::ptr::null_mut;
+use std::time::Instant;
 
 use objc2::rc::Retained;
 use objc2::AllocAnyThread as _;
-use objc2_core_graphics::{CGDisplayBounds, CGError, CGGetActiveDisplayList};
+use objc2_core_graphics::{CGError, CGGetActiveDisplayList};
 use objc2_foundation::NSArray;
 use objc2_screen_capture_kit::{SCContentFilter, SCShareableContent, SCWindow};
 
-use super::control::Rect;
+use super::control::{Rect, Target};
 
 /// 窓の位置と、それを映すディスプレイの位置（グローバル座標、ポイント）。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -111,7 +111,7 @@ pub fn decide(subroles: Option<&HashMap<u32, String>>, id: u32, layer: i64) -> (
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Members {
     pub display: u32,
-    /// 入力メソッドのプロセス。
+    /// ウインドウを持つ入力メソッドのプロセス。
     pub ime: BTreeSet<i32>,
     /// 映さない、同じアプリの別の普通のウインドウ。
     pub except: BTreeSet<u32>,
@@ -127,6 +127,8 @@ pub struct Tracker {
     excepted: HashMap<u32, bool>,
     /// プロセスごとの、入力メソッドの置き場にあるか。パスの問い合わせを繰り返さない。
     input_method: HashMap<i32, bool>,
+    /// フィルターの作り直しに失敗したとき、次に試す時刻。それまでは条件が変わっていても試さない。
+    pub retry: Option<Instant>,
 }
 
 impl Tracker {
@@ -137,12 +139,19 @@ impl Tracker {
             members: Members::default(),
             excepted: HashMap::new(),
             input_method: HashMap::new(),
+            retry: None,
         }
     }
 
     /// 窓が今の位置にあるときの条件。映すディスプレイが無ければ `None`。
     /// `siblings` は、同じアプリのウインドウの `(ID, レイヤー)`。
-    pub fn desired(&mut self, window: Rect, siblings: &[(u32, i64)]) -> Option<Members> {
+    /// `owners` は、画面に出ているかを問わず、ウインドウを持つプロセス。入力メソッドはここから選ぶ。
+    pub fn desired(
+        &mut self,
+        window: Rect,
+        siblings: &[(u32, i64)],
+        owners: &BTreeSet<i32>,
+    ) -> Option<Members> {
         let display = best_display(window, &displays())?;
         let siblings: Vec<_> = siblings.iter().filter(|(id, _)| *id != self.id).collect();
         self.excepted
@@ -172,23 +181,24 @@ impl Tracker {
         }
         Some(Members {
             display,
-            ime: self.input_method_pids(),
+            ime: self.input_method_pids(owners),
             except,
         })
     }
 
-    /// 入力メソッドのプロセス。パスを引くのは、初めて見るプロセスだけ。
-    fn input_method_pids(&mut self) -> BTreeSet<i32> {
+    /// ウインドウを持つ入力メソッドのプロセス。パスを引くのは、初めて見るプロセスだけ。
+    fn input_method_pids(&mut self, owners: &BTreeSet<i32>) -> BTreeSet<i32> {
         let home = std::env::var("HOME").unwrap_or_default();
-        let pids = all_pids();
-        self.input_method.retain(|pid, _| pids.contains(pid));
-        pids.into_iter()
+        self.input_method.retain(|pid, _| owners.contains(pid));
+        owners
+            .iter()
             .filter(|pid| {
                 *self
                     .input_method
-                    .entry(*pid)
-                    .or_insert_with(|| pid_path(*pid).is_some_and(|p| is_input_method(&p, &home)))
+                    .entry(**pid)
+                    .or_insert_with(|| pid_path(**pid).is_some_and(|p| is_input_method(&p, &home)))
             })
+            .copied()
             .collect()
     }
 }
@@ -201,10 +211,6 @@ pub struct Crop {
     pub visible: bool,
 }
 
-pub fn display_frame(id: u32) -> Option<Rect> {
-    Rect::from_cg(CGDisplayBounds(id))
-}
-
 fn displays() -> Vec<(u32, Rect)> {
     let mut ids = [0u32; 16];
     let mut count = 0u32;
@@ -215,27 +221,8 @@ fn displays() -> Vec<(u32, Rect)> {
     }
     ids.iter()
         .take(count as usize)
-        .filter_map(|&id| Some((id, display_frame(id)?)))
+        .filter_map(|&id| Some((id, super::control::bounds(Target::Display(id))?)))
         .collect()
-}
-
-fn all_pids() -> BTreeSet<i32> {
-    // SAFETY: 大きさの問い合わせ（バッファ無し）。
-    let n = unsafe { libc::proc_listallpids(null_mut(), 0) };
-    if n <= 0 {
-        return BTreeSet::new();
-    }
-    // 数え終えてから一覧を取るまでに増えたぶんの余裕
-    let mut pids = vec![0i32; n as usize + 64];
-    // SAFETY: バッファの長さをバイト数で渡している。
-    let n = unsafe {
-        libc::proc_listallpids(
-            pids.as_mut_ptr().cast(),
-            (pids.len() * std::mem::size_of::<i32>()) as i32,
-        )
-    };
-    pids.truncate((n.max(0) as usize).min(pids.len()));
-    pids.into_iter().filter(|&pid| pid > 0).collect()
 }
 
 fn pid_path(pid: i32) -> Option<String> {
@@ -260,10 +247,7 @@ pub fn filter(
             .iter()
             .find(|d| d.displayID() == members.display)?;
         let windows = content.windows();
-        let owner = windows
-            .iter()
-            .find(|w| w.windowID() == id)?
-            .owningApplication()?;
+        let owner = super::windows::find_window(content, id)?.owningApplication()?;
         let mut apps = vec![owner];
         apps.extend(content.applications().iter().filter(|a| {
             let p = a.processID();
@@ -305,12 +289,16 @@ pub fn build(
         })
         .map(|w| unsafe { (w.windowID(), w.windowLayer() as i64) })
         .collect();
+    let owners: BTreeSet<i32> = unsafe { content.windows() }
+        .iter()
+        .filter_map(|w| unsafe { w.owningApplication() }.map(|a| unsafe { a.processID() }))
+        .collect();
     let mut tracker = Tracker::new(id, pid);
-    tracker.members = tracker.desired(frame, &siblings)?;
+    tracker.members = tracker.desired(frame, &siblings, &owners)?;
     let filter = filter(content, id, pid, &tracker.members)?;
     let placement = Placement {
         window: frame,
-        display: display_frame(tracker.members.display)?,
+        display: super::control::bounds(Target::Display(tracker.members.display))?,
     };
     Some((
         filter,

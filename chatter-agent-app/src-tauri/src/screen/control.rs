@@ -3,6 +3,7 @@
 //! 受け付けるかどうかは Mac 側だけで決め、端末には知らせない。純粋な部分（解析・座標・ボタンの差分）と、
 //! CGEvent を作って入れる薄い部分を分けてある。
 
+use std::collections::BTreeSet;
 use std::ffi::{c_void, CStr};
 use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
@@ -789,14 +790,19 @@ fn on_screen(info: &CFDictionary) -> bool {
     }
 }
 
-/// ウインドウ `id` の状態と、同じ一覧から `pid` が持つ画面に出ているウインドウの `(ID, レイヤー)`。
+/// ウインドウ `id` の状態と、同じ一覧から `pid` が持つ画面に出ているウインドウの `(ID, レイヤー)`、
+/// 画面に出ているかを問わず全ウインドウの持ち主のプロセス。後ろの 2 つは `pid` があるときだけ集める。
 /// ★ 最小化・隠したウインドウは `OptionIncludingWindow` では引けないので、全ウインドウの一覧から探す。
-pub(super) fn window_scan(id: u32, pid: Option<i32>) -> (WindowState, Vec<(u32, i64)>) {
+pub(super) fn window_scan(
+    id: u32,
+    pid: Option<i32>,
+) -> (WindowState, Vec<(u32, i64)>, BTreeSet<i32>) {
     let Some(list) = CGWindowListCopyWindowInfo(CGWindowListOption::OptionAll, 0) else {
-        return (None, Vec::new());
+        return (None, Vec::new(), BTreeSet::new());
     };
     let mut state = None;
     let mut siblings = Vec::new();
+    let mut owners = BTreeSet::new();
     for i in 0..list.count() {
         let Some(info) = (unsafe { (list.value_at_index(i) as *const CFDictionary).as_ref() })
         else {
@@ -810,20 +816,21 @@ pub(super) fn window_scan(id: u32, pid: Option<i32>) -> (WindowState, Vec<(u32, 
         let Some(window) = number(unsafe { kCGWindowNumber }) else {
             continue;
         };
+        let owner = number(unsafe { kCGWindowOwnerPID });
+        if pid.is_some() {
+            owners.extend(owner.and_then(|o| i32::try_from(o).ok()));
+        }
         if window == id as i64 {
             let on_screen = on_screen(info);
             state = Some((rect_of(info), on_screen));
-        } else if pid.is_some()
-            && number(unsafe { kCGWindowOwnerPID }) == pid.map(i64::from)
-            && on_screen(info)
-        {
+        } else if pid.is_some() && owner == pid.map(i64::from) && on_screen(info) {
             siblings.push((
                 window as u32,
                 number(unsafe { kCGWindowLayer }).unwrap_or(0),
             ));
         }
     }
-    (state, siblings)
+    (state, siblings, owners)
 }
 
 /// 画面から消えた共有中のウインドウを戻す。消えている間は映像が来ない。

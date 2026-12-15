@@ -1,14 +1,14 @@
 //! 画面の取得（ScreenCaptureKit）と H.264 エンコード（VideoToolbox）。
 //! ピッカーで選んだ内容の取得に、画面収録の権限は要らない。ウインドウをディスプレイから切り出して映すのは、権限があるときだけ。
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::{null_mut, NonNull};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
@@ -50,6 +50,9 @@ use crate::server::lock;
 
 /// 窓の大きさを見直す間隔。
 const RESIZE_POLL: Duration = Duration::from_millis(500);
+
+/// フィルターの作り直しに失敗したとき、次に試すまでの間隔。
+const FILTER_RETRY: Duration = Duration::from_secs(5);
 
 /// ログは英語だけにするので、OS の言語で返る説明文は使わない。
 fn describe(error: &NSError) -> String {
@@ -513,8 +516,8 @@ impl Capture {
 
     /// ウインドウの大きさ（ポイント）に映像を合わせる。大きさが変わらなくても hello を送る。
     /// `generation` のストリームが続いていなければ何もしない。
-    pub(super) fn refit(&self, generation: u64, w: f64, h: f64) {
-        self.inner.refit(generation, w, h);
+    pub(super) fn refit(&self, generation: u64, target: Target, w: f64, h: f64) {
+        self.inner.refit(generation, target, w, h);
     }
 
     /// ピッカーを出す。設定と見張りは、共有がある間 Hub が有効にしている。
@@ -697,15 +700,30 @@ impl Inner {
     }
 
     /// 映像の大きさを、ウインドウの大きさ（ポイント）に合わせる。変わらなければ hello だけ送り直す。
-    pub(super) fn refit(self: &Arc<Self>, generation: u64, w: f64, h: f64) {
+    /// 切り出しているときは、窓の位置も今のものへ読み直す。
+    pub(super) fn refit(self: &Arc<Self>, generation: u64, target: Target, w: f64, h: f64) {
         if self.generation() != generation {
             return;
         }
+        let moved = {
+            let mut crop = lock(&self.crop);
+            match (crop.as_mut(), super::control::bounds(target)) {
+                (Some(p), Some(window)) => {
+                    let moved = p.window != window;
+                    p.window = window;
+                    moved
+                }
+                _ => false,
+            }
+        };
         let scale = f64::from_bits(self.scale.load(Ordering::SeqCst));
         let fit = wire::fit_size((w * scale).max(0.0) as u32, (h * scale).max(0.0) as u32);
         if self.encoder_size().is_some_and(|c| c != fit) {
             self.resize(generation, fit.0, fit.1);
         } else {
+            if moved {
+                self.update_stream(generation, false);
+            }
             self.hub.hello_again(self.stream());
         }
     }
@@ -804,10 +822,13 @@ impl Inner {
             let mut previous = None;
             let mut previous_points: Option<(f64, f64)> = None;
             let mut gone = 0;
-            while inner.generation.load(Ordering::SeqCst) == generation {
+            loop {
                 thread::sleep(RESIZE_POLL);
+                if inner.generation() != generation {
+                    return;
+                }
                 // 閉じられた・戻せない形で画面から消えたら、共有を終える。消えている間の大きさは追わない
-                let (state, siblings) =
+                let (state, siblings, owners) =
                     super::control::window_scan(id, tracker.as_ref().map(|_| pid));
                 let visible = matches!(state, Some((_, true)));
                 if tracker.is_some() {
@@ -829,7 +850,7 @@ impl Inner {
                     continue;
                 };
                 if let Some(t) = tracker.as_mut() {
-                    inner.follow_crop(generation, t, rect, &siblings);
+                    inner.follow_crop(generation, t, rect, &siblings, &owners);
                 }
                 // Mission Control の間は `kCGWindowBounds` が縮小表示の大きさになるので、引ければ AX の大きさを使う
                 let (w, h) = inner
@@ -870,8 +891,8 @@ impl Inner {
             }
         } else if !self.hold.swap(true, Ordering::SeqCst) {
             let shown = lock(&self.shown).as_ref().map(|b| Unsync(b.0.clone()));
-            *lock(&self.latest) = shown.as_ref().map(|b| Unsync(b.0.clone()));
             if let Some(Unsync(image)) = shown {
+                *lock(&self.latest) = Some(Unsync(image.clone()));
                 self.force_key.store(true, Ordering::SeqCst);
                 self.encode(&image);
             }
@@ -886,17 +907,38 @@ impl Inner {
         tracker: &mut Tracker,
         window: Rect,
         siblings: &[(u32, i64)],
+        owners: &BTreeSet<i32>,
     ) {
-        let Some(members) = tracker.desired(window, siblings) else {
+        let Some(members) = tracker.desired(window, siblings, owners) else {
             return;
         };
-        let refreshed = (members != tracker.members).then(|| {
-            // 失敗しても同じ条件で毎回取り直さない
-            tracker.members = members;
-            super::windows::shareable()
-                .and_then(|c| crop::filter(&c, tracker.id, tracker.pid, &tracker.members))
-        });
-        let Some(display) = crop::display_frame(tracker.members.display) else {
+        // 条件の取得には AX への問い合わせが入るので、その間に選び直されていたら何も書かない
+        if self.generation() != generation {
+            return;
+        }
+        let mut refreshed = None;
+        if members != tracker.members && tracker.retry.is_none_or(|t| Instant::now() >= t) {
+            let filter = super::windows::shareable()
+                .and_then(|c| crop::filter(&c, tracker.id, tracker.pid, &members));
+            if self.generation() != generation {
+                return;
+            }
+            match filter {
+                // 切り出しの位置は、フィルターに反映できた条件のディスプレイに合わせる
+                Some(f) => {
+                    tracker.members = members;
+                    tracker.retry = None;
+                    refreshed = Some(f);
+                }
+                None => {
+                    self.hub.log(
+                        "Failed to refresh the content filter of the window share; retrying later",
+                    );
+                    tracker.retry = Some(Instant::now() + FILTER_RETRY);
+                }
+            }
+        }
+        let Some(display) = super::control::bounds(Target::Display(tracker.members.display)) else {
             return;
         };
         let placement = Placement { window, display };
@@ -907,10 +949,7 @@ impl Inner {
             moved
         };
         match refreshed {
-            Some(Some(filter)) => self.update_filter(generation, &filter),
-            Some(None) => self
-                .hub
-                .log("Failed to refresh the content filter of the window share"),
+            Some(filter) => self.update_filter(generation, &filter),
             None if moved => self.update_stream(generation, false),
             None => {}
         }

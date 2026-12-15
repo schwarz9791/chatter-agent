@@ -766,13 +766,6 @@ impl Hub {
                 capture.picked(&filter);
                 return;
             };
-            if let [window] = windows.as_slice() {
-                match crop::build(&content, window) {
-                    Some((f, c)) => capture.start_crop(&f, window_target(window), c),
-                    None => capture.picked(&filter),
-                }
-                return;
-            }
             let at = windows
                 .iter()
                 .position(|w| Some(unsafe { w.windowID() }) == own)
@@ -825,7 +818,7 @@ impl Hub {
     ) {
         // 画面はメインスレッドで取るので、メインスレッドが待ちうる鍵を取る前に済ませる
         let screens = sizing::screen_areas(&self.app);
-        let (capture, capture_generation, actual) = {
+        let (capture, capture_generation, actual, target) = {
             let _sizing = lock(&self.sizing);
             let latest = lock(&self.sizing_seq).get(&stream) == Some(&seq);
             if !latest || !self.is_viewer(generation) {
@@ -899,15 +892,20 @@ impl Hub {
                     info.title = t;
                 }
             }
-            (capture.clone(), capture_generation, actual)
+            (
+                capture.clone(),
+                capture_generation,
+                actual,
+                Target::Window { id, pid },
+            )
         };
-        capture.refit(capture_generation, actual.0, actual.1);
+        capture.refit(capture_generation, target, actual.0, actual.1);
     }
 
     /// Mac で決めた大きさから外れた共有中のウインドウを、決めた大きさへ戻す。戻せなければ、その大きさを受け入れて
     /// hello を送る。決めた大きさが無ければ何もしない。
     pub(super) fn revert_window_size(&self, owner: &Arc<capture::Inner>) {
-        let (generation, actual) = {
+        let (generation, actual, target) = {
             let _sizing = lock(&self.sizing);
             let (held, id, pid) = match lock(&self.shares).iter().find(|s| s.capture.owns(owner)) {
                 Some(Share {
@@ -932,9 +930,9 @@ impl Hub {
             if let Some(info) = share.window.as_mut() {
                 (info.width, info.height) = (sizing::points(actual.0), sizing::points(actual.1));
             }
-            (generation, actual)
+            (generation, actual, Target::Window { id, pid })
         };
-        owner.refit(generation, actual.0, actual.1);
+        owner.refit(generation, target, actual.0, actual.1);
     }
 
     /// 共有中のウインドウの大きさを読み、hello に載せる値へ反映して返す。`sizing` の下で読むので、
@@ -995,12 +993,12 @@ impl Hub {
                 .map(|(stream, capture, target, rect)| {
                     restore_frame(target, rect);
                     let generation = capture.generation();
-                    (stream, capture, generation)
+                    (stream, capture, generation, target)
                 })
                 .collect::<Vec<_>>()
         };
         let mut sent = Vec::new();
-        for (stream, capture, generation) in restored {
+        for (stream, capture, generation, target) in restored {
             // ★ `if let` の条件で鍵を取ると本体まで握り続け、`refit` が同じ鍵を取りにいって止まる
             let size = lock(&self.shares)
                 .iter()
@@ -1009,7 +1007,7 @@ impl Hub {
             let Some((w, h)) = size else {
                 continue;
             };
-            capture.refit(generation, f64::from(w), f64::from(h));
+            capture.refit(generation, target, f64::from(w), f64::from(h));
             sent.push(stream);
         }
         sent

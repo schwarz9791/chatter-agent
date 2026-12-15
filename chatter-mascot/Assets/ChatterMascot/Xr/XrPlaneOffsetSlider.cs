@@ -137,7 +137,7 @@ namespace ChatterMascot.Xr
 
         /// <summary>
         /// レイとスライダーの面（カメラを向いた鉛直の面）の交点の高さから、一番近い段の値（cm）を求める。
-        /// 面と交わらないときは false。溝の外は両端の段に寄る。
+        /// 始点が面の奥にあるときは始点の高さを使う。面と交わらないときは false。溝の外は両端の段に寄る。
         /// </summary>
         public bool TryValueFromRay(Ray ray, out float cm)
         {
@@ -145,9 +145,13 @@ namespace ChatterMascot.Xr
             if (!IsShown) return false;
 
             var plane = new Plane(-transform.forward, transform.position);
-            if (!plane.Raycast(ray, out var enter) || enter < 0f) return false;
+            float worldY;
+            // ★ 手元からつまんだ手が面の奥へ入ると、レイは面と交わらない。面は鉛直なので始点の高さで足りる
+            if (!plane.GetSide(ray.origin)) worldY = ray.origin.y;
+            else if (plane.Raycast(ray, out var enter) && enter >= 0f) worldY = ray.GetPoint(enter).y;
+            else return false;
 
-            var y = ray.GetPoint(enter).y - transform.position.y;
+            var y = worldY - transform.position.y;
             var count = StepCount;
             var index = XrSliderRules.NearestStep(y, -_lengthMeters * 0.5f, _lengthMeters * 0.5f, count);
             if (index < 0) return false;

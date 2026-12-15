@@ -469,6 +469,8 @@ pub(crate) struct Inner {
     hold: AtomicBool,
     /// 窓が見えていた最後の確認の時点の画。見えなくなったときに、黒い画の代わりに戻す。
     shown: Mutex<Option<Unsync<CFRetained<CVImageBuffer>>>>,
+    /// 直近の hello を伝えた時刻と、取得の最初のフレームを記録済みか。診断ログで、hello の後に映像が流れ始めたかを測る。
+    since_hello: Mutex<Option<(Instant, bool)>>,
 }
 
 pub struct Capture {
@@ -494,6 +496,7 @@ impl Capture {
                 crop: Mutex::new(None),
                 hold: AtomicBool::new(false),
                 shown: Mutex::new(None),
+                since_hello: Mutex::new(None),
             }),
             app,
         }
@@ -581,12 +584,28 @@ impl Capture {
 
 impl Inner {
     fn encode(&self, image: &CVImageBuffer) {
-        let guard = lock(&self.encoder);
-        if let Some(enc) = guard.as_ref() {
-            // 大きさの違う古い画に、キーフレームの要求を食わせない
-            let force = self.force_key.load(Ordering::SeqCst);
-            if enc.encode(image, force) && force {
-                self.force_key.store(false, Ordering::SeqCst);
+        let encoded = {
+            let guard = lock(&self.encoder);
+            match guard.as_ref() {
+                Some(enc) => {
+                    // 大きさの違う古い画に、キーフレームの要求を食わせない
+                    let force = self.force_key.load(Ordering::SeqCst);
+                    let ok = enc.encode(image, force);
+                    if ok && force {
+                        self.force_key.store(false, Ordering::SeqCst);
+                    }
+                    ok
+                }
+                None => false,
+            }
+        };
+        if encoded {
+            if let Some((t, _)) = lock(&self.since_hello).take() {
+                self.hub.log(&format!(
+                    "Capture encoded the first frame since hello: stream {} after {} ms",
+                    self.stream(),
+                    t.elapsed().as_millis()
+                ));
             }
         }
     }
@@ -629,7 +648,35 @@ impl Inner {
         let Some(image) = (unsafe { buffer.image_buffer() }) else {
             return;
         };
-        if self.hold.load(Ordering::SeqCst) {
+        let first = {
+            let mut m = lock(&self.since_hello);
+            match m.as_mut() {
+                Some((t, logged)) if !*logged => {
+                    *logged = true;
+                    Some(t.elapsed().as_millis())
+                }
+                _ => None,
+            }
+        };
+        let held = self.hold.load(Ordering::SeqCst);
+        if let Some(ms) = first {
+            let note = if held {
+                " (held)"
+            } else if !self.hub.has_viewer() {
+                " (no viewer)"
+            } else {
+                ""
+            };
+            self.hub.log(&format!(
+                "Capture delivered the first frame since hello: stream {} {}x{} after {} ms{}",
+                self.stream(),
+                CVPixelBufferGetWidth(&image),
+                CVPixelBufferGetHeight(&image),
+                ms,
+                note
+            ));
+        }
+        if held {
             return;
         }
         *lock(&self.latest) = Some(Unsync(image.clone()));
@@ -656,6 +703,7 @@ impl Inner {
         *lock(&self.shown) = None;
         *lock(&self.crop) = None;
         self.hold.store(false, Ordering::SeqCst);
+        *lock(&self.since_hello) = None;
     }
 
     fn set_cursor(self: &Arc<Self>, on: bool) {
@@ -774,9 +822,11 @@ impl Inner {
             (size.0 * scale).max(0.0) as u32,
             (size.1 * scale).max(0.0) as u32,
         );
+        let is_crop = crop.is_some();
         *lock(&self.crop) = crop.as_ref().map(|c| c.placement);
         self.hold
             .store(crop.as_ref().is_some_and(|c| !c.visible), Ordering::SeqCst);
+        let held = self.hold.load(Ordering::SeqCst);
         let target = known.unwrap_or_else(|| Target::of(filter));
         let window = match target {
             Target::Window { id, pid } => Some(super::sizing::window_info(id, pid, size)),
@@ -785,6 +835,7 @@ impl Inner {
         if !self.hub.selected(self, w, h, shared, target, window) {
             return;
         }
+        *lock(&self.since_hello) = Some((Instant::now(), false));
         match self.start(filter, w, h) {
             Ok(generation) => {
                 // 開始の間に別の共有へ置き換わっていたら、始めたぶんを止める
@@ -793,6 +844,15 @@ impl Inner {
                     return;
                 }
                 self.streaming.store(true, Ordering::SeqCst);
+                self.hub.log(&format!(
+                    "Capture started: stream {} {}x{} {:?} {}{}",
+                    self.stream(),
+                    w,
+                    h,
+                    target,
+                    if is_crop { "crop" } else { "filter" },
+                    if held { " held" } else { "" }
+                ));
                 // ponytail: 点から画素への倍率は選んだ時のまま固定で、密度の違う画面へ窓を動かしても追わない。
                 // ponytail: 画面の共有はディスプレイのモード変更に追従しない。
                 if matches!(target, Target::Window { .. }) {
@@ -888,8 +948,15 @@ impl Inner {
         if visible {
             if !self.hold.swap(false, Ordering::SeqCst) {
                 *lock(&self.shown) = lock(&self.latest).as_ref().map(|b| Unsync(b.0.clone()));
+            } else {
+                self.hub
+                    .log(&format!("Window share resumed: stream {}", self.stream()));
             }
         } else if !self.hold.swap(true, Ordering::SeqCst) {
+            self.hub.log(&format!(
+                "Window share paused: stream {} window is not on screen",
+                self.stream()
+            ));
             let shown = lock(&self.shown).as_ref().map(|b| Unsync(b.0.clone()));
             if let Some(Unsync(image)) = shown {
                 *lock(&self.latest) = Some(Unsync(image.clone()));
@@ -987,6 +1054,7 @@ impl Inner {
         // 古いエンコーダの残りを出し切ってから、新しい大きさの始まりを伝える
         *encoder = None;
         self.hub.resized(self.stream(), w, h);
+        *lock(&self.since_hello) = Some((Instant::now(), false));
         match Encoder::new(&self.hub, self.stream(), w, h) {
             Ok(enc) => *encoder = Some(enc),
             Err(e) => {
@@ -998,6 +1066,12 @@ impl Inner {
         *lock(&self.latest) = None;
         self.force_key.store(true, Ordering::SeqCst);
         drop(encoder);
+        self.hub.log(&format!(
+            "Capture resized: stream {} {}x{}",
+            self.stream(),
+            w,
+            h
+        ));
         self.update_stream(generation, true);
         true
     }

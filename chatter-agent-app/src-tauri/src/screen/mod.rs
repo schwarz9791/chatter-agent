@@ -648,12 +648,14 @@ impl Hub {
             self.log("Window share requested by the device was ignored: Screen Recording access is not allowed");
             return;
         }
+        let began = Instant::now();
         let Some(content) = windows::shareable() else {
             self.log(
                 "Window share requested by the device was ignored: cannot list shareable content",
             );
             return;
         };
+        let listed = began.elapsed();
         let Some(window) = windows::find_window(&content, id) else {
             self.log(
                 "Window share requested by the device was ignored: the window no longer exists",
@@ -662,7 +664,12 @@ impl Hub {
         };
         // 後から別の要求が来ていたり、上限や重複に当たったりしたら、何も始めない
         match self.start_scwindow_share(&window, &content, Origin::Device { seq, window: id }) {
-            Ok(()) | Err(Refused::Superseded) => {}
+            Ok(()) => self.log(&format!(
+                "Window share requested by the device started: window {id} (shareable content {} ms, total {} ms)",
+                listed.as_millis(),
+                began.elapsed().as_millis()
+            )),
+            Err(Refused::Superseded) => {}
             Err(Refused::Full) => {
                 self.log(
                     "Window share requested by the device was ignored: the share limit is reached",

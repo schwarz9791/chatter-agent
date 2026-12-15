@@ -14,7 +14,7 @@ use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass};
+use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass, Message};
 use objc2_core_foundation::{
     CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize,
 };
@@ -29,8 +29,8 @@ use objc2_core_video::{
 use objc2_foundation::{NSError, NSObject, NSObjectProtocol};
 use objc2_screen_capture_kit::{
     SCContentFilter, SCContentSharingPicker, SCContentSharingPickerConfiguration,
-    SCContentSharingPickerMode, SCContentSharingPickerObserver, SCFrameStatus, SCStream,
-    SCStreamConfiguration, SCStreamDelegate, SCStreamErrorCode, SCStreamFrameInfoStatus,
+    SCContentSharingPickerMode, SCContentSharingPickerObserver, SCFrameStatus, SCScreenshotManager,
+    SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamErrorCode, SCStreamFrameInfoStatus,
     SCStreamOutput, SCStreamOutputType,
 };
 use objc2_video_toolbox::{
@@ -441,6 +441,8 @@ fn annexb_of(sample: &CMSampleBuffer) -> Option<Frame> {
 #[derive(Default)]
 struct Objects {
     stream: Option<Unsync<Retained<SCStream>>>,
+    /// ストリームに今かかっているフィルター。大きさを替えた後の静止画の取得に使う。
+    filter: Option<Unsync<Retained<SCContentFilter>>>,
     /// デリゲートと出力は弱参照なので、ストリームの間はここで生かす。
     handler: Option<Unsync<Retained<Handler>>>,
 }
@@ -469,7 +471,8 @@ pub(crate) struct Inner {
     hold: AtomicBool,
     /// 窓が見えていた最後の確認の時点の画。見えなくなったときに、黒い画の代わりに戻す。
     shown: Mutex<Option<Unsync<CFRetained<CVImageBuffer>>>>,
-    /// 直近の hello を伝えた時刻と、取得の最初のフレームを記録済みか。診断ログで、hello の後に映像が流れ始めたかを測る。
+    /// 直近の hello を伝えた時刻と、その後の最初のフレームを見たか。診断ログで、hello の後に映像が流れ始めたかを測る。
+    /// 大きさを替えた後に、静止画で補う必要がまだあるか（新しい大きさの画が未送出か）の判断にも使う。
     since_hello: Mutex<Option<(Instant, bool)>>,
 }
 
@@ -588,7 +591,7 @@ impl Inner {
             let guard = lock(&self.encoder);
             match guard.as_ref() {
                 Some(enc) => {
-                    // 大きさの違う古い画に、キーフレームの要求を食わせない
+                    // 渡せなかった画に、キーフレームの要求を食わせない
                     let force = self.force_key.load(Ordering::SeqCst);
                     let ok = enc.encode(image, force);
                     if ok && force {
@@ -692,6 +695,7 @@ impl Inner {
         let stream = {
             let mut o = lock(&self.objects);
             o.handler = None;
+            o.filter = None;
             o.stream.take()
         };
         if let Some(Unsync(s)) = stream {
@@ -726,6 +730,9 @@ impl Inner {
         let Some(Unsync(stream)) = stream else {
             return;
         };
+        let crop = *lock(&self.crop);
+        let config = stream_config(w, h, self.cursor.load(Ordering::SeqCst), crop.as_ref());
+        let still_config = Unsync(config.clone());
         let inner = self.clone();
         let done = RcBlock::new(move |err: *mut NSError| {
             if let Some(e) = unsafe { err.as_ref() } {
@@ -740,11 +747,60 @@ impl Inner {
                 } else {
                     inner.hub.log(&message);
                 }
+            } else if resized {
+                // 取得は内容が変わったときにしかフレームを送らないので、止まった窓では新しい大きさの画が来ない。静止画で補う
+                inner.still_after_resize(generation, &still_config.0);
             }
         });
-        let crop = *lock(&self.crop);
-        let config = stream_config(w, h, self.cursor.load(Ordering::SeqCst), crop.as_ref());
         unsafe { stream.updateConfiguration_completionHandler(&config, Some(&done)) };
+    }
+
+    /// 大きさを替えた設定で静止画を1枚撮り、新しい大きさの画がまだ送られていなければ送る。
+    fn still_after_resize(self: &Arc<Self>, generation: u64, config: &SCStreamConfiguration) {
+        if !objc2::available!(macos = 14.0) {
+            return;
+        }
+        let filter = lock(&self.objects)
+            .filter
+            .as_ref()
+            .map(|f| Unsync(f.0.clone()));
+        let Some(Unsync(filter)) = filter else {
+            return;
+        };
+        let inner = self.clone();
+        let done = RcBlock::new(move |sample: *mut CMSampleBuffer, err: *mut NSError| {
+            if inner.generation.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            if let Some(e) = unsafe { err.as_ref() } {
+                inner.hub.log(&format!(
+                    "Still capture after resize failed: {}",
+                    describe(e)
+                ));
+                return;
+            }
+            if inner.hold.load(Ordering::SeqCst) || lock(&inner.since_hello).is_none() {
+                return;
+            }
+            let Some(image) = (unsafe { sample.as_ref().and_then(|s| s.image_buffer()) }) else {
+                return;
+            };
+            inner.hub.log(&format!(
+                "Still captured after resize: stream {} {}x{}",
+                inner.stream(),
+                CVPixelBufferGetWidth(&image),
+                CVPixelBufferGetHeight(&image)
+            ));
+            *lock(&inner.latest) = Some(Unsync(image.clone()));
+            inner.encode(&image);
+        });
+        unsafe {
+            SCScreenshotManager::captureSampleBufferWithFilter_configuration_completionHandler(
+                &filter,
+                config,
+                Some(&done),
+            )
+        };
     }
 
     /// 映像の大きさを、ウインドウの大きさ（ポイント）に合わせる。変わらなければ hello だけ送り直す。
@@ -1042,6 +1098,7 @@ impl Inner {
             }
         });
         unsafe { stream.updateContentFilter_completionHandler(filter, Some(&done)) };
+        lock(&self.objects).filter = Some(Unsync(filter.retain()));
         self.update_stream(generation, false);
     }
 
@@ -1109,6 +1166,7 @@ impl Inner {
             stream.startCaptureWithCompletionHandler(Some(&started));
             let mut o = lock(&self.objects);
             o.stream = Some(Unsync(stream));
+            o.filter = Some(Unsync(filter.retain()));
             o.handler = Some(Unsync(handler));
             drop(o);
             // 設定を作ってからストリームを置くまでの間に替わっていたら、反映し直す

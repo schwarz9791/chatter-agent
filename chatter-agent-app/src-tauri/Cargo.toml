@@ -43,7 +43,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "objc2", "block2", "dispatch2", "objc2-core-audio-types", "objc2-foundation", "AudioHardware"] }
 objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
 objc2-audio-toolbox = { version = "0.3", default-features = false, features = ["std", "objc2-core-audio-types", "AudioConverter", "AudioCodec", "AudioComponent", "AUComponent", "AudioOutputUnit", "AudioUnitProperties"] }
-objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "libc", "block2", "dispatch2", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media", "SCContentSharingPicker", "SCError", "SCShareableContent", "SCStream"] }
+objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "libc", "block2", "dispatch2", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media", "SCContentSharingPicker", "SCError", "SCScreenshotManager", "SCShareableContent", "SCStream"] }
 objc2-video-toolbox = { version = "0.3", default-features = false, features = ["std", "objc2", "objc2-core-media", "objc2-core-video", "VTCompressionProperties", "VTCompressionSession", "VTErrors", "VTSession"] }
 
 [dev-dependencies]

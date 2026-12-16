@@ -5,6 +5,7 @@ mod audio;
 mod ax;
 mod capture;
 mod control;
+mod crop;
 mod dim;
 mod hal;
 mod mic;
@@ -23,8 +24,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use objc2::AllocAnyThread as _;
-use objc2_screen_capture_kit::{SCContentFilter, SCStream, SCWindow};
+use objc2::{AllocAnyThread as _, Message as _};
+use objc2_screen_capture_kit::{SCContentFilter, SCShareableContent, SCStream, SCWindow};
 use rustls::{ServerConfig, ServerConnection};
 use tauri::{AppHandle, Manager as _};
 use tauri_plugin_dialog::{DialogExt as _, MessageDialogKind};
@@ -647,12 +648,14 @@ impl Hub {
             self.log("Window share requested by the device was ignored: Screen Recording access is not allowed");
             return;
         }
+        let began = Instant::now();
         let Some(content) = windows::shareable() else {
             self.log(
                 "Window share requested by the device was ignored: cannot list shareable content",
             );
             return;
         };
+        let listed = began.elapsed();
         let Some(window) = windows::find_window(&content, id) else {
             self.log(
                 "Window share requested by the device was ignored: the window no longer exists",
@@ -660,8 +663,13 @@ impl Hub {
             return;
         };
         // 後から別の要求が来ていたり、上限や重複に当たったりしたら、何も始めない
-        match self.start_scwindow_share(&window, Origin::Device { seq, window: id }) {
-            Ok(()) | Err(Refused::Superseded) => {}
+        match self.start_scwindow_share(&window, &content, Origin::Device { seq, window: id }) {
+            Ok(()) => self.log(&format!(
+                "Window share requested by the device started: window {id} (shareable content {} ms, total {} ms)",
+                listed.as_millis(),
+                began.elapsed().as_millis()
+            )),
+            Err(Refused::Superseded) => {}
             Err(Refused::Full) => {
                 self.log(
                     "Window share requested by the device was ignored: the share limit is reached",
@@ -673,21 +681,35 @@ impl Hub {
         }
     }
 
-    /// 新しい共有として置き、そのウインドウ単独で取得を始める。
+    /// 画面収録の許可があるとき、ウインドウの共有はディスプレイから窓を切り出して取る。
+    /// 切り出せなければ、そのウインドウ単独のフィルターで取る。
+    fn start_window(&self, capture: &Capture, window: &SCWindow, content: &SCShareableContent) {
+        let target = window_target(window);
+        match crop::build(content, window) {
+            Some((filter, c)) => capture.start_crop(&filter, target, c),
+            None => {
+                self.log("Window share falls back to the single-window filter: cannot build the display filter");
+                capture.start_with(&window_filter(window), target);
+            }
+        }
+    }
+
+    /// 新しい共有として置き、ウインドウの取得を始める。`content` は画面収録の許可があるときに取ったもの。
     fn start_scwindow_share(
         self: &Arc<Self>,
         window: &SCWindow,
+        content: &SCShareableContent,
         origin: Origin,
     ) -> Result<(), Refused> {
         let capture = Arc::new(Capture::new(self.app.clone(), self.clone()));
         self.install_share(&capture, origin)?;
         self.changed();
         let target = window_target(window);
-        // 最小化されている間はフレームが来ない
+        // 最小化されている間は映らない
         if let Target::Window { id, pid } = target {
             ax::unminimize(pid, id);
         }
-        capture.start_with(&window_filter(window), target);
+        self.start_window(&capture, window, content);
         Ok(())
     }
 
@@ -716,44 +738,63 @@ impl Hub {
         }
     }
 
-    /// ピッカーが内容を返した。macOS の共有の項目からウインドウを足したときは、
-    /// 画面収録の許可があればウインドウごとの共有に分け、無ければ届いた形のまま 1 枚に映す。
+    /// ピッカーが内容を返した。画面収録の許可があれば、ウインドウは切り出して映す。
+    /// macOS の共有の項目からウインドウを足したときは、ウインドウごとの共有に分ける。
+    /// 許可が無ければ、単独のウインドウも複数の窓も届いた形のまま 1 枚に映す。
     fn picker_updated(self: &Arc<Self>, filter: &SCContentFilter, stream: Option<&SCStream>) {
         let Some((capture, parent, own)) = self.picker_target(stream) else {
             self.log("Content sharing picker update ignored: no share for the stream");
             return;
         };
         let windows = windows::included(filter);
-        if windows.len() < 2 {
+        if windows.is_empty() {
             capture.picked(filter);
             return;
         }
         if !windows::permitted() {
-            self.log("Windows added from the macOS menu are shown on one board: Screen Recording access is not allowed");
+            if windows.len() > 1 {
+                self.log("Windows added from the macOS menu are shown on one board: Screen Recording access is not allowed");
+            }
             capture.picked(filter);
             return;
         }
-        let at = windows
-            .iter()
-            .position(|w| Some(unsafe { w.windowID() }) == own)
-            .unwrap_or(0);
-        // システムが選んだ内容を当てられる前に、自分のウインドウだけへ作り直す
-        capture.start_with(&window_filter(&windows[at]), window_target(&windows[at]));
-        for (i, window) in windows.iter().enumerate() {
-            if i == at {
-                continue;
+        // コールバックは UI のスレッドで来うるので、共有できる内容の取得（応答待ち）は別のスレッドでする
+        let (hub, filter, windows) = (
+            self.clone(),
+            capture::Unsync(filter.retain()),
+            capture::Unsync(windows),
+        );
+        thread::spawn(move || {
+            // フィールドではなく丸ごと取り込ませる
+            let (filter, windows) = (filter, windows);
+            let (filter, windows) = (filter.0, windows.0);
+            let Some(content) = windows::shareable() else {
+                hub.log("Content sharing picker update was shown as picked: cannot list shareable content");
+                capture.picked(&filter);
+                return;
+            };
+            let at = windows
+                .iter()
+                .position(|w| Some(unsafe { w.windowID() }) == own)
+                .unwrap_or(0);
+            // システムが選んだ内容を当てられる前に、自分のウインドウだけへ作り直す
+            hub.start_window(&capture, &windows[at], &content);
+            for (i, window) in windows.iter().enumerate() {
+                if i == at {
+                    continue;
+                }
+                let id = unsafe { window.windowID() };
+                match hub.start_scwindow_share(window, &content, Origin::Picker { window: id, parent }) {
+                    Ok(()) | Err(Refused::Superseded) => {}
+                    Err(Refused::Full) => hub.log(
+                        "Window added from the macOS menu was not shared: the share limit is reached",
+                    ),
+                    Err(Refused::AlreadyShared) => hub.log(
+                        "Window added from the macOS menu was not shared: the window is already shared",
+                    ),
+                }
             }
-            let id = unsafe { window.windowID() };
-            match self.start_scwindow_share(window, Origin::Picker { window: id, parent }) {
-                Ok(()) | Err(Refused::Superseded) => {}
-                Err(Refused::Full) => self.log(
-                    "Window added from the macOS menu was not shared: the share limit is reached",
-                ),
-                Err(Refused::AlreadyShared) => self.log(
-                    "Window added from the macOS menu was not shared: the window is already shared",
-                ),
-            }
-        }
+        });
     }
 
     /// 端末がウインドウの大きさを決めた。ウインドウの共有の間だけ受け、必ず hello を返す。
@@ -784,7 +825,7 @@ impl Hub {
     ) {
         // 画面はメインスレッドで取るので、メインスレッドが待ちうる鍵を取る前に済ませる
         let screens = sizing::screen_areas(&self.app);
-        let (capture, capture_generation, actual) = {
+        let (capture, capture_generation, actual, target) = {
             let _sizing = lock(&self.sizing);
             let latest = lock(&self.sizing_seq).get(&stream) == Some(&seq);
             if !latest || !self.is_viewer(generation) {
@@ -858,15 +899,20 @@ impl Hub {
                     info.title = t;
                 }
             }
-            (capture.clone(), capture_generation, actual)
+            (
+                capture.clone(),
+                capture_generation,
+                actual,
+                Target::Window { id, pid },
+            )
         };
-        capture.refit(capture_generation, actual.0, actual.1);
+        capture.refit(capture_generation, target, actual.0, actual.1);
     }
 
     /// Mac で決めた大きさから外れた共有中のウインドウを、決めた大きさへ戻す。戻せなければ、その大きさを受け入れて
     /// hello を送る。決めた大きさが無ければ何もしない。
     pub(super) fn revert_window_size(&self, owner: &Arc<capture::Inner>) {
-        let (generation, actual) = {
+        let (generation, actual, target) = {
             let _sizing = lock(&self.sizing);
             let (held, id, pid) = match lock(&self.shares).iter().find(|s| s.capture.owns(owner)) {
                 Some(Share {
@@ -891,9 +937,9 @@ impl Hub {
             if let Some(info) = share.window.as_mut() {
                 (info.width, info.height) = (sizing::points(actual.0), sizing::points(actual.1));
             }
-            (generation, actual)
+            (generation, actual, Target::Window { id, pid })
         };
-        owner.refit(generation, actual.0, actual.1);
+        owner.refit(generation, target, actual.0, actual.1);
     }
 
     /// 共有中のウインドウの大きさを読み、hello に載せる値へ反映して返す。`sizing` の下で読むので、
@@ -954,12 +1000,12 @@ impl Hub {
                 .map(|(stream, capture, target, rect)| {
                     restore_frame(target, rect);
                     let generation = capture.generation();
-                    (stream, capture, generation)
+                    (stream, capture, generation, target)
                 })
                 .collect::<Vec<_>>()
         };
         let mut sent = Vec::new();
-        for (stream, capture, generation) in restored {
+        for (stream, capture, generation, target) in restored {
             // ★ `if let` の条件で鍵を取ると本体まで握り続け、`refit` が同じ鍵を取りにいって止まる
             let size = lock(&self.shares)
                 .iter()
@@ -968,7 +1014,7 @@ impl Hub {
             let Some((w, h)) = size else {
                 continue;
             };
-            capture.refit(generation, f64::from(w), f64::from(h));
+            capture.refit(generation, target, f64::from(w), f64::from(h));
             sent.push(stream);
         }
         sent

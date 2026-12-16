@@ -3,6 +3,7 @@
 //! 受け付けるかどうかは Mac 側だけで決め、端末には知らせない。純粋な部分（解析・座標・ボタンの差分）と、
 //! CGEvent を作って入れる薄い部分を分けてある。
 
+use std::collections::BTreeSet;
 use std::ffi::{c_void, CStr};
 use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
@@ -14,10 +15,11 @@ use objc2::{class, msg_send, sel};
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFString, CGPoint, CGRect};
 use objc2_core_graphics::{
-    kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowNumber, CGDisplayBounds, CGEvent, CGEventField,
-    CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventType,
-    CGMouseButton, CGRectMakeWithDictionaryRepresentation, CGScrollEventUnit,
-    CGSessionCopyCurrentDictionary, CGWindowListCopyWindowInfo, CGWindowListOption,
+    kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerPID,
+    CGDisplayBounds, CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID,
+    CGEventTapLocation, CGEventType, CGMouseButton, CGRectMakeWithDictionaryRepresentation,
+    CGScrollEventUnit, CGSessionCopyCurrentDictionary, CGWindowListCopyWindowInfo,
+    CGWindowListOption,
 };
 use objc2_foundation::NSObjectProtocol as _;
 use objc2_screen_capture_kit::{SCContentFilter, SCShareableContentStyle};
@@ -184,7 +186,7 @@ pub struct Rect {
 }
 
 impl Rect {
-    fn from_cg(r: CGRect) -> Option<Rect> {
+    pub(super) fn from_cg(r: CGRect) -> Option<Rect> {
         let r = Rect {
             x: r.origin.x,
             y: r.origin.y,
@@ -778,23 +780,57 @@ fn rect_of(info: &CFDictionary) -> Option<Rect> {
 }
 
 /// ウインドウの矩形と、画面に出ているか。閉じられていれば `None`。
+pub(super) type WindowState = Option<(Option<Rect>, bool)>;
+
+fn on_screen(info: &CFDictionary) -> bool {
+    unsafe {
+        (info.value(kCGWindowIsOnscreen as *const CFString as *const c_void) as *const CFBoolean)
+            .as_ref()
+            .is_some_and(|b| b.as_bool())
+    }
+}
+
+/// ウインドウ `id` の状態と、同じ一覧から `pid` が持つ画面に出ているウインドウの `(ID, レイヤー)`、
+/// 画面に出ているかを問わず全ウインドウの持ち主のプロセス。後ろの 2 つは `pid` があるときだけ集める。
 /// ★ 最小化・隠したウインドウは `OptionIncludingWindow` では引けないので、全ウインドウの一覧から探す。
-pub(super) fn window_state(id: u32) -> Option<(Option<Rect>, bool)> {
-    let list = CGWindowListCopyWindowInfo(CGWindowListOption::OptionAll, 0)?;
-    (0..list.count()).find_map(|i| unsafe {
-        let info = (list.value_at_index(i) as *const CFDictionary).as_ref()?;
-        let number = (info.value(kCGWindowNumber as *const CFString as *const c_void)
-            as *const CFNumber)
-            .as_ref()?
-            .as_i64()?;
-        (number == id as i64).then(|| {
-            let on_screen = (info.value(kCGWindowIsOnscreen as *const CFString as *const c_void)
-                as *const CFBoolean)
+pub(super) fn window_scan(
+    id: u32,
+    pid: Option<i32>,
+) -> (WindowState, Vec<(u32, i64)>, BTreeSet<i32>) {
+    let Some(list) = CGWindowListCopyWindowInfo(CGWindowListOption::OptionAll, 0) else {
+        return (None, Vec::new(), BTreeSet::new());
+    };
+    let mut state = None;
+    let mut siblings = Vec::new();
+    let mut owners = BTreeSet::new();
+    for i in 0..list.count() {
+        let Some(info) = (unsafe { (list.value_at_index(i) as *const CFDictionary).as_ref() })
+        else {
+            continue;
+        };
+        let number = |key: &CFString| unsafe {
+            (info.value(key as *const CFString as *const c_void) as *const CFNumber)
                 .as_ref()
-                .is_some_and(|b| b.as_bool());
-            (rect_of(info), on_screen)
-        })
-    })
+                .and_then(|n| n.as_i64())
+        };
+        let Some(window) = number(unsafe { kCGWindowNumber }) else {
+            continue;
+        };
+        let owner = number(unsafe { kCGWindowOwnerPID });
+        if pid.is_some() {
+            owners.extend(owner.and_then(|o| i32::try_from(o).ok()));
+        }
+        if window == id as i64 {
+            let on_screen = on_screen(info);
+            state = Some((rect_of(info), on_screen));
+        } else if pid.is_some() && owner == pid.map(i64::from) && on_screen(info) {
+            siblings.push((
+                window as u32,
+                number(unsafe { kCGWindowLayer }).unwrap_or(0),
+            ));
+        }
+    }
+    (state, siblings, owners)
 }
 
 /// 画面から消えた共有中のウインドウを戻す。消えている間は映像が来ない。

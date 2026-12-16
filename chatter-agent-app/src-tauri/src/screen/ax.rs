@@ -3,6 +3,7 @@
 //! CGWindowID との対応づけに非公開の `_AXUIElementGetWindow` を使うので、`dlsym` で引く。
 //! 無い・許可が無い・窓が引けないときは `None` / `false` を返し、呼び側がアプリ単位へ戻る。
 
+use std::collections::HashMap;
 use std::ffi::{c_void, CStr};
 use std::ptr::NonNull;
 use std::sync::OnceLock;
@@ -175,6 +176,27 @@ pub(super) fn subrole(pid: i32, id: u32) -> Option<String> {
     let window = find(&app, id)?;
     let role = copy(&window, c"AXSubrole")?;
     Some(role.downcast_ref::<CFString>()?.to_string())
+}
+
+/// アプリの AX の窓すべての、CGWindowID と subrole。
+/// AX が使えない（許可が無い・窓の対応づけが無い・一覧が読めない）ときだけ `None`。
+/// シートやポップオーバーのように AX の窓の一覧に載らないものは、含まれない。
+pub(super) fn window_subroles(pid: i32) -> Option<HashMap<u32, String>> {
+    let app = application(pid)?;
+    get_window()?;
+    let list = copy(&app, c"AXWindows")?;
+    let list = list.downcast_ref::<CFArray>()?;
+    Some(
+        (0..list.count())
+            .filter_map(|i| {
+                // SAFETY: 範囲内の要素。配列が生きている間だけ借りる。
+                let p = NonNull::new(unsafe { list.value_at_index(i) } as *mut CFType)?;
+                let w = unsafe { p.as_ref() };
+                let role = copy(w, c"AXSubrole")?;
+                Some((id_of(w)?, role.downcast_ref::<CFString>()?.to_string()))
+            })
+            .collect(),
+    )
 }
 
 /// 大きさの変更を受け付けるか。許可が無い・ウインドウを CGWindowID から引く手段が無いときは、変えられないので `Some(false)`。

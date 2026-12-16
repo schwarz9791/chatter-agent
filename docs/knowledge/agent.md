@@ -516,6 +516,35 @@ ChatterAgent は、設定を替えた後に `SCScreenshotManager` で同じフ�
 
   各 1 回の比較で、増えていないことの確認に留まる。減った理由は確かめていない。切り抜きのビルドで、共有している窓の中をスクロールしている間は、ChatterAgent が 11〜17%、WindowServer が 33〜53% まで上がった
 
+## どの窓にも付かずに出るパネルは、キーのフォーカスで見分ける
+
+Raycast や Spotlight のようにホットキーで出るパネルは、最前面のアプリを変えずにキー入力を受ける。AX のシステム全体のフォーカス
+（`AXFocusedApplication` → `AXFocusedWindow`）はパネルを指すので、「フォーカスのアプリが最前面でない」ことで見分けられる。
+通知・音量の表示・Mission Control・⌘Tab・変換候補はフォーカスを動かさないので、この条件に掛からない。
+窓の一覧だけで見ると、通知のバナー（画面全体の大きさの layer 23）や Mission Control の窓まで拾ってしまう。
+一時的な板にするかの判定はこの形にしている（→ [`../agent.md`](../agent.md)「画面共有」）。
+
+- 2026-12-16（macOS 27.2.1。`CGWindowListCopyWindowInfo`、AX のシステム全体のフォーカス（窓は `_AXUIElementGetWindow` で ID に直した）、
+  `NSWorkspace.frontmostApplication` を 0.25 秒ごとに引き、手で出し入れした）:
+
+| 出したもの | 窓の持ち主 | layer | AX のフォーカス | 最前面のアプリ |
+|---|---|---|---|---|
+| Raycast のパネル | Raycast | 8 | パネル（subrole `AXSystemDialog`） | 変わらない |
+| Spotlight | Siri（`com.apple.campo`） | 23 | パネル（subrole `AXSystemDialog`） | 変わらない |
+| メニューバーの常駐アプリのポップオーバー（Spark） | アプリ | 3 | パネル（subrole `AXStandardWindow`） | 変わらない |
+| 絵文字と記号（⌃⌘Space） | `com.apple.CharacterPaletteIM` | 20 | 中をクリックするまで動かない | 変わらない |
+| 変換候補（Meltype） | Meltype | 20・24 | 動かない（パネルに残る） | 変わらない |
+| 通知のバナー | 通知センター | 23（画面全体の大きさ） | 動かない | 変わらない |
+| 音量の表示 | `MenuBarAgent` | 101 | 動かない | 変わらない |
+| Mission Control | `WindowManager`・壁紙 | 14・17・19 | 動かない | 変わらない |
+| ⌘Tab | Dock（画面全体の大きさ）・DockDoor | 20・25 | 動かない | 離すと変わる |
+
+  - Spotlight の窓は、出た直後の 0.25〜0.5 秒はディスプレイ全体の大きさ（3840×2130）で、その後 520×137 に縮んだ。閉じるときは、フォーカスが戻ってから alpha 0 のままディスプレイ全体の大きさに戻り、約 0.8 秒後に画面から消えた
+  - Raycast は、Esc でもほかの窓のクリックでも、フォーカスが戻るのと同じ 0.25 秒のうちに alpha 0 で画面から消えた。窓の ID は開き直しても同じだった。3 回出したうちの 1 回は、出た直後の 1 回の読み取りでフォーカスのアプリが引けなかった（nil）
+  - ほかの窓のクリックで閉じたときは、最前面のアプリがクリックした窓のアプリに替わった
+  - 絵文字と記号は Esc では閉じなかった
+- 端末から選んだウインドウの共有は、`SCShareableContent` の取得から取得の開始まで、多くは 60〜170 ms だった（ChatterAgent のログ。2026-12-15〜16、同じ Mac で 18 回。1 回だけ 862 ms）
+
 ## ローカルで作った証明書は v3 にする
 
 macOS の `openssl req -x509`（LibreSSL）は、拡張を指定しないと X.509 **v1** を作る。rustls の検証は v1 を

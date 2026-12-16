@@ -9,6 +9,7 @@ mod crop;
 mod dim;
 mod hal;
 mod mic;
+mod panel;
 mod sizing;
 mod tls;
 mod windows;
@@ -54,7 +55,7 @@ const VIEWER_GRACE: Duration = Duration::from_secs(180);
 /// 詰まりをカーネルに隠さず、送信待ちの上限で受けるための小さな送信バッファ。
 const SEND_BUFFER: libc::c_int = 256 * 1024;
 
-/// 同時に持てる共有の数。上限に達していると、端末からの共有の開始は何もしない。
+/// 同時に持てる共有の数（一時的な共有を除く）。上限に達していると、端末からの共有の開始は何もしない。
 const MAX_SHARES: usize = 4;
 
 /// メニューに映す状態。
@@ -100,6 +101,8 @@ enum Origin {
     /// macOS の共有の項目から足されたウインドウ。`parent` は知らせを受けた共有の番号で、
     /// それが消えていれば（全部やめた後など）置かない。
     Picker { window: u32, parent: u32 },
+    /// どの共有の窓にも付かずに出たパネル。出ている間だけの一時的な共有で、上限の外に 1 つだけ。
+    Panel { window: u32 },
 }
 
 /// 共有の記録を置けなかった理由。
@@ -125,6 +128,8 @@ struct Share {
     original: Option<Rect>,
     /// 最後に種別 16 で決まった大きさ（ポイント）。Mac で変えられたらこれへ戻す。
     held: Option<(f64, f64)>,
+    /// パネルが出ている間だけの共有か。端末が決める大きさ・前面化・復帰の対象にしない。
+    transient: bool,
 }
 
 impl Share {
@@ -447,9 +452,16 @@ impl Hub {
                 }
                 Some(window)
             }
+            Origin::Panel { window } => {
+                if shares.iter().any(|s| s.transient) {
+                    return Err(Refused::Full);
+                }
+                Some(window)
+            }
         };
+        let transient = matches!(origin, Origin::Panel { .. });
         if let Some(window) = window_id {
-            if shares.len() >= MAX_SHARES {
+            if !transient && shares.iter().filter(|s| !s.transient).count() >= MAX_SHARES {
                 return Err(Refused::Full);
             }
             if shares.iter().any(|s| s.window_id == Some(window)) {
@@ -471,6 +483,7 @@ impl Hub {
             window: None,
             original: None,
             held: None,
+            transient,
         });
         Ok(())
     }
@@ -805,6 +818,13 @@ impl Hub {
         if !self.is_viewer(generation) {
             return;
         }
+        // パネルは動かしたり大きさを変えたりしない。hello も返さない
+        if lock(&self.shares)
+            .iter()
+            .any(|s| s.stream == stream && s.transient)
+        {
+            return;
+        }
         let seq = {
             let mut latest = lock(&self.sizing_seq);
             let seq = latest.entry(stream).or_default();
@@ -1038,16 +1058,21 @@ impl Hub {
                 self.log(&format!(
                     "Screen share stop requested by the device: stream {stream}"
                 ));
-                let share = {
-                    let mut shares = lock(&self.shares);
-                    let at = shares.iter().position(|s| s.stream == stream);
-                    at.map(|i| shares.remove(i))
-                };
-                // 他の板を閉じただけで、アプリを開くのを待つ共有の開始を取り消さない
-                if let Some(share) = share {
-                    self.finish_stop(vec![share]);
-                }
+                self.stop_one(stream);
             }
+        }
+    }
+
+    /// その番号の共有だけを外して止める。知らない番号は何もしない。
+    /// 他の板を閉じただけで、アプリを開くのを待つ共有の開始を取り消さない（`share_seq` は進めない）。
+    fn stop_one(self: &Arc<Self>, stream: u32) {
+        let share = {
+            let mut shares = lock(&self.shares);
+            let at = shares.iter().position(|s| s.stream == stream);
+            at.map(|i| shares.remove(i))
+        };
+        if let Some(share) = share {
+            self.finish_stop(vec![share]);
         }
     }
 
@@ -1328,7 +1353,13 @@ impl Hub {
                     Target::Unknown => {}
                 }
                 share.target = target;
-                share.window = window;
+                share.window = window.map(|mut w| {
+                    if share.transient {
+                        w.transient = true;
+                        w.resizable = false;
+                    }
+                    w
+                });
                 old
             };
             // 選び直しで対象が替わったら、前のウインドウを戻す
@@ -1363,6 +1394,7 @@ impl Hub {
             .and_then(|s| {
                 let mut w = s.window.clone()?;
                 w.held = s.held.is_some();
+                w.transient = s.transient;
                 Some(w)
             });
         let hello = wire::hello_json(stream, width, height, window.as_ref());
@@ -1397,6 +1429,13 @@ impl Hub {
         if let Some((w, h)) = size {
             self.announce_hello(stream, w, h);
         }
+    }
+
+    /// `owner` の共有がパネルの一時的な共有か。
+    pub(super) fn is_transient(&self, owner: &Arc<capture::Inner>) -> bool {
+        lock(&self.shares)
+            .iter()
+            .any(|s| s.capture.owns(owner) && s.transient)
     }
 
     /// `owner` が今ある共有の取得か。
@@ -1850,6 +1889,7 @@ impl Hub {
         send(out, wire::KEEPALIVE, &[])?;
         self.sync_audio();
         self.mic_watch(generation);
+        self.panel_watch(generation);
 
         let mut last_write = Instant::now();
         while current() {

@@ -116,6 +116,21 @@ namespace ChatterMascot.Xr
         /// <summary>出ている板。並びの順で、先頭が中心の板。</summary>
         public IReadOnlyList<XrScreenBoard> Boards => _boards;
 
+        /// <summary>配置・数・記憶の対象になる板の数。一時的な板は数えない。</summary>
+        internal int PlacedCount => _boards.FindAll(b => !b.IsTransient).Count;
+
+        /// <summary>一時的でない板のうち、視点に最も近い板までの距離。姿勢の決まった板が無ければ無限大。</summary>
+        internal float NearestPlacedDistance(Vector3 viewer)
+        {
+            var nearest = float.PositiveInfinity;
+            foreach (var board in _boards)
+            {
+                if (board.IsTransient || !board.TryGetPose(out var position, out _)) continue;
+                nearest = Mathf.Min(nearest, Vector3.Distance(viewer, position));
+            }
+            return nearest;
+        }
+
         public void Begin(XROrigin origin)
         {
             _origin = origin;
@@ -284,7 +299,7 @@ namespace ChatterMascot.Xr
             var ids = new List<(long, string)>();
             foreach (var board in _boards)
             {
-                if (board.WindowId > 0) ids.Add((board.WindowId, board.WindowApp));
+                if (board.WindowId > 0 && !board.IsTransient) ids.Add((board.WindowId, board.WindowApp));
             }
             _lastShares = ids;
             _pendingRestore.Clear();
@@ -376,12 +391,12 @@ namespace ChatterMascot.Xr
         public void ResetPosition()
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
-            var shown = _boards.FindAll(b => b.Shown && b.TryGetPose(out _, out _));
+            var shown = _boards.FindAll(b => !b.IsTransient && b.Shown && b.TryGetPose(out _, out _));
             foreach (var board in _boards)
             {
-                if (!shown.Contains(board)) board.ForgetPose();
+                if (!board.IsTransient && !shown.Contains(board)) board.ForgetPose();
             }
-            if (_boards.Count == 0)
+            if (PlacedCount == 0)
             {
                 _hasRememberedPose = false;
                 foreach (var memory in _windowMemory.Values) memory.HasPose = false;
@@ -409,10 +424,10 @@ namespace ChatterMascot.Xr
         /// </summary>
         internal void BringToCenter(XrScreenBoard board)
         {
-            if (!_boards.Remove(board)) return;
+            if (board.IsTransient || !_boards.Remove(board)) return;
             _boards.Insert(0, board);
 #if UNITY_ANDROID && !UNITY_EDITOR
-            var shown = _boards.FindAll(b => b.Shown && b.TryGetPose(out _, out _));
+            var shown = _boards.FindAll(b => !b.IsTransient && b.Shown && b.TryGetPose(out _, out _));
             var camera = _origin.Camera;
             if (shown.Count == 0 || camera == null || shown[0] != board) return;
 
@@ -441,14 +456,14 @@ namespace ChatterMascot.Xr
             position = default;
             rotation = default;
             var camera = _origin != null ? _origin.Camera : null;
-            if (camera == null || _boards.Count == 0) return false;
-            var center = _boards[0];
+            var center = _boards.Find(b => !b.IsTransient);
+            if (camera == null || center == null) return false;
             if (center == self || !center.TryGetPose(out var centerPosition, out var centerRotation)) return false;
 
             var others = new List<BoardFootprint>(_boards.Count);
             foreach (var board in _boards)
             {
-                if (board == self || !board.TryGetPose(out var otherPosition, out var otherRotation)) continue;
+                if (board == self || board.IsTransient || !board.TryGetPose(out var otherPosition, out var otherRotation)) continue;
                 others.Add(new BoardFootprint(otherPosition, otherRotation, board.BoardSize));
             }
             (position, rotation) = XrBoardLayout.Around(
@@ -475,7 +490,8 @@ namespace ChatterMascot.Xr
             foreach (var board in shown)
             {
                 board.TryGetPose(out var position, out _);
-                distances.Add(Vector3.Distance(head, position));
+                // 一時的な板は、ほかの板と重なっても常に手前に描く
+                distances.Add(board.IsTransient ? 0f : Vector3.Distance(head, position));
                 orders.Add(board.Order);
             }
 
@@ -701,7 +717,7 @@ namespace ChatterMascot.Xr
             var saved = _savedBoards.TryGetValue(stream, out var savedBoard);
             _savedBoards.Remove(stream);
             if (!saved) BoardsAppeared++;
-            var inherit = saved || (_boards.Count == 0 && _hasRememberedPose);
+            var inherit = saved || (PlacedCount == 0 && _hasRememberedPose);
             var position = saved ? savedBoard.Position : _rememberedPosition;
             var rotation = saved ? savedBoard.Rotation : _rememberedRotation;
             // ウインドウの板はほかの板の大きさを引き継がない（ウインドウごとの記憶を、板が hello を読んだときに引く）。
@@ -720,6 +736,15 @@ namespace ChatterMascot.Xr
             var board = _boards[index];
             _boards.RemoveAt(index);
 
+            // 一時的な板は何も覚えない
+            if (!board.IsTransient) Remember(board, remember);
+            board.Remove();
+            SetKeyTarget(_keyTarget.Remove(board.Stream));
+            Debug.Log($"[Mascot] XR screen: stream {board.Stream} ended boards={_boards.Count}");
+        }
+
+        private void Remember(XrScreenBoard board, bool remember)
+        {
             if (board.TryGetPose(out var position, out var rotation))
             {
                 _rememberedPosition = position;
@@ -737,14 +762,11 @@ namespace ChatterMascot.Xr
             {
                 _displayLongSide = board.LongSide;
             }
-            board.Remove();
-            SetKeyTarget(_keyTarget.Remove(board.Stream));
-            Debug.Log($"[Mascot] XR screen: stream {board.Stream} ended boards={_boards.Count}");
         }
 
         private void RemoveAllBoards()
         {
-            if (_boards.Count > 0) _savedOrder = _boards.ConvertAll(b => b.Stream);
+            if (PlacedCount > 0) _savedOrder = _boards.FindAll(b => !b.IsTransient).ConvertAll(b => b.Stream);
             for (var i = _boards.Count - 1; i >= 0; i--) RemoveBoardAt(i, remember: true);
         }
 

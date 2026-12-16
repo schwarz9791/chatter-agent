@@ -769,6 +769,26 @@ pub(super) fn bounds(target: Target) -> Option<Rect> {
     }
 }
 
+/// 画面に出ている窓 `id` の `(layer, 矩形)`。出ていない・引けなければ `None`。
+pub(super) fn layer_and_rect(id: u32) -> Option<(i64, Rect)> {
+    unsafe {
+        let list = CGWindowListCopyWindowInfo(CGWindowListOption::OptionIncludingWindow, id)?;
+        if list.count() == 0 {
+            return None;
+        }
+        let info = (list.value_at_index(0) as *const CFDictionary).as_ref()?;
+        if !on_screen(info) {
+            return None;
+        }
+        let layer = (info.value(kCGWindowLayer as *const CFString as *const c_void)
+            as *const CFNumber)
+            .as_ref()
+            .and_then(|n| n.as_i64())
+            .unwrap_or(0);
+        Some((layer, rect_of(info)?))
+    }
+}
+
 fn rect_of(info: &CFDictionary) -> Option<Rect> {
     let dict = unsafe {
         (info.value(kCGWindowBounds as *const CFString as *const c_void) as *const CFDictionary)
@@ -1036,10 +1056,10 @@ impl Hub {
             return;
         }
         // 今の共有に無い番号の操作は捨てる
-        let Some((target, video)) = lock(&self.shares)
+        let Some((target, video, transient)) = lock(&self.shares)
             .iter()
             .find(|s| s.stream == stream)
-            .and_then(|s| Some((s.target, s.size?)))
+            .and_then(|s| Some((s.target, s.size?, s.transient)))
         else {
             if let Some(code) = modifier {
                 self.modifier_dropped(stream, code, "unknown stream");
@@ -1087,7 +1107,8 @@ impl Hub {
                 return;
             };
             if down && !key.repeat {
-                if bring_to_front(target, false) {
+                // パネルの持ち主は最前面にならない。前面化にいくとパネルを壊す
+                if !transient && bring_to_front(target, false) {
                     wait_until_active(target);
                 }
                 *front_checked = Some(Instant::now());
@@ -1130,12 +1151,14 @@ impl Hub {
                 if pressing {
                     self.log_stray_modifiers(flags);
                 }
-                if plan.activate {
-                    bring_to_front(target, true);
-                    *front_checked = Some(now);
-                } else if front_check_due(*front_checked, now, pressing) {
-                    bring_to_front(target, false);
-                    *front_checked = Some(now);
+                if !transient {
+                    if plan.activate {
+                        bring_to_front(target, true);
+                        *front_checked = Some(now);
+                    } else if front_check_due(*front_checked, now, pressing) {
+                        bring_to_front(target, false);
+                        *front_checked = Some(now);
+                    }
                 }
                 for action in plan.actions {
                     post_action(action, at, flags);

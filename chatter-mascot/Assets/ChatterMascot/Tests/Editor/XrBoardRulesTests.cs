@@ -726,6 +726,34 @@ namespace ChatterMascot.Tests
         }
 
         [Test]
+        public void ParseWindowReadsTransientAndTreatsAMissingOneAsFalse()
+        {
+            Assert.That(XrBoardRules.ParseWindow("{\"transient\":true,\"width\":10,\"height\":8}").transient, Is.True);
+            Assert.That(XrBoardRules.ParseWindow("{\"width\":10,\"height\":8}").transient, Is.False);
+        }
+
+        [Test]
+        public void TransientPoseSitsInFrontAtTheDefaultDistanceWhenNothingIsNearer()
+        {
+            var viewer = new Vector3(1f, 1.5f, 2f);
+            var (position, rotation) = XrBoardRules.TransientPose(viewer, new Vector3(0f, 0.5f, 1f), float.PositiveInfinity);
+            Assert.That(position.y, Is.EqualTo(viewer.y).Within(Tolerance));
+            Assert.That(Vector3.Distance(viewer, position), Is.EqualTo(XrBoardRules.DefaultDistance).Within(Tolerance));
+            Assert.That((rotation * Vector3.forward).z, Is.EqualTo(1f).Within(Tolerance));
+        }
+
+        [Test]
+        public void TransientPoseComesNearerThanTheNearestOtherBoardButStaysWithinReach()
+        {
+            var near = XrBoardRules.TransientPose(Vector3.zero, Vector3.forward, 1.5f).position;
+            Assert.That(near.magnitude, Is.EqualTo(1.5f - XrBoardRules.TransientFrontGap).Within(Tolerance));
+            var tooNear = XrBoardRules.TransientPose(Vector3.zero, Vector3.forward, 0.5f).position;
+            Assert.That(tooNear.magnitude, Is.EqualTo(XrBoardRules.MinDragRadius).Within(Tolerance));
+            var far = XrBoardRules.TransientPose(Vector3.zero, Vector3.forward, 4f).position;
+            Assert.That(far.magnitude, Is.EqualTo(XrBoardRules.DefaultDistance).Within(Tolerance));
+        }
+
+        [Test]
         public void ChooseWindowPointsPrefersRememberedThenSavedThenTheInitialSize()
         {
             var remembered = new Vector2Int(900, 700);

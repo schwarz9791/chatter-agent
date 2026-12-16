@@ -154,6 +154,20 @@ namespace ChatterMascot.Xr
             }
         }
 
+        /// <summary>
+        /// 一時的な共有の板か。位置・大きさを覚えず、板の数にも並びにも入れず、ツールバーも出さない。
+        /// 最初の hello を受けるまでは false。
+        /// </summary>
+        internal bool IsTransient =>
+#if UNITY_ANDROID && !UNITY_EDITOR
+            _window != null && _window.transient;
+#else
+            false;
+#endif
+
+        /// <summary>大きさを変えられるウインドウの板か（一時的な板の大きさはパネルが決める）。</summary>
+        private bool Resizable => _windowBoard.HasValue && !IsTransient;
+
         /// <summary>共有しているウインドウのアプリ名。</summary>
         internal string WindowApp =>
 #if UNITY_ANDROID && !UNITY_EDITOR
@@ -196,10 +210,10 @@ namespace ChatterMascot.Xr
         {
             distance = 0f;
             if (!Shown) return BoardPart.None;
-            var part = XrBoardRules.Pick(ray, _position, _rotation, Size, out distance, _windowBoard.HasValue);
+            var part = XrBoardRules.Pick(ray, _position, _rotation, Size, out distance, Resizable);
 #if UNITY_ANDROID && !UNITY_EDITOR
             // ツールバーは見えている間だけ当たる
-            if (part == BoardPart.None && _glow > 0f)
+            if (part == BoardPart.None && _glow > 0f && !IsTransient)
                 part = XrToolbarRules.Pick(ray, _position, _rotation, Size, ToolbarShowsApps, ToolbarShowsArrange, out distance);
 #endif
             return part;
@@ -307,7 +321,7 @@ namespace ChatterMascot.Xr
                     _grabPoint = point;
                     _longSideAtGrab = _longSide;
                     _sizeAtGrab = UnscaledSize;
-                    _resizingWindow = _windowBoard.HasValue;
+                    _resizingWindow = Resizable;
                     // 辺は世界のローカル座標で決めるので、世界での大きさと比べる
                     _sideAtGrab = XrBoardRules.SideOf(
                         Quaternion.Inverse(_rotation) * (point - _position), Size);
@@ -405,6 +419,9 @@ namespace ChatterMascot.Xr
         // ウインドウ ID で覚えた長辺・姿勢の引き当ては、板の最初の hello で 1 回だけ行う（作り直しでは繰り返さない）
         private bool _memoryApplied;
 
+        // 一時的な板の姿勢を決め直したか
+        private bool _transientPlaced;
+
         // 最初の hello を受けたか
         private bool _helloSeen;
 
@@ -438,10 +455,10 @@ namespace ChatterMascot.Xr
         private XrBoardToolbar _toolbar;
 
         // 板が上限に達していれば、アプリ一覧のボタンは出さない
-        private bool ToolbarShowsApps => _owner.Boards.Count < XrBoardLayout.MaxBoards;
+        private bool ToolbarShowsApps => _owner.PlacedCount < XrBoardLayout.MaxBoards;
 
         // 板が 1 枚だけなら、整列のボタンは出さない
-        private bool ToolbarShowsArrange => _owner.Boards.Count > 1;
+        private bool ToolbarShowsArrange => _owner.PlacedCount > 1;
 
         /// <summary>印は、マイクを使っているアプリがこの板の上にあるときだけ。</summary>
         internal void UpdateMic(bool micActive)
@@ -536,6 +553,19 @@ namespace ChatterMascot.Xr
                 _helloSeen = true;
                 if (info == null && !_reconnected) _longSide = _owner.DisplayLongSide;
             }
+            if (info != null && info.transient)
+            {
+                // 板の姿勢は最初の 1 回だけ、視線の先に決め直す（引き継ぎ・記憶は使わない）
+                if (!_transientPlaced)
+                {
+                    _transientPlaced = true;
+                    _hasPose = false;
+                }
+                _windowBoard = XrBoardRules.MetersFromPoints(info.width, info.height);
+                _longSide = Mathf.Max(_windowBoard.Value.x, _windowBoard.Value.y);
+                Apply();
+                return;
+            }
             if (info != null && info.id > 0 && !_memoryApplied)
             {
                 _memoryApplied = true;
@@ -589,8 +619,15 @@ namespace ChatterMascot.Xr
             {
                 var camera = _origin.Camera;
                 if (camera == null) return false;
-                if (!_owner.TryPlaceAround(this, Size, out _position, out _rotation))
+                if (IsTransient)
+                {
+                    (_position, _rotation) = XrBoardRules.TransientPose(
+                        camera.transform.position, camera.transform.forward, _owner.NearestPlacedDistance(camera.transform.position));
+                }
+                else if (!_owner.TryPlaceAround(this, Size, out _position, out _rotation))
+                {
                     (_position, _rotation) = XrBoardRules.InitialPose(camera.transform.position, camera.transform.forward);
+                }
                 _hasPose = true;
             }
 
@@ -619,7 +656,7 @@ namespace ChatterMascot.Xr
 
             BuildFrame();
             BuildMicDot();
-            _toolbar = new XrBoardToolbar();
+            _toolbar = IsTransient ? null : new XrBoardToolbar();
             Apply();
             Debug.Log($"[Mascot] XR screen: board shown stream={Stream} {width}x{height} order={_layer.Order}");
             LogPose("board placed");
@@ -764,7 +801,7 @@ namespace ChatterMascot.Xr
 
             var pointed = _layer != null && _hoveredFrame == Time.frameCount;
             var near = false;
-            if (pointed && XrBoardRules.TryNearHandle(_hoverLocal, Size, _windowBoard.HasValue, out var handleSign))
+            if (pointed && XrBoardRules.TryNearHandle(_hoverLocal, Size, Resizable, out var handleSign))
             {
                 near = true;
                 _handleSign = handleSign;
@@ -772,7 +809,7 @@ namespace ChatterMascot.Xr
 
             var step = Time.unscaledDeltaTime / GlowFadeSeconds;
             // ツールバーを指している間は、板を指している扱いのまま（出たままにする）。角の L 字は出さない
-            var hovered = pointed ? XrToolbarRules.ButtonAt(_hoverLocal, Size, ToolbarShowsApps, ToolbarShowsArrange) : BoardPart.None;
+            var hovered = pointed && !IsTransient ? XrToolbarRules.ButtonAt(_hoverLocal, Size, ToolbarShowsApps, ToolbarShowsArrange) : BoardPart.None;
             if (hovered != BoardPart.None) near = false;
 
             _glow = Mathf.MoveTowards(_glow, pointed ? 1f : 0f, step);

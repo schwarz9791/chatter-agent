@@ -10,7 +10,7 @@ use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSRunningApplication;
 
 use super::control::Rect;
-use super::{ax, control, windows, Hub, Origin, Refused};
+use super::{ax, control, crop, windows, Hub, Origin, Refused};
 use crate::server::lock;
 
 const POLL: Duration = Duration::from_millis(250);
@@ -90,6 +90,8 @@ fn look(current: Option<u32>) -> Seen {
         return Seen::Other;
     }
     match control::layer_and_rect(id) {
+        // 出入りの動きの間だけディスプレイ全体の大きさになるパネルがある。落ち着くまで決めない
+        Some((layer, rect)) if layer > 0 && crop::covers_display(rect) => Seen::Unknown,
         Some((layer, rect)) if layer > 0 => Seen::Panel { id, rect },
         _ => Seen::Other,
     }

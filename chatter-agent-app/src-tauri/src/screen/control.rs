@@ -1056,11 +1056,14 @@ impl Hub {
             return;
         }
         // 今の共有に無い番号の操作は捨てる
-        let Some((target, video, transient)) = lock(&self.shares)
-            .iter()
-            .find(|s| s.stream == stream)
-            .and_then(|s| Some((s.target, s.size?, s.transient)))
-        else {
+        let Some((target, video, transient, panel_open)) = ({
+            let shares = lock(&self.shares);
+            let panel_open = shares.iter().any(|s| s.transient);
+            shares
+                .iter()
+                .find(|s| s.stream == stream)
+                .and_then(|s| Some((s.target, s.size?, s.transient, panel_open)))
+        }) else {
             if let Some(code) = modifier {
                 self.modifier_dropped(stream, code, "unknown stream");
             }
@@ -1151,7 +1154,8 @@ impl Hub {
                 if pressing {
                     self.log_stray_modifiers(flags);
                 }
-                if !transient {
+                // パネルが出ている間は、ほかの板を指しただけでは前面化しない（前面化するとパネルが閉じる）。押したら合わせる
+                if !transient && (!panel_open || pressing) {
                     if plan.activate {
                         bring_to_front(target, true);
                         *front_checked = Some(now);

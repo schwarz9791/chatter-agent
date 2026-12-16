@@ -57,6 +57,16 @@ pub fn best_display(window: Rect, displays: &[(u32, Rect)]) -> Option<u32> {
     best.map(|(id, _)| id)
 }
 
+/// 窓がディスプレイをほぼ覆っているか。出入りの動きの間だけディスプレイ全体の大きさになるパネルがある。
+fn covers(window: Rect, display: Rect) -> bool {
+    intersect(window, display).is_some_and(|r| r.w * r.h >= display.w * display.h * 0.9)
+}
+
+/// 窓がいずれかのディスプレイをほぼ覆っているか。
+pub fn covers_display(window: Rect) -> bool {
+    displays().iter().any(|(_, d)| covers(window, *d))
+}
+
 /// 窓の全体が縦横比を保って中央に収まる出力の上で、ディスプレイに出ている部分を置く位置を求める。
 /// 画面の端からはみ出した部分は切り、映像の幾何は窓の全体と一致させる（端末の操作の座標がこれに頼る）。
 /// 切り出しと置き先の縦横比が同じなので、アスペクト比の保持の設定に結果が左右されない。
@@ -338,6 +348,18 @@ mod tests {
             Some(1)
         );
         assert_eq!(best_display(r(5000.0, 0.0, 10.0, 10.0), &displays), None);
+    }
+
+    #[test]
+    fn covering_the_display_ignores_the_menu_bar_gap() {
+        let display = r(-1041.0, -2160.0, 3840.0, 2160.0);
+        // メニューバーの分だけ低い、ディスプレイ全体の大きさの窓
+        assert!(covers(r(-1041.0, -2130.0, 3840.0, 2130.0), display));
+        assert!(!covers(r(593.0, -1612.0, 520.0, 137.0), display));
+        assert!(!covers(
+            r(0.0, 0.0, 3840.0, 2160.0),
+            r(4000.0, 0.0, 100.0, 100.0)
+        ));
     }
 
     #[test]

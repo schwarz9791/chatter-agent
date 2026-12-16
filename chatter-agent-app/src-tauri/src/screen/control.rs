@@ -481,6 +481,8 @@ pub struct Session {
     stream: Option<u32>,
     /// 押されているキー（入力イベントのコード）。押した順。
     keys: Vec<u16>,
+    /// 入れなかった押下のボタン。離すまでは押していないことにする。
+    swallowed: u8,
 }
 
 const BUTTONS: [(u8, Button); 2] = [(LEFT, Button::Left), (RIGHT, Button::Right)];
@@ -538,6 +540,17 @@ impl Session {
     /// `buttons` が、左か右を新たに押すか。
     pub fn presses(&self, buttons: u8) -> bool {
         (buttons & !self.buttons) & (LEFT | RIGHT) != 0
+    }
+
+    /// 届いたボタンから、入れなかった押下を除く。離されたものは忘れる。
+    pub fn unswallowed(&mut self, buttons: u8) -> u8 {
+        self.swallowed &= buttons;
+        buttons & !self.swallowed
+    }
+
+    /// 今の押下を入れない。押したまま動いても、離すまで押下にしない。
+    pub fn swallow(&mut self, buttons: u8) {
+        self.swallowed |= buttons & !self.buttons & (LEFT | RIGHT);
     }
 
     pub fn pointer(&mut self, buttons: u8, at: Point, now: Instant, interval: Duration) -> Plan {
@@ -1168,15 +1181,17 @@ impl Hub {
                 // 窓の板はパネルを描かないので、パネルの下に見えている位置を押すとパネルに入る。その範囲の押下は入れない。
                 // 前面のアプリを前面化し直しても、パネルは閉じない
                 let window = matches!(target, Target::Window { .. });
+                let buttons = session.unswallowed(p.buttons);
                 if panel.is_some_and(|id| {
                     window
                         && !transient
-                        && session.presses(p.buttons)
+                        && session.presses(buttons)
                         && layer_and_rect(id).is_some_and(|(_, r)| r.contains(at))
                 }) {
+                    session.swallow(buttons);
                     return;
                 }
-                let plan = session.pointer(p.buttons, at, now, double_click_interval());
+                let plan = session.pointer(buttons, at, now, double_click_interval());
                 let pressing = plan.actions.iter().any(|a| matches!(a, Action::Down(..)));
                 if pressing {
                     self.log_stray_modifiers(flags);
@@ -1393,6 +1408,25 @@ mod tests {
         assert!(!s.presses(LEFT));
         assert!(s.presses(LEFT | RIGHT));
         assert!(!s.presses(0));
+    }
+
+    #[test]
+    fn a_swallowed_press_stays_released_until_let_go() {
+        let mut s = Session::default();
+        let pressed = s.unswallowed(LEFT);
+        s.swallow(pressed);
+        // 押したまま動いても押下にならない
+        assert_eq!(s.unswallowed(LEFT), 0);
+        let held = s.unswallowed(LEFT);
+        assert!(s
+            .pointer(held, (1.0, 1.0), Instant::now(), INTERVAL)
+            .actions
+            .iter()
+            .all(|a| matches!(a, Action::Move)));
+        // 離した後の押下は入る
+        assert_eq!(s.unswallowed(0), 0);
+        assert_eq!(s.unswallowed(LEFT), LEFT);
+        assert!(s.presses(LEFT));
     }
 
     #[test]

@@ -732,7 +732,6 @@ impl Inner {
         };
         let crop = *lock(&self.crop);
         let config = stream_config(w, h, self.cursor.load(Ordering::SeqCst), crop.as_ref());
-        let still_config = Unsync(config.clone());
         let inner = self.clone();
         let done = RcBlock::new(move |err: *mut NSError| {
             if let Some(e) = unsafe { err.as_ref() } {
@@ -749,17 +748,22 @@ impl Inner {
                 }
             } else if resized {
                 // 取得は内容が変わったときにしかフレームを送らないので、止まった窓では新しい大きさの画が来ない。静止画で補う
-                inner.still_after_resize(generation, &still_config.0);
+                inner.still(generation);
             }
         });
         unsafe { stream.updateConfiguration_completionHandler(&config, Some(&done)) };
     }
 
-    /// 大きさを替えた設定で静止画を1枚撮り、新しい大きさの画がまだ送られていなければ送る。
-    fn still_after_resize(self: &Arc<Self>, generation: u64, config: &SCStreamConfiguration) {
+    /// 今の設定で静止画を1枚撮り、hello の後の画がまだ送られていなければ送る。
+    fn still(self: &Arc<Self>, generation: u64) {
         if !objc2::available!(macos = 14.0) {
             return;
         }
+        let Some((w, h)) = self.encoder_size() else {
+            return;
+        };
+        let crop = *lock(&self.crop);
+        let config = stream_config(w, h, self.cursor.load(Ordering::SeqCst), crop.as_ref());
         let filter = lock(&self.objects)
             .filter
             .as_ref()
@@ -773,10 +777,9 @@ impl Inner {
                 return;
             }
             if let Some(e) = unsafe { err.as_ref() } {
-                inner.hub.log(&format!(
-                    "Still capture after resize failed: {}",
-                    describe(e)
-                ));
+                inner
+                    .hub
+                    .log(&format!("Still capture failed: {}", describe(e)));
                 return;
             }
             if inner.hold.load(Ordering::SeqCst) || lock(&inner.since_hello).is_none() {
@@ -786,7 +789,7 @@ impl Inner {
                 return;
             };
             inner.hub.log(&format!(
-                "Still captured after resize: stream {} {}x{}",
+                "Still captured: stream {} {}x{}",
                 inner.stream(),
                 CVPixelBufferGetWidth(&image),
                 CVPixelBufferGetHeight(&image)
@@ -797,7 +800,7 @@ impl Inner {
         unsafe {
             SCScreenshotManager::captureSampleBufferWithFilter_configuration_completionHandler(
                 &filter,
-                config,
+                &config,
                 Some(&done),
             )
         };
@@ -948,7 +951,7 @@ impl Inner {
                     super::control::window_scan(id, tracker.as_ref().map(|_| pid));
                 let visible = matches!(state, Some((_, true)));
                 if tracker.is_some() {
-                    inner.track_visibility(visible);
+                    inner.track_visibility(generation, visible);
                 }
                 if !visible {
                     previous = None;
@@ -1000,13 +1003,17 @@ impl Inner {
 
     /// 切り出しの間、窓が見えなくなったら映像を止め、見えていた最後の画を出し直す。見えたら再開する。
     /// ponytail: 窓が消えてから次の確認までの間は、ディスプレイの映像がそのまま流れる。
-    fn track_visibility(&self, visible: bool) {
+    fn track_visibility(self: &Arc<Self>, generation: u64, visible: bool) {
         if visible {
             if !self.hold.swap(false, Ordering::SeqCst) {
                 *lock(&self.shown) = lock(&self.latest).as_ref().map(|b| Unsync(b.0.clone()));
             } else {
                 self.hub
                     .log(&format!("Window share resumed: stream {}", self.stream()));
+                // 止めている間の画は捨てているので、中身の止まった窓からは次の画が来ない
+                if lock(&self.since_hello).is_some() {
+                    self.still(generation);
+                }
             }
         } else if !self.hold.swap(true, Ordering::SeqCst) {
             self.hub.log(&format!(

@@ -45,6 +45,9 @@ namespace ChatterMascot.Xr
         /// <summary>通常のウインドウ（ダイアログやパネルでない）。送らない古いホストは false。</summary>
         public bool standard;
 
+        /// <summary>ホットキーで出るパネルの一時的な共有。位置も大きさも覚えず、閉じたら消える。送らない古いホストは false。</summary>
+        public bool transient;
+
         public string app;
         public string title;
     }
@@ -104,6 +107,23 @@ namespace ChatterMascot.Xr
             if (forward == Vector3.zero) forward = Vector3.forward;
             return (viewer + forward * DefaultDistance, Quaternion.LookRotation(forward, Vector3.up));
         }
+
+        /// <summary>
+        /// 一時的な板の姿勢。<see cref="InitialPose"/> と同じ正面・目の高さに置き、ほかの板（視点からの距離を
+        /// <paramref name="nearestOther"/> に渡す。無ければ <see cref="float.PositiveInfinity"/>）より手前へ寄せる。
+        /// 手前へ寄せすぎて手が届かない距離にならないよう、<see cref="MinDragRadius"/> で止める。
+        /// </summary>
+        public static (Vector3 position, Quaternion rotation) TransientPose(
+            Vector3 viewer, Vector3 viewerForward, float nearestOther)
+        {
+            var forward = Flatten(viewerForward);
+            if (forward == Vector3.zero) forward = Vector3.forward;
+            var distance = Mathf.Max(MinDragRadius, Mathf.Min(DefaultDistance, nearestOther - TransientFrontGap));
+            return (viewer + forward * distance, Quaternion.LookRotation(forward, Vector3.up));
+        }
+
+        /// <summary>一時的な板を、ほかの板より手前に置くときの距離の差（m）。</summary>
+        public const float TransientFrontGap = 0.2f;
 
         /// <summary>
         /// レイが板のどこに当たるか。平面とは両面から交わる。板の内側は常に本体で、角の当たりは

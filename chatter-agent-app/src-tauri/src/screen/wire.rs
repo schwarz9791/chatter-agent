@@ -223,6 +223,8 @@ pub struct WindowInfo {
     pub title: String,
     /// 普通のウインドウか（ダイアログやパネルでない）。判定できないときは `false`。
     pub standard: bool,
+    /// ChatterAgent が自分で足した一時的な共有か。端末は位置も共有も覚えない。hello を作るときに共有の記録から入れる。
+    pub transient: bool,
 }
 
 pub fn hello_json(stream: u32, width: u32, height: u32, window: Option<&WindowInfo>) -> String {
@@ -237,6 +239,7 @@ pub fn hello_json(stream: u32, width: u32, height: u32, window: Option<&WindowIn
             "app": w.app,
             "title": w.title,
             "standard": w.standard,
+            "transient": w.transient,
         });
     }
     hello.to_string()
@@ -729,6 +732,7 @@ mod tests {
             app: "Safari".into(),
             title: "a \"quoted\" \\ title".into(),
             standard: false,
+            transient: false,
         };
         let hello = hello_json(3, 1920, 1200, Some(&info));
         let v: serde_json::Value = serde_json::from_str(&hello).unwrap();
@@ -737,6 +741,7 @@ mod tests {
         assert_eq!(v["window"]["resizable"], true);
         assert_eq!(v["window"]["held"], false);
         assert_eq!(v["window"]["standard"], false);
+        assert_eq!(v["window"]["transient"], false);
         assert_eq!(v["window"]["app"], "Safari");
         assert_eq!(v["window"]["title"], "a \"quoted\" \\ title");
         assert_eq!(v["width"], 1920);

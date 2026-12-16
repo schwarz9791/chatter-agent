@@ -28,6 +28,7 @@ extern "C" {
     fn AXUIElementPerformAction(element: *const CFType, action: *const CFString) -> i32;
     fn AXUIElementSetMessagingTimeout(element: *const CFType, seconds: f32) -> i32;
     fn AXUIElementCreateSystemWide() -> *const CFType;
+    fn AXUIElementGetPid(element: *const CFType, pid: *mut i32) -> i32;
     fn AXValueGetValue(value: *const CFType, kind: u32, out: *mut c_void) -> u8;
     fn AXValueCreate(kind: u32, value: *const c_void) -> *const CFType;
     fn AXUIElementIsAttributeSettable(
@@ -322,6 +323,21 @@ pub(super) fn is_focused(pid: i32, id: u32) -> Option<bool> {
     find(&app, id)?;
     let focused = copy(&app, c"AXFocusedWindow")?;
     Some(id_of(&focused)? == id)
+}
+
+/// システム全体でフォーカスのあるアプリのプロセス。引けなければ `None`。
+pub(super) fn focused_application() -> Option<i32> {
+    if !crate::accessibility_trusted() {
+        return None;
+    }
+    // SAFETY: Create 規則で +1。
+    let system = NonNull::new(unsafe { AXUIElementCreateSystemWide() } as *mut CFType)
+        .map(|p| unsafe { CFRetained::from_raw(p) })?;
+    set_global_timeout();
+    let app = copy(&system, c"AXFocusedApplication")?;
+    let mut pid = 0i32;
+    // SAFETY: AXUIElement を渡し、出力は有効な i32 へ。
+    (unsafe { AXUIElementGetPid(&*app, &mut pid) } == 0).then_some(pid)
 }
 
 /// アプリのフォーカスがある窓の CGWindowID。引けなければ `None`。

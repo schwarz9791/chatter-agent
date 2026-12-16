@@ -100,6 +100,7 @@ pub(super) fn window_info(id: u32, pid: i32, fallback: (f64, f64)) -> wire::Wind
         title: ax::title(pid, id).unwrap_or_default(),
         // シートのように AX のウインドウ一覧に出ないものは subrole を読めない。アプリの大きさを当てないよう、普通のウインドウとして扱わない
         standard: ax::subrole(pid, id).is_some_and(|r| r == "AXStandardWindow"),
+        transient: false,
     }
 }
 

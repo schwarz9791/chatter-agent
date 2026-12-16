@@ -938,6 +938,7 @@ impl Inner {
         };
         let inner = self.clone();
         thread::spawn(move || {
+            let transient = inner.hub.is_transient(&inner);
             let mut previous = None;
             let mut previous_points: Option<(f64, f64)> = None;
             let mut gone = 0;
@@ -956,9 +957,13 @@ impl Inner {
                 if !visible {
                     previous = None;
                     previous_points = None;
-                    let recoverable = state.is_some() && super::control::restore(target);
+                    // 隠れたアプリを表に出すと、閉じたパネルを出し直しかねない
+                    let recoverable =
+                        state.is_some() && !transient && super::control::restore(target);
                     gone = if recoverable { 0 } else { gone + 1 };
-                    if gone >= 2 && inner.generation.load(Ordering::SeqCst) == generation {
+                    if (gone >= 2 || transient)
+                        && inner.generation.load(Ordering::SeqCst) == generation
+                    {
                         inner.ended(None);
                         return;
                     }
@@ -968,6 +973,10 @@ impl Inner {
                 let Some((Some(rect), _)) = state else {
                     continue;
                 };
+                // 出入りの動きの間だけディスプレイ全体の大きさになるパネルがある。その間は位置も大きさも追わない
+                if transient && crop::covers_display(rect) {
+                    continue;
+                }
                 if let Some(t) = tracker.as_mut() {
                     inner.follow_crop(generation, t, rect, &siblings, &owners);
                 }

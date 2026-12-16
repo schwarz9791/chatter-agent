@@ -195,6 +195,10 @@ impl Rect {
         };
         (r.w > 0.0 && r.h > 0.0).then_some(r)
     }
+
+    fn contains(&self, (x, y): Point) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
 }
 
 /// 映像に縦横比を保って収まった中身が、映像の幅・高さに占める割合。中央に置かれる。
@@ -529,6 +533,11 @@ impl Session {
         } else {
             Action::Move
         })
+    }
+
+    /// `buttons` が、左か右を新たに押すか。
+    pub fn presses(&self, buttons: u8) -> bool {
+        (buttons & !self.buttons) & (LEFT | RIGHT) != 0
     }
 
     pub fn pointer(&mut self, buttons: u8, at: Point, now: Instant, interval: Duration) -> Plan {
@@ -1056,13 +1065,16 @@ impl Hub {
             return;
         }
         // 今の共有に無い番号の操作は捨てる
-        let Some((target, video, transient, panel_open)) = ({
+        let Some((target, video, transient, panel)) = ({
             let shares = lock(&self.shares);
-            let panel_open = shares.iter().any(|s| s.transient);
+            let panel = shares
+                .iter()
+                .find(|s| s.transient)
+                .and_then(|s| s.window_id);
             shares
                 .iter()
                 .find(|s| s.stream == stream)
-                .and_then(|s| Some((s.target, s.size?, s.transient, panel_open)))
+                .and_then(|s| Some((s.target, s.size?, s.transient, panel)))
         }) else {
             if let Some(code) = modifier {
                 self.modifier_dropped(stream, code, "unknown stream");
@@ -1130,6 +1142,10 @@ impl Hub {
         let Some(rect) = bounds(target) else {
             return;
         };
+        // ディスプレイを覆う間は映像の大きさが追いつかず、座標が合わない
+        if transient && super::crop::covers_display(rect) {
+            return;
+        }
         let flags = session.flags();
         // 別の板へ移ったら、前の板で押されたままのボタンを離してから、新しい板の最初のポインタとして扱う
         if matches!(input, Input::Pointer(_) | Input::Scroll(_)) {
@@ -1149,13 +1165,24 @@ impl Hub {
                     return;
                 };
                 let now = Instant::now();
+                // 窓の板はパネルを描かないので、パネルの下に見えている位置を押すとパネルに入る。その範囲の押下は入れない。
+                // 前面のアプリを前面化し直しても、パネルは閉じない
+                let window = matches!(target, Target::Window { .. });
+                if panel.is_some_and(|id| {
+                    window
+                        && !transient
+                        && session.presses(p.buttons)
+                        && layer_and_rect(id).is_some_and(|(_, r)| r.contains(at))
+                }) {
+                    return;
+                }
                 let plan = session.pointer(p.buttons, at, now, double_click_interval());
                 let pressing = plan.actions.iter().any(|a| matches!(a, Action::Down(..)));
                 if pressing {
                     self.log_stray_modifiers(flags);
                 }
                 // パネルが出ている間は、ほかの板を指しただけでは前面化しない（前面化するとパネルが閉じる）。押したら合わせる
-                if !transient && (!panel_open || pressing) {
+                if !transient && (panel.is_none() || pressing) {
                     if plan.activate {
                         bring_to_front(target, true);
                         *front_checked = Some(now);
@@ -1354,6 +1381,18 @@ mod tests {
         assert!(!shows_cursor(Some(2), &live, 3));
         // 操作していた板の共有が終わったら、全部に描く
         assert!(live.iter().all(|&s| shows_cursor(Some(9), &live, s)));
+    }
+
+    #[test]
+    fn presses_only_on_a_new_left_or_right() {
+        let mut s = Session::default();
+        assert!(s.presses(LEFT));
+        assert!(s.presses(RIGHT));
+        assert!(!s.presses(4));
+        s.buttons = LEFT;
+        assert!(!s.presses(LEFT));
+        assert!(s.presses(LEFT | RIGHT));
+        assert!(!s.presses(0));
     }
 
     #[test]

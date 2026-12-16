@@ -133,6 +133,11 @@ struct Share {
 }
 
 impl Share {
+    /// パネルを一時的な板として出す拠り所になるか。ディスプレイの共有はパネルを映すので、窓の共有だけ。
+    fn anchors_panel(&self) -> bool {
+        !self.transient && matches!(self.target, Target::Window { .. })
+    }
+
     /// メニューから始めて、対象を選んでいる最中か。
     fn picking(&self) -> bool {
         self.size.is_none() && self.window_id.is_none()
@@ -453,6 +458,9 @@ impl Hub {
                 Some(window)
             }
             Origin::Panel { window } => {
+                if !shares.iter().any(Share::anchors_panel) {
+                    return Err(Refused::Superseded);
+                }
                 if shares.iter().any(|s| s.transient) {
                     return Err(Refused::Full);
                 }

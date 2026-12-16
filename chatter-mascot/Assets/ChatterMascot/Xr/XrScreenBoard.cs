@@ -211,6 +211,8 @@ namespace ChatterMascot.Xr
             distance = 0f;
             if (!Shown) return BoardPart.None;
             var part = XrBoardRules.Pick(ray, _position, _rotation, Size, out distance, Resizable);
+            // 一時的な板に角の L 字は無い。角も辺と同じく動かす
+            if (IsTransient && part == BoardPart.Corner) part = BoardPart.Edge;
 #if UNITY_ANDROID && !UNITY_EDITOR
             // ツールバーは見えている間だけ当たる
             if (part == BoardPart.None && _glow > 0f && !IsTransient)
@@ -551,6 +553,7 @@ namespace ChatterMascot.Xr
             if (!_helloSeen)
             {
                 _helloSeen = true;
+                if (!_reconnected && (info == null || !info.transient)) _owner.CountAppeared();
                 if (info == null && !_reconnected) _longSide = _owner.DisplayLongSide;
             }
             if (info != null && info.transient)
@@ -801,7 +804,7 @@ namespace ChatterMascot.Xr
 
             var pointed = _layer != null && _hoveredFrame == Time.frameCount;
             var near = false;
-            if (pointed && XrBoardRules.TryNearHandle(_hoverLocal, Size, Resizable, out var handleSign))
+            if (pointed && !IsTransient && XrBoardRules.TryNearHandle(_hoverLocal, Size, Resizable, out var handleSign))
             {
                 near = true;
                 _handleSign = handleSign;

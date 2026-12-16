@@ -10,7 +10,7 @@ use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSRunningApplication;
 
 use super::control::Rect;
-use super::{ax, control, crop, windows, Hub, Origin, Refused};
+use super::{ax, control, crop, windows, Hub, Origin, Refused, Share};
 use crate::server::lock;
 
 const POLL: Duration = Duration::from_millis(250);
@@ -57,10 +57,11 @@ impl Watch {
                 }
                 self.last = Some((id, rect));
             }
-            _ => {
+            Seen::Other => {
                 self.started = None;
                 self.last = None;
             }
+            Seen::Unknown => {}
         }
         (stop, start)
     }
@@ -113,7 +114,7 @@ impl Hub {
     fn panel_sync(self: &Arc<Self>, watch: &mut Watch) {
         let (permanent, transient) = {
             let shares = lock(&self.shares);
-            let permanent = shares.iter().any(|s| !s.transient);
+            let permanent = shares.iter().any(Share::anchors_panel);
             let transient = shares
                 .iter()
                 .find(|s| s.transient)
@@ -122,7 +123,7 @@ impl Hub {
         };
         if !permanent {
             *watch = Watch::default();
-            // 元の共有が全部無くなったら、パネルだけを残さない
+            // ウインドウの共有が無くなったら、パネルだけを残さない
             if let Some((stream, _)) = transient {
                 self.log(&format!(
                     "Panel share stopped: stream {stream} no other share"
@@ -216,6 +217,16 @@ mod tests {
     fn unknown_does_not_stop() {
         let mut w = Watch::default();
         assert_eq!(w.step(Seen::Unknown, Some(1)), (None, None));
+    }
+
+    #[test]
+    fn unknown_keeps_the_watch_state() {
+        let mut w = Watch::default();
+        w.step(panel(1, 500.0), None);
+        assert_eq!(w.step(panel(1, 500.0), None), (None, Some(1)));
+        assert_eq!(w.step(Seen::Unknown, None), (None, None));
+        w.step(panel(1, 500.0), None);
+        assert_eq!(w.step(panel(1, 500.0), None), (None, None));
     }
 
     #[test]

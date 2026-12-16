@@ -635,15 +635,20 @@ namespace ChatterMascot.Xr
             XrScreenBoard board = null;
             var boardPart = BoardPart.None;
             var boardDistance = 0f;
+            var transientHit = false;
             if (_screens != null)
             {
                 foreach (var candidate in _screens.Boards)
                 {
                     var part = candidate.Pick(ray, out var distance);
-                    if (!XrBoardPick.IsFront(part, distance, boardPart, boardDistance)) continue;
+                    // ★ 一時的な板は距離に関わらずほかの板より手前に描かれるので、当たればほかの板より先に取る。
+                    //   ほかの板の手前に重なって出るので、外周の帯も奥の板の中身に譲らない（譲るとつまんで動かせない）
+                    var hitsTransient = candidate.IsTransient && part != BoardPart.None;
+                    if (!hitsTransient && (transientHit || !XrBoardPick.IsFront(part, distance, boardPart, boardDistance))) continue;
                     board = candidate;
                     boardPart = part;
                     boardDistance = distance;
+                    transientHit = hitsTransient;
                 }
             }
             // ★ 外周の帯は普段は見えない当たり判定なので、奥のものを隠さない

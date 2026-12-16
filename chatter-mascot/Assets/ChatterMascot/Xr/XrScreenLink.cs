@@ -365,8 +365,10 @@ namespace ChatterMascot.Xr
 #endif
         }
 
-        /// <summary>新しく足した板の数。繋ぎ直しで戻った板は数えない。アプリを開いた結果はこの変化で知る。</summary>
+        /// <summary>新しく現れた板の数。繋ぎ直しで戻った板と一時的な板は数えない（最初の hello で数える）。アプリを開いた結果はこの変化で知る。</summary>
         public int BoardsAppeared { get; private set; }
+
+        internal void CountAppeared() => BoardsAppeared++;
 
         /// <summary>その番号の共有だけやめる。板は、ホストが映像を終えたときに畳まれる。</summary>
         public void StopShare(int stream)
@@ -716,7 +718,6 @@ namespace ChatterMascot.Xr
             // 番号ごとに覚えた姿勢を最優先で使う。無ければ、出ている板が無いときだけ直前の板の姿勢を引き継ぐ
             var saved = _savedBoards.TryGetValue(stream, out var savedBoard);
             _savedBoards.Remove(stream);
-            if (!saved) BoardsAppeared++;
             var inherit = saved || (PlacedCount == 0 && _hasRememberedPose);
             var position = saved ? savedBoard.Position : _rememberedPosition;
             var rotation = saved ? savedBoard.Rotation : _rememberedRotation;

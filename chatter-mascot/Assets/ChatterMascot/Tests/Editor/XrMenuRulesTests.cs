@@ -1,5 +1,6 @@
 using ChatterMascot.Xr;
 using NUnit.Framework;
+using UnityEngine;
 
 namespace ChatterMascot.Tests
 {
@@ -107,10 +108,10 @@ namespace ChatterMascot.Tests
         [Test]
         public void ShowsThePalmButtonOnlyWhenTrackedAndFacing()
         {
-            Assert.That(XrMenuRules.ShowPalmButton(panelOpen: false, handTrackingAvailable: true, palmFacingSelf: true), Is.True);
-            Assert.That(XrMenuRules.ShowPalmButton(panelOpen: false, handTrackingAvailable: true, palmFacingSelf: false), Is.False);
-            Assert.That(XrMenuRules.ShowPalmButton(panelOpen: false, handTrackingAvailable: false, palmFacingSelf: true), Is.False);
-            Assert.That(XrMenuRules.ShowPalmButton(panelOpen: true, handTrackingAvailable: true, palmFacingSelf: true), Is.False);
+            Assert.That(XrMenuRules.ShowPalmButton(panelOpen: false, handTrackingAvailable: true, palmRaised: true), Is.True);
+            Assert.That(XrMenuRules.ShowPalmButton(panelOpen: false, handTrackingAvailable: true, palmRaised: false), Is.False);
+            Assert.That(XrMenuRules.ShowPalmButton(panelOpen: false, handTrackingAvailable: false, palmRaised: true), Is.False);
+            Assert.That(XrMenuRules.ShowPalmButton(panelOpen: true, handTrackingAvailable: true, palmRaised: true), Is.False);
         }
 
         [Test]
@@ -202,6 +203,143 @@ namespace ChatterMascot.Tests
             Assert.That(XrMenuRules.GearScale(-1f), Is.EqualTo(1f));
             Assert.That(XrMenuRules.GearScale(float.NaN), Is.EqualTo(1f));
             Assert.That(XrMenuRules.GearScale(float.PositiveInfinity), Is.EqualTo(1f));
+        }
+
+        [Test]
+        public void PalmSlotsAreSpacedByTheButtonSpacing()
+        {
+            var order = new[]
+            {
+                XrMenuRules.PalmSlot.Settings, XrMenuRules.PalmSlot.Mute, XrMenuRules.PalmSlot.HostDim,
+                XrMenuRules.PalmSlot.HandControl, XrMenuRules.PalmSlot.Share,
+            };
+            for (var i = 0; i < order.Length; i++)
+            {
+                var a = XrMenuRules.PalmSlotOffset(order[i]);
+                var b = XrMenuRules.PalmSlotOffset(order[(i + 1) % order.Length]);
+                Assert.That(Vector2.Distance(a, b), Is.EqualTo(XrMenuRules.PalmButtonSpacingMeters).Within(1e-5f));
+            }
+        }
+
+        [Test]
+        public void SettingsAndMuteMirrorAtTheSameHeight()
+        {
+            var settings = XrMenuRules.PalmSlotOffset(XrMenuRules.PalmSlot.Settings);
+            var mute = XrMenuRules.PalmSlotOffset(XrMenuRules.PalmSlot.Mute);
+            Assert.That(settings.x, Is.LessThan(0f));
+            Assert.That(mute.x, Is.EqualTo(-settings.x).Within(1e-6f));
+            Assert.That(mute.y, Is.EqualTo(settings.y).Within(1e-6f));
+            Assert.That(settings.y, Is.GreaterThan(XrMenuRules.PalmRingLiftMeters));
+        }
+
+        [Test]
+        public void HandControlIsStraightBelowTheCentre()
+        {
+            var offset = XrMenuRules.PalmSlotOffset(XrMenuRules.PalmSlot.HandControl);
+            Assert.That(offset.x, Is.EqualTo(0f).Within(1e-6f));
+            Assert.That(offset.y, Is.LessThan(XrMenuRules.PalmRingLiftMeters));
+        }
+
+        [Test]
+        public void TheRingIsCentredAboveTheReferencePoint()
+        {
+            var sum = Vector2.zero;
+            for (var i = 0; i < XrMenuRules.PalmSlotCount; i++) sum += XrMenuRules.PalmSlotOffset((XrMenuRules.PalmSlot)i);
+            var mean = sum / XrMenuRules.PalmSlotCount;
+            Assert.That(mean.x, Is.EqualTo(0f).Within(1e-5f));
+            Assert.That(mean.y, Is.EqualTo(XrMenuRules.PalmRingLiftMeters).Within(1e-5f));
+        }
+
+        [Test]
+        public void ShareAndHostDimMirrorBelowTheTopPair()
+        {
+            var share = XrMenuRules.PalmSlotOffset(XrMenuRules.PalmSlot.Share);
+            var hostDim = XrMenuRules.PalmSlotOffset(XrMenuRules.PalmSlot.HostDim);
+            Assert.That(share.x, Is.LessThan(0f));
+            Assert.That(hostDim.x, Is.EqualTo(-share.x).Within(1e-6f));
+            Assert.That(hostDim.y, Is.EqualTo(share.y).Within(1e-6f));
+            Assert.That(share.y, Is.LessThan(XrMenuRules.PalmSlotOffset(XrMenuRules.PalmSlot.Settings).y));
+        }
+
+        [Test]
+        public void PalmHitSpheresOfNeighboursDoNotOverlap()
+        {
+            Assert.That(XrMenuRules.PalmHitRadius * 2f, Is.LessThanOrEqualTo(XrMenuRules.PalmButtonSpacingMeters + 1e-6f));
+        }
+
+        [Test]
+        public void PalmInViewAtTheCentreAndNearTheSides()
+        {
+            Assert.That(XrMenuRules.IsPalmInView(false, 0f, 0f), Is.True);
+            Assert.That(XrMenuRules.IsPalmInView(false, 20f, 0f), Is.True);
+            Assert.That(XrMenuRules.IsPalmInView(false, XrMenuRules.PalmViewEnterYawDegrees + 1f, 0f), Is.False);
+        }
+
+        [Test]
+        public void PalmInViewIsStricterVerticallyAndKeepsHysteresis()
+        {
+            Assert.That(XrMenuRules.IsPalmInView(false, 0f, 15f), Is.False);
+            Assert.That(XrMenuRules.IsPalmInView(true, 0f, 15f), Is.True);
+            Assert.That(XrMenuRules.IsPalmInView(true, 0f, 20f), Is.False);
+        }
+
+        [Test]
+        public void PalmInViewIsAnEllipseNotABox()
+        {
+            // 縦横それぞれの半軸の内側でも、斜めでは楕円の外になる
+            Assert.That(XrMenuRules.IsPalmInView(false, 20f, 9f), Is.False);
+            Assert.That(XrMenuRules.IsPalmInView(false, 15f, 6f), Is.True);
+        }
+
+        [Test]
+        public void ViewRadiusIsOneAtTheEdge()
+        {
+            Assert.That(XrMenuRules.ViewRadius(false, XrMenuRules.PalmViewEnterYawDegrees, 0f), Is.EqualTo(1f).Within(1e-5f));
+            Assert.That(XrMenuRules.ViewRadius(true, 0f, XrMenuRules.PalmViewExitPitchDegrees), Is.EqualTo(1f).Within(1e-5f));
+        }
+
+        [Test]
+        public void PalmOpensBelowTheEnterCurlAndClosesAboveTheExitCurl()
+        {
+            Assert.That(XrMenuRules.IsPalmOpen(false, XrMenuRules.PalmOpenEnterCurl - 0.01f), Is.True);
+            Assert.That(XrMenuRules.IsPalmOpen(false, XrMenuRules.PalmOpenEnterCurl + 0.01f), Is.False);
+            var between = (XrMenuRules.PalmOpenEnterCurl + XrMenuRules.PalmOpenExitCurl) / 2f;
+            Assert.That(XrMenuRules.IsPalmOpen(true, between), Is.True);
+            Assert.That(XrMenuRules.IsPalmOpen(false, between), Is.False);
+            Assert.That(XrMenuRules.IsPalmOpen(true, XrMenuRules.PalmOpenExitCurl + 0.01f), Is.False);
+        }
+
+        [Test]
+        public void AnchorIsNoneWhenNeitherHandPasses()
+        {
+            Assert.That(XrMenuRules.PalmAnchorHand(-1, false, 0.1f, false, 0.2f), Is.EqualTo(-1));
+        }
+
+        [Test]
+        public void AnchorIsTheOnlyPassingHand()
+        {
+            Assert.That(XrMenuRules.PalmAnchorHand(1, true, 0.9f, false, 0.1f), Is.EqualTo(0));
+            Assert.That(XrMenuRules.PalmAnchorHand(0, false, 0.1f, true, 0.9f), Is.EqualTo(1));
+        }
+
+        [Test]
+        public void AnchorIsTheSmallerRadiusWhenBothPassWithoutAPreviousHand()
+        {
+            Assert.That(XrMenuRules.PalmAnchorHand(-1, true, 0.2f, true, 0.5f), Is.EqualTo(0));
+            Assert.That(XrMenuRules.PalmAnchorHand(-1, true, 0.5f, true, 0.2f), Is.EqualTo(1));
+        }
+
+        [Test]
+        public void AnchorKeepsThePreviousHandWhenBothPass()
+        {
+            Assert.That(XrMenuRules.PalmAnchorHand(1, true, 0.2f, true, 0.5f), Is.EqualTo(1));
+            Assert.That(XrMenuRules.PalmAnchorHand(0, true, 0.5f, true, 0.2f), Is.EqualTo(0));
+        }
+
+        [Test]
+        public void AnchorMovesToTheOtherHandWhenThePreviousOneNoLongerPasses()
+        {
+            Assert.That(XrMenuRules.PalmAnchorHand(0, false, 0.1f, true, 0.9f), Is.EqualTo(1));
         }
     }
 }

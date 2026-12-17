@@ -134,6 +134,13 @@ Package Manager.
       Copyright (c) James Newton-King, licensed under the MIT License.
       Used as redistributed by Unity, unmodified.
 
+  - Material Symbols (Rounded, weight 500)
+      Copyright Google LLC, licensed under the Apache License, Version 2.0.
+      https://github.com/google/material-design-icons
+      Used for the XR palm menu buttons in
+      `chatter-mascot/Assets/ChatterMascot/Resources/` (the settings, volume,
+      screen share, backlight and hand gesture icons), rendered to white PNGs.
+
 Unity itself and the packages Unity provides (URP / Input System / Test
 Framework and so on) are governed by the Unity Software License.
 

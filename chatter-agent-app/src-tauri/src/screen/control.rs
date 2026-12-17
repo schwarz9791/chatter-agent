@@ -392,10 +392,12 @@ fn vk_text(code: u16) -> String {
     mac_key(code).map_or_else(|| "none".into(), |vk| format!("0x{vk:02X}"))
 }
 
-/// 板 `stream` に Mac のカーソルを描くか。操作中の板があればそこだけ。
+/// 板 `stream` に Mac のカーソルを描くか。端末のポインタが板の中身を指している間は、
+/// 端末が自分で矢印を描くので、遅れて動く映像のカーソルと重ならないよう全部に描かない。
+/// 指していないときは、操作中の板があればそこだけ。
 /// まだ操作していない・その板の共有が終わっているときは全部に描く。
-fn shows_cursor(active: Option<u32>, live: &[u32], stream: u32) -> bool {
-    active.is_none_or(|a| a == stream || !live.contains(&a))
+fn shows_cursor(inside: bool, active: Option<u32>, live: &[u32], stream: u32) -> bool {
+    !inside && active.is_none_or(|a| a == stream || !live.contains(&a))
 }
 
 /// OS の修飾状態のうち、Session が持っていないもの（デバイス非依存のビット）。
@@ -490,6 +492,11 @@ const BUTTONS: [(u8, Button); 2] = [(LEFT, Button::Left), (RIGHT, Button::Right)
 impl Session {
     pub fn leave(&mut self) {
         self.inside = false;
+    }
+
+    /// カーソルの描き分けを決める状態（最後の板, 指している間か）。
+    pub fn cursor_state(&self) -> (Option<u32>, bool) {
+        (self.stream, self.inside)
     }
 
     /// `stream` から離れた。今ポインタが居る番号でなければ、既に離れているので何もしない。
@@ -1046,7 +1053,9 @@ impl Hub {
             return;
         };
         if input == Input::Leave {
+            let before = session.cursor_state();
             session.leave_stream(stream);
+            self.sync_if_changed(before, session);
             return;
         }
         // 修飾キーの押されたままを追うための診断。打った文字は残さないので、修飾キーだけ。
@@ -1161,16 +1170,14 @@ impl Hub {
         }
         let flags = session.flags();
         // 別の板へ移ったら、前の板で押されたままのボタンを離してから、新しい板の最初のポインタとして扱う
+        let before = session.cursor_state();
         if matches!(input, Input::Pointer(_) | Input::Scroll(_)) {
-            let previous = session.stream;
             if let Some((at, actions)) = session.enter(stream) {
                 for action in actions {
                     post_action(action, at, flags);
                 }
             }
-            if previous != Some(stream) {
-                self.sync_cursors(Some(stream));
-            }
+            self.sync_if_changed(before, session);
         }
         match input {
             Input::Pointer(p) => {
@@ -1192,6 +1199,7 @@ impl Hub {
                     return;
                 }
                 let plan = session.pointer(buttons, at, now, double_click_interval());
+                self.sync_if_changed(before, session);
                 let pressing = plan.actions.iter().any(|a| matches!(a, Action::Down(..)));
                 if pressing {
                     self.log_stray_modifiers(flags);
@@ -1235,24 +1243,41 @@ impl Hub {
         control.session = None;
         self.log_modifier_release(reason, &released);
         // 操作している板が無くなるので、全部の板に描く
-        self.sync_cursors(None);
+        self.sync_cursors(None, false);
     }
 
     /// 共有が増減したあとに、カーソルを描く板を決め直す。`control` を持ったまま同期するので、`control` も `shares` も持たずに呼ぶ。
     pub(super) fn refresh_cursors(&self) {
         let control = lock(&self.control);
-        self.sync_cursors(control.session.as_ref().and_then(|(_, s)| s.stream));
+        let (active, inside) = control
+            .session
+            .as_ref()
+            .map_or((None, false), |(_, s)| s.cursor_state());
+        self.sync_cursors(active, inside);
+    }
+
+    /// 描き分けの状態が変わったときだけ同期する。ポインタのたびに `shares` を取らないため。
+    fn sync_if_changed(&self, before: (Option<u32>, bool), session: &Session) {
+        let now = session.cursor_state();
+        if now != before {
+            self.sync_cursors(now.0, now.1);
+        }
     }
 
     /// 板ごとにカーソルを描くかを反映する。変わる板だけが設定を更新する。
     /// ★ ロックの順は `control` → `shares`。`shares` を持ったまま呼ばないこと。
-    fn sync_cursors(&self, active: Option<u32>) {
+    fn sync_cursors(&self, active: Option<u32>, inside: bool) {
         let targets: Vec<_> = {
             let shares = lock(&self.shares);
             let live: Vec<u32> = shares.iter().map(|s| s.stream).collect();
             shares
                 .iter()
-                .map(|s| (s.capture.clone(), shows_cursor(active, &live, s.stream)))
+                .map(|s| {
+                    (
+                        s.capture.clone(),
+                        shows_cursor(inside, active, &live, s.stream),
+                    )
+                })
                 .collect()
         };
         for (capture, on) in targets {
@@ -1390,12 +1415,30 @@ mod tests {
     #[test]
     fn cursor_goes_only_to_the_active_stream() {
         let live = [1, 2, 3];
-        assert!(live.iter().all(|&s| shows_cursor(None, &live, s)));
-        assert!(shows_cursor(Some(2), &live, 2));
-        assert!(!shows_cursor(Some(2), &live, 1));
-        assert!(!shows_cursor(Some(2), &live, 3));
+        assert!(live.iter().all(|&s| shows_cursor(false, None, &live, s)));
+        assert!(shows_cursor(false, Some(2), &live, 2));
+        assert!(!shows_cursor(false, Some(2), &live, 1));
+        assert!(!shows_cursor(false, Some(2), &live, 3));
         // 操作していた板の共有が終わったら、全部に描く
-        assert!(live.iter().all(|&s| shows_cursor(Some(9), &live, s)));
+        assert!(live.iter().all(|&s| shows_cursor(false, Some(9), &live, s)));
+    }
+
+    #[test]
+    fn cursor_hides_everywhere_while_pointing() {
+        let live = [1, 2, 3];
+        for active in [None, Some(2), Some(9)] {
+            assert!(live.iter().all(|&s| !shows_cursor(true, active, &live, s)));
+        }
+    }
+
+    #[test]
+    fn leaving_restores_the_cursor_state() {
+        let mut s = Session::default();
+        s.enter(2);
+        s.pointer(0, (1.0, 1.0), Instant::now(), Duration::ZERO);
+        assert_eq!(s.cursor_state(), (Some(2), true));
+        s.leave_stream(2);
+        assert_eq!(s.cursor_state(), (Some(2), false));
     }
 
     #[test]

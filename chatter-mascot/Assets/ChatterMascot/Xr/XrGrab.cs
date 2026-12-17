@@ -441,14 +441,19 @@ namespace ChatterMascot.Xr
                              aim.Target == AimTarget.WalkHandle ||
                              aim.Target == AimTarget.PlaneOffset ||
                              (aim.Target == AimTarget.Model && !aim.WalksInstead));
-            // ★ 板の中身で Mac を操作している間は、映像に映る Mac のカーソルだけを見せる（2 つ重ねると指す先が分からない）。
-            //   Mac が操作を受け付けているかは分からないので見ない。構えた合図と、板やスライダーを動かしている間は出す
-            var operatingMac = !armed && !holdingSlider &&
+            // ★ 板の中身で Mac を操作している間は、円ではなく先端が指す先に来る矢印を出す（映像の Mac のカーソルは
+            //   消えているので、指す先は矢印だけが示す）。押している間は塗りが緑、構えた間は橙。
+            //   Mac が操作を受け付けているかは分からないので見ない。板やスライダーを動かしている間は円
+            var operatingMac = !holdingSlider &&
                                aim.Target == AimTarget.Board && aim.BoardPart == BoardPart.Body &&
                                (_grabbedHand == null || (_grabbed == Grabbed.BoardBody && aim.Board == _heldBoard)) && MayControlScreen(hand);
             if (operatingMac)
             {
-                _cursor.Hide();
+                var pressed = _grabbedHand != null && _grabbed == Grabbed.BoardBody;
+                aim.Board.TryGetPose(out _, out var boardRotation);
+                _cursor.ShowArrow(aim.Point, camera, boardRotation,
+                    armed ? XrCursorView.Look.Armed : pressed ? XrCursorView.Look.Pressed : XrCursorView.Look.Point,
+                    hand.Down);
                 return;
             }
             var look = armed ? XrCursorView.Look.Armed : grabbable ? XrCursorView.Look.Grab : XrCursorView.Look.Point;

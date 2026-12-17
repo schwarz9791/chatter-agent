@@ -80,7 +80,8 @@ namespace ChatterMascot.Xr
 
         /// <summary>
         /// 代表の入力は、最近触ったマウス、なければ追跡されている右手＞左手の順に選ぶ
-        /// （<see cref="AimHand"/>）。<see cref="TryGetAimRay"/> が読む代表レイと、<see cref="Update"/>
+        /// （<see cref="AimHand"/>）。手のひらのボタンを出している間は、その手を最後に回して
+        /// もう片方の手でボタンを指せるようにする。<see cref="TryGetAimRay"/> が読む代表レイと、<see cref="Update"/>
         /// が手を回す順（＝設定パネルのホバーの先勝ち）は、どちらも代表を先頭にして揃える。
         ///
         /// ★ <b>触っていないマウスを手より先にしない。</b> 端末のタッチパッドがマウスとして、触っていなくても
@@ -288,6 +289,7 @@ namespace ChatterMascot.Xr
 
         /// <summary>
         /// 代表の手。最近触ったマウスが追跡されていればそれ、なければ追跡されている右手＞左手。
+        /// 手のひらのボタンを出している間は、その手を最後にする（他に追跡されている手が無いときだけ選ぶ）。
         /// どれも追跡されていなければ null。マウスは、しばらく動かしも押しも回しもしていなければ
         /// 追跡されていないものとして扱う（→ <see cref="XrMouseActivity"/>）。
         /// </summary>
@@ -295,12 +297,15 @@ namespace ChatterMascot.Xr
         {
             if (Mouse.IsTracked.IsPressed() && !_mouseActivity.IsIdle(Time.unscaledTimeAsDouble)) return Mouse;
 
+            // _hands[1] = 左手、_hands[2] = 右手
+            var palm = _settings != null ? _settings.PalmMenuHand : -1;
+            var palmIndex = palm < 0 ? -1 : palm + 1;
             for (var i = _hands.Length - 1; i > 0; i--)
             {
-                if (_hands[i].IsTracked.IsPressed()) return _hands[i];
+                if (i != palmIndex && _hands[i].IsTracked.IsPressed()) return _hands[i];
             }
 
-            return null;
+            return palmIndex > 0 && _hands[palmIndex].IsTracked.IsPressed() ? _hands[palmIndex] : null;
         }
 
         /// <summary>マウス（<see cref="_hands"/> の先頭）。</summary>

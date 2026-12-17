@@ -7,8 +7,9 @@ namespace ChatterMascot.Xr
     /// 置き方（大きさ・頭上の高さ・当たり判定の半径）。<b>純粋関数。</b>
     ///
     /// ★ <b>当たったかどうかの判定はここに無い。</b> レイが何に当たったか・関節姿勢が取れているかは
-    ///   呼び出し側（<c>XrSettingsBridge</c> / <c>XrHandTracking</c>）が決め、時刻や向きの内積
-    ///   だけをここへ渡す。ここは経過時間の算数・内積のヒステリシス・表示身長からの寸法だけを持つ。
+    ///   呼び出し側（<c>XrSettingsBridge</c> / <c>XrHandTracking</c>）が決め、時刻・角度・指の曲がり・
+    ///   どちらの手が通ったかだけをここへ渡す。ここは判定のしきい値とヒステリシス、手の選び方、
+    ///   ボタンの配置、表示身長からの寸法だけを持つ。
     /// </summary>
     public static class XrMenuRules
     {
@@ -214,6 +215,20 @@ namespace ChatterMascot.Xr
         /// ★ 歯車より小さくする。5 つを輪にすると、歯車と同じ大きさでは手のひらから大きくはみ出す。
         /// </summary>
         public const float PalmButtonWorldSizeMeters = 0.028f;
+
+        /// <summary>
+        /// 手のひらのメニューを載せる手（0 = 左、1 = 右）。どちらも通っていなければ -1。
+        /// 両手が通っているときは前フレームの手を保ち、無ければ正面に近い方を取る——両手が並んだときに
+        /// 輪が左右へ跳ばないようにする。
+        /// </summary>
+        public static int PalmAnchorHand(int previous, bool leftPasses, float leftRadius, bool rightPasses, float rightRadius)
+        {
+            if (!leftPasses && !rightPasses) return -1;
+            if (!rightPasses) return 0;
+            if (!leftPasses) return 1;
+            if (previous == 0 || previous == 1) return previous;
+            return leftRadius <= rightRadius ? 0 : 1;
+        }
 
         /// <summary>呼び出し口の当たり判定の半径（m）。見た目より大きく取る。既定値。</summary>
         public const float InvokerHitRadiusMeters = 0.05f;

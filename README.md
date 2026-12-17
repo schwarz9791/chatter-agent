@@ -132,7 +132,7 @@ By default the server listens on `127.0.0.1` only, which the Aura can't reach. A
 2. Choose "Pair with Android…" in ChatterAgent's menu. A 4-digit PIN appears. It is valid for 5 minutes and allows 5 wrong tries. If it expires or you get it wrong 5 times, press "Get a new PIN" in the window.
 3. On the Aura, open the settings panel. It floats in front of you. There are two ways to open it:
    - Pinch the character and let go. A gear appears above the head for a short while. Pinch the gear.
-   - Turn your palm toward your head. A button appears over your palm. Pinch it with your other hand.
+   - Hold up an open hand, palm toward your head, and bring it to the center of your view. A ring of buttons appears just above your palm; point your other hand at the settings button (top left) and pinch.
 4. In the panel, press "Pair…" under "Connection", enter the PIN, and press "Pair".
 
 On success the token is saved on the Aura and it connects right away. You don't need to restart anything. The Aura finds the Mac over mDNS.

@@ -18,8 +18,8 @@ namespace ChatterMascot.Xr
     /// <c>switch</c> で振り分ける。
     ///
     /// ★ <b>呼び出し口（頭上の歯車 / 手のひらのボタン）もここが持つ。</b> 手のひらのボタンは
-    ///   <see cref="XrHandTracking"/>（唯一の関節読み取り口）が手のひらを自分へ向けたと判定した
-    ///   間だけ、歯車はキャラクターをつまんだ・離した後の一定時間だけ出す（<see cref="XrMenuRules"/>）。
+    ///   <see cref="XrHandTracking"/>（唯一の関節読み取り口）が 3 つの判定（向き・視野の中央・指の開き、
+    ///   <see cref="XrHandTracking.PalmRaised"/>）を通した間だけ、歯車はキャラクターをつまんだ・離した後の一定時間だけ出す（<see cref="XrMenuRules"/>）。
     ///   何に当たっているかは <see cref="Pick"/>、押すのは <see cref="Press"/>（pinch の入りだけを見る）——入力そのものの
     ///   読み取りは <see cref="XrGrab"/> に一本化したまま、ここはレイと関節姿勢を受け取って判定するだけ。
     ///   レイが指しているボタンの背には、灰色の円を出す（<see cref="HoverInvoker"/>）。
@@ -62,8 +62,6 @@ namespace ChatterMascot.Xr
         private GameObject _gear;
         private SphereCollider _gearCollider;
         private readonly PalmButton[] _palm = new PalmButton[XrMenuRules.PalmSlotCount];
-        private readonly bool[] _palmShown = new bool[XrMenuRules.PalmSlotCount];
-        private readonly Vector3[] _palmCenters = new Vector3[XrMenuRules.PalmSlotCount];
 
         private Image _gearHover;
 
@@ -453,8 +451,8 @@ namespace ChatterMascot.Xr
         ///
         /// ★ <b>パネルが開いている間は、パネルの外を指していても手のひらボタンと歯車は見ない。</b>
         /// ★ <b>手のひらボタンを出している手自身でも区別しない。</b> レイの始点がボタンの近くにあれば
-        ///   当たり判定に含める（<see cref="HitsButton"/>）ので、その手自身でボタンの近くを
-        ///   つまんでも開く——害がないので、開く手を特別扱いしない。
+        ///   当たり判定に含める（<see cref="HitsButton"/>）が、ボタンを載せた手のレイの始点が
+        ///   ボタンの当たり球に入ることはまずないので、手の区別はしない。
         ///
         /// <paramref name="gearMaxDistance"/> より奥の歯車は対象にしない。手前の板に隠れて見えないものを
         /// 押させないための上限で、パネルと手のひらのボタンには効かせない。
@@ -518,7 +516,7 @@ namespace ChatterMascot.Xr
         }
 
         /// <summary>
-        /// 手のひらのボタンを押す。pinch も指先の接触もここを通る。
+        /// 手のひらのボタンを押す。pinch はここを通る。
         ///
         /// ★ 切り替えは <see cref="HandleSetting"/> に通し、設定パネルの行と同じ結果にする。
         /// </summary>
@@ -1097,6 +1095,9 @@ namespace ChatterMascot.Xr
             Debug.Log($"[Mascot] XR: invoker → {InvokerModeLabel(mode)}");
         }
 
+        /// <summary>手のひらのボタンを載せている手（0 = 左、1 = 右）。ボタンを出していなければ -1。</summary>
+        internal int PalmMenuHand => _invokerMode == InvokerMode.Palm ? _hands.PalmHand : -1;
+
         /// <summary>
         /// 手のひらのボタンを出す・置く・絵を合わせる。
         ///
@@ -1109,11 +1110,6 @@ namespace ChatterMascot.Xr
             var link = _screens != null && _screens.enabled ? _screens.Link : ShareLink.Disconnected;
             var hostDim = link != ShareLink.Disconnected ? _screens.HostDim : null;
             var connected = link != ShareLink.Disconnected;
-            _palmShown[(int)XrMenuRules.PalmSlot.Settings] = true;
-            _palmShown[(int)XrMenuRules.PalmSlot.Mute] = true;
-            _palmShown[(int)XrMenuRules.PalmSlot.Share] = connected;
-            _palmShown[(int)XrMenuRules.PalmSlot.HandControl] = connected;
-            _palmShown[(int)XrMenuRules.PalmSlot.HostDim] = hostDim.HasValue;
 
             var rotation = _hands.ButtonRotation;
             var host = MascotSettingsHost.Instance;
@@ -1121,12 +1117,19 @@ namespace ChatterMascot.Xr
             for (var i = 0; i < _palm.Length; i++)
             {
                 var slot = (XrMenuRules.PalmSlot)i;
-                var offset = XrMenuRules.PalmSlotOffset(slot);
-                _palmCenters[i] = _hands.ButtonPosition + rotation * new Vector3(offset.x, offset.y, 0f);
-                _palm[i].Go.SetActive(_palmShown[i]);
-                if (!_palmShown[i]) continue;
+                var shown = slot switch
+                {
+                    XrMenuRules.PalmSlot.Share => connected,
+                    XrMenuRules.PalmSlot.HandControl => connected,
+                    XrMenuRules.PalmSlot.HostDim => hostDim.HasValue,
+                    _ => true,
+                };
+                _palm[i].Go.SetActive(shown);
+                if (!shown) continue;
 
-                _palm[i].Go.transform.SetPositionAndRotation(_palmCenters[i], rotation);
+                var offset = XrMenuRules.PalmSlotOffset(slot);
+                var center = _hands.ButtonPosition + rotation * new Vector3(offset.x, offset.y, 0f);
+                _palm[i].Go.transform.SetPositionAndRotation(center, rotation);
                 SetIcon(_palm[i], PalmIcon(slot, current, link, hostDim));
             }
         }

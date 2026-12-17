@@ -66,7 +66,10 @@ namespace ChatterMascot.Xr
         /// 開いた手のひらを自分（頭）へ向け、かつそれを見ているか。向き・視線・開き具合の
         /// 3 つの判定が全部通っている手が 1 つでもあること。
         /// </summary>
-        public bool PalmRaised { get; private set; }
+        public bool PalmRaised => PalmHand >= 0;
+
+        /// <summary>ボタンを載せている手（0 = 左、1 = 右）。<see cref="PalmRaised"/> でなければ -1。</summary>
+        public int PalmHand { get; private set; } = -1;
 
         /// <summary>手のひらボタンのワールド位置。<see cref="PalmRaised"/> のときだけ意味を持つ。</summary>
         public Vector3 ButtonPosition { get; private set; }
@@ -104,41 +107,38 @@ namespace ChatterMascot.Xr
             // ★ 見失いは手ごとに見る。もう片方の手が見えているだけで、消えた手の
             //   判定が残り続けないようにする
             var available = false;
-            var anchor = -1;
             for (var i = 0; i < _facing.Length; i++)
             {
-                if (!XrMenuRules.HandTrackingAvailable(now, _lastJointTrackedAt[i]))
+                if (XrMenuRules.HandTrackingAvailable(now, _lastJointTrackedAt[i]))
                 {
-                    _facing[i] = false;
-                    _inView[i] = false;
-                    _open[i] = false;
+                    available = true;
                     continue;
                 }
-                available = true;
-                if (!(_facing[i] && _inView[i] && _open[i])) continue;
-                // ★ 両手が通ったら、より正面で見ている方にボタンを載せる
-                if (anchor < 0 || _viewRadius[i] < _viewRadius[anchor]) anchor = i;
+                _facing[i] = false;
+                _inView[i] = false;
+                _open[i] = false;
             }
+            // ★ 両手が通ったら前フレームの手を保ち、無ければより正面で見ている方にボタンを載せる
+            var anchor = XrMenuRules.PalmAnchorHand(PalmHand, Passes(0), _viewRadius[0], Passes(1), _viewRadius[1]);
             if (available != TrackingAvailable)
             {
                 Debug.Log($"[Mascot] XR: hand joints → {(available ? "available" : "unavailable")}");
             }
             TrackingAvailable = available;
-            LogRaisedTransition(anchor);
-            PalmRaised = anchor >= 0;
+            LogRaisedTransition(anchor, now);
+            PalmHand = anchor;
 
             if (anchor >= 0)
             {
                 ButtonPosition = _buttonPosition[anchor];
                 ButtonRotation = _buttonRotation[anchor];
             }
-            _lastAnchor = anchor >= 0 ? anchor : _lastAnchor;
         }
 
-        private int _lastAnchor;
+        private bool Passes(int index) => _facing[index] && _inView[index] && _open[index];
 
         /// <summary>出す・下ろすの切り替わりだけログに出す。閾値を実機のログから詰められるように。</summary>
-        private void LogRaisedTransition(int anchor)
+        private void LogRaisedTransition(int anchor, double now)
         {
             var raised = anchor >= 0;
             if (raised == PalmRaised) return;
@@ -147,8 +147,14 @@ namespace ChatterMascot.Xr
                 Debug.Log($"[Mascot] XR: palm raised hand={HandLabel(anchor)} yaw={_yaw[anchor]:F1} pitch={_pitch[anchor]:F1}");
                 return;
             }
-            var i = _lastAnchor;
-            Debug.Log($"[Mascot] XR: palm lowered hand={HandLabel(i)} facing={(_facing[i] ? 1 : 0)} inView={(_inView[i] ? 1 : 0)} " +
+            // ★ 呼ぶのは PalmHand を更新する前なので、下ろす直前まで載せていた手を指す
+            var i = PalmHand;
+            if (!XrMenuRules.HandTrackingAvailable(now, _lastJointTrackedAt[i]))
+            {
+                Debug.Log($"[Mascot] XR: palm lowered hand={HandLabel(i)} reason=lost");
+                return;
+            }
+            Debug.Log($"[Mascot] XR: palm lowered hand={HandLabel(i)} reason=gates facing={(_facing[i] ? 1 : 0)} inView={(_inView[i] ? 1 : 0)} " +
                       $"open={(_open[i] ? 1 : 0)} yaw={_yaw[i]:F1} pitch={_pitch[i]:F1}");
         }
 
@@ -176,6 +182,8 @@ namespace ChatterMascot.Xr
             }
             else
             {
+                _yaw[index] = float.NaN;
+                _pitch[index] = float.NaN;
                 _inView[index] = false;
                 _viewRadius[index] = float.PositiveInfinity;
             }

@@ -308,5 +308,38 @@ namespace ChatterMascot.Tests
             Assert.That(XrMenuRules.IsPalmOpen(false, between), Is.False);
             Assert.That(XrMenuRules.IsPalmOpen(true, XrMenuRules.PalmOpenExitCurl + 0.01f), Is.False);
         }
+
+        [Test]
+        public void AnchorIsNoneWhenNeitherHandPasses()
+        {
+            Assert.That(XrMenuRules.PalmAnchorHand(-1, false, 0.1f, false, 0.2f), Is.EqualTo(-1));
+        }
+
+        [Test]
+        public void AnchorIsTheOnlyPassingHand()
+        {
+            Assert.That(XrMenuRules.PalmAnchorHand(1, true, 0.9f, false, 0.1f), Is.EqualTo(0));
+            Assert.That(XrMenuRules.PalmAnchorHand(0, false, 0.1f, true, 0.9f), Is.EqualTo(1));
+        }
+
+        [Test]
+        public void AnchorIsTheSmallerRadiusWhenBothPassWithoutAPreviousHand()
+        {
+            Assert.That(XrMenuRules.PalmAnchorHand(-1, true, 0.2f, true, 0.5f), Is.EqualTo(0));
+            Assert.That(XrMenuRules.PalmAnchorHand(-1, true, 0.5f, true, 0.2f), Is.EqualTo(1));
+        }
+
+        [Test]
+        public void AnchorKeepsThePreviousHandWhenBothPass()
+        {
+            Assert.That(XrMenuRules.PalmAnchorHand(1, true, 0.2f, true, 0.5f), Is.EqualTo(1));
+            Assert.That(XrMenuRules.PalmAnchorHand(0, true, 0.5f, true, 0.2f), Is.EqualTo(0));
+        }
+
+        [Test]
+        public void AnchorMovesToTheOtherHandWhenThePreviousOneNoLongerPasses()
+        {
+            Assert.That(XrMenuRules.PalmAnchorHand(0, false, 0.1f, true, 0.9f), Is.EqualTo(1));
+        }
     }
 }

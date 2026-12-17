@@ -2,16 +2,18 @@ using Unity.XR.CoreUtils;
 using UnityEngine;
 using UnityEngine.Android;
 using UnityEngine.XR.Hands;
+using UnityEngine.XR.Hands.Gestures;
 using UnityEngine.XR.Hands.OpenXR;
 
 namespace ChatterMascot.Xr
 {
     /// <summary>
     /// <c>XRHandSubsystem</c> から手の関節姿勢を読む唯一の場所。<see cref="XrSettingsBridge"/> が
-    /// 毎フレーム <see cref="Tick"/> を呼び、手のひらを自分（頭）へ向けたかどうかを判定する。
+    /// 毎フレーム <see cref="Tick"/> を呼び、開いた手のひらを自分が見ているかどうかを判定する。
     ///
-    /// ★ <b>つまみ判定にはここを使わない。</b> <see cref="XrGrab"/> が読む aim レイ・pinchValue の
-    ///   ままにする——ここが読むのは手のひらの向きだけ。
+    /// ★ <b>つまみ判定・押す操作にはここを使わない。</b> <see cref="XrGrab"/> が読む aim レイ・pinchValue の
+    ///   ままにする——ここが読むのは、手のひらのメニューを出すかどうかを決める手のひらの向き・
+    ///   視野との位置関係・指の開き具合だけ。
     ///
     /// ★ <b>subsystem は許可が下りるまで走らせない。</b> <c>HandTracking.
     ///   automaticallyInitializeSubsystem</c> を <c>SubsystemRegistration</c> の時点で false にし、
@@ -33,6 +35,12 @@ namespace ChatterMascot.Xr
         /// <summary>手のひらボタンを、手のひらから頭側へ離す距離（メートル）。既定値。</summary>
         private const float ButtonOffsetMeters = 0.06f;
 
+        /// <summary>指の曲がり具合を見る指（親指は除く）。</summary>
+        private static readonly XRHandFingerID[] CurlFingers =
+        {
+            XRHandFingerID.Index, XRHandFingerID.Middle, XRHandFingerID.Ring, XRHandFingerID.Little,
+        };
+
         /// <summary>許可の確認を間引く間隔（秒）。既定値。</summary>
         private const double PermissionCheckIntervalSeconds = 1.0;
 
@@ -40,17 +48,27 @@ namespace ChatterMascot.Xr
 
         /// <summary>次に許可を確認してよい時刻。<see cref="EnsureSubsystem"/> が進める。</summary>
         private double _nextPermissionCheckAt = double.NegativeInfinity;
-        /// <summary>左右それぞれの「手のひらを自分に向けているか」（ヒステリシスの状態）。</summary>
+        // ★ 左右それぞれ、3 つの判定ごとにヒステリシスの状態を持つ（向き・視線・開き具合）
         private readonly bool[] _facing = new bool[2];
+        private readonly bool[] _inView = new bool[2];
+        private readonly bool[] _open = new bool[2];
+        private readonly float[] _viewRadius = new float[2];
+        private readonly float[] _yaw = new float[2];
+        private readonly float[] _pitch = new float[2];
+        private readonly Vector3[] _buttonPosition = new Vector3[2];
+        private readonly Quaternion[] _buttonRotation = new Quaternion[2];
         private readonly double[] _lastJointTrackedAt = { double.NegativeInfinity, double.NegativeInfinity };
 
         /// <summary>手のひらの向きの判定に使える状態か（<see cref="XrMenuRules.HandTrackingAvailable"/>）。</summary>
         public bool TrackingAvailable { get; private set; }
 
-        /// <summary>手のひらを自分（頭）へ向けているか。</summary>
-        public bool PalmFacingSelf { get; private set; }
+        /// <summary>
+        /// 開いた手のひらを自分（頭）へ向け、かつそれを見ているか。向き・視線・開き具合の
+        /// 3 つの判定が全部通っている手が 1 つでもあること。
+        /// </summary>
+        public bool PalmRaised { get; private set; }
 
-        /// <summary>手のひらボタンのワールド位置。<see cref="PalmFacingSelf"/> のときだけ意味を持つ。</summary>
+        /// <summary>手のひらボタンのワールド位置。<see cref="PalmRaised"/> のときだけ意味を持つ。</summary>
         public Vector3 ButtonPosition { get; private set; }
 
         /// <summary>手のひらボタンのワールド回転。</summary>
@@ -84,22 +102,57 @@ namespace ChatterMascot.Xr
             }
 
             // ★ 見失いは手ごとに見る。もう片方の手が見えているだけで、消えた手の
-            //   「向けている」が残り続けないようにする
+            //   判定が残り続けないようにする
             var available = false;
-            var facing = false;
+            var anchor = -1;
             for (var i = 0; i < _facing.Length; i++)
             {
-                if (!XrMenuRules.HandTrackingAvailable(now, _lastJointTrackedAt[i])) _facing[i] = false;
-                else available = true;
-                facing |= _facing[i];
+                if (!XrMenuRules.HandTrackingAvailable(now, _lastJointTrackedAt[i]))
+                {
+                    _facing[i] = false;
+                    _inView[i] = false;
+                    _open[i] = false;
+                    continue;
+                }
+                available = true;
+                if (!(_facing[i] && _inView[i] && _open[i])) continue;
+                // ★ 両手が通ったら、より正面で見ている方にボタンを載せる
+                if (anchor < 0 || _viewRadius[i] < _viewRadius[anchor]) anchor = i;
             }
             if (available != TrackingAvailable)
             {
                 Debug.Log($"[Mascot] XR: hand joints → {(available ? "available" : "unavailable")}");
             }
             TrackingAvailable = available;
-            PalmFacingSelf = facing;
+            LogRaisedTransition(anchor);
+            PalmRaised = anchor >= 0;
+
+            if (anchor >= 0)
+            {
+                ButtonPosition = _buttonPosition[anchor];
+                ButtonRotation = _buttonRotation[anchor];
+            }
+            _lastAnchor = anchor >= 0 ? anchor : _lastAnchor;
         }
+
+        private int _lastAnchor;
+
+        /// <summary>出す・下ろすの切り替わりだけログに出す。閾値を実機のログから詰められるように。</summary>
+        private void LogRaisedTransition(int anchor)
+        {
+            var raised = anchor >= 0;
+            if (raised == PalmRaised) return;
+            if (raised)
+            {
+                Debug.Log($"[Mascot] XR: palm raised hand={HandLabel(anchor)} yaw={_yaw[anchor]:F1} pitch={_pitch[anchor]:F1}");
+                return;
+            }
+            var i = _lastAnchor;
+            Debug.Log($"[Mascot] XR: palm lowered hand={HandLabel(i)} facing={(_facing[i] ? 1 : 0)} inView={(_inView[i] ? 1 : 0)} " +
+                      $"open={(_open[i] ? 1 : 0)} yaw={_yaw[i]:F1} pitch={_pitch[i]:F1}");
+        }
+
+        private static string HandLabel(int index) => index == 0 ? "L" : "R";
 
         private void UpdateHand(int index, XRHand hand, Transform offset, Transform head, double now)
         {
@@ -112,10 +165,42 @@ namespace ChatterMascot.Xr
             var toHead = (head.position - pose.position).normalized;
             _facing[index] = XrMenuRules.IsPalmFacingSelf(_facing[index], Vector3.Dot(normal, toHead));
 
-            if (!_facing[index]) return;
-            ButtonPosition = pose.position + toHead * ButtonOffsetMeters;
+            // ★ 頭の後ろ側にある手は視野の外
+            var local = head.InverseTransformPoint(pose.position);
+            if (local.z > 0f)
+            {
+                _yaw[index] = Mathf.Atan2(local.x, local.z) * Mathf.Rad2Deg;
+                _pitch[index] = Mathf.Atan2(local.y, local.z) * Mathf.Rad2Deg;
+                _inView[index] = XrMenuRules.IsPalmInView(_inView[index], _yaw[index], _pitch[index]);
+                _viewRadius[index] = XrMenuRules.ViewRadius(false, _yaw[index], _pitch[index]);
+            }
+            else
+            {
+                _inView[index] = false;
+                _viewRadius[index] = float.PositiveInfinity;
+            }
+            _open[index] = XrMenuRules.IsPalmOpen(_open[index], MeanCurl(hand));
+
+            _buttonPosition[index] = pose.position + toHead * ButtonOffsetMeters;
             // ★ 歯車と同じく、見た目はカメラの向きへ揃えるだけ（常にユーザーへ正対させる）
-            ButtonRotation = head.rotation;
+            _buttonRotation[index] = head.rotation;
+        }
+
+        /// <summary>
+        /// 親指を除く 4 本の曲がり具合の平均。1 本も読めなければ 0（開いている扱い）——
+        /// 指の関節を返さない端末でも、手のひらのメニューは出す。
+        /// </summary>
+        private static float MeanCurl(XRHand hand)
+        {
+            var sum = 0f;
+            var count = 0;
+            foreach (var finger in CurlFingers)
+            {
+                if (!hand.CalculateFingerShape(finger, XRFingerShapeTypes.FullCurl).TryGetFullCurl(out var curl)) continue;
+                sum += curl;
+                count++;
+            }
+            return count > 0 ? sum / count : 0f;
         }
 
         private void EnsureSubsystem(double now)

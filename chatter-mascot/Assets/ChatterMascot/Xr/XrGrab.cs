@@ -402,6 +402,10 @@ namespace ChatterMascot.Xr
 
             var ray = ReadAimRay(hand, offset);
             var aim = Pick(ray);
+            if (_grabbedHand == null && _settings != null)
+            {
+                _settings.HoverInvoker(aim.Target == AimTarget.Settings ? aim.SettingsTarget : XrSettingsBridge.Target.None);
+            }
             if (aim.Target == AimTarget.PlaneOffset) _planeSlider.Extend();
             if (_grabbedHand == null) UpdateBoardHover(hand, ray, aim);
             // ★ 構えた間だけ見た目を変える（右クリックかドラッグに入れる合図）

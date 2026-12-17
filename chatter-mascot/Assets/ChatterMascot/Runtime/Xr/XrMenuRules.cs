@@ -3,7 +3,7 @@ using UnityEngine;
 namespace ChatterMascot.Xr
 {
     /// <summary>
-    /// 設定パネルの呼び出し口（頭上の歯車 / 手のひらのボタン）を出すかどうかの判定と、歯車の
+    /// 設定パネルの呼び出し口（頭上の歯車 / 手のひらのボタン）を出すかどうかの判定と、ボタンの並べ方、歯車の
     /// 置き方（大きさ・頭上の高さ・当たり判定の半径）。<b>純粋関数。</b>
     ///
     /// ★ <b>当たったかどうかの判定はここに無い。</b> レイが何に当たったか・関節姿勢が取れているかは
@@ -79,17 +79,106 @@ namespace ChatterMascot.Xr
             return wasFollowing ? degreesFromGaze > PanelFollowStopDegrees : degreesFromGaze > PanelFollowStartDegrees;
         }
 
+        /// <summary>手のひらが視野の中にあるとみなす楕円の半軸（度）。左右方向の入り。既定値。</summary>
+        public const float PalmViewEnterYawDegrees = 25f;
+
+        /// <summary>同、上下方向の入り。ディスプレイは横に長く縦に短いので、左右より狭い。既定値。</summary>
+        public const float PalmViewEnterPitchDegrees = 12f;
+
+        /// <summary>同、左右方向の抜け。入りより緩め、境界の往復でちらつかないようにする。既定値。</summary>
+        public const float PalmViewExitYawDegrees = 32f;
+
+        /// <summary>同、上下方向の抜け。既定値。</summary>
+        public const float PalmViewExitPitchDegrees = 17f;
+
         /// <summary>
-        /// 手のひらの呼び出し口（ボタン）を出すか。<b>パネルが開いている間は出さない。</b>
+        /// 手のひらの位置が、頭から見て視野の中央付近にあるかを判定する。ヒステリシス付き。
+        /// <paramref name="yawDegrees"/> / <paramref name="pitchDegrees"/> は頭の前方からの左右・上下の角度。
+        ///
+        /// ★ 追跡カメラは表示の外の手まで見る。向きだけで出すと、無関係な作業中の手にも反応する。
+        /// ★ ディスプレイは横に長く縦に短いので、判定も縦の半軸を狭くした楕円にする。
+        ///   手を視野の中央へ持ってきたときだけ出す。
         /// </summary>
-        public static bool ShowPalmButton(bool panelOpen, bool handTrackingAvailable, bool palmFacingSelf)
+        public static bool IsPalmInView(bool wasInView, float yawDegrees, float pitchDegrees)
         {
-            if (panelOpen) return false;
-            return handTrackingAvailable && palmFacingSelf;
+            return ViewRadius(wasInView, yawDegrees, pitchDegrees) < 1f;
         }
 
-        /// <summary>手のひらの 2 つのボタン（設定・共有）の中心の間隔（m）。既定値。</summary>
-        public const float PalmButtonSpacingMeters = 0.06f;
+        /// <summary>
+        /// 手のひらの位置の、楕円の中心からの正規化した距離（1 で縁）。小さいほど視野の中央に近い。
+        /// <paramref name="useExit"/> が true なら抜けの半軸で測る。
+        /// </summary>
+        public static float ViewRadius(bool useExit, float yawDegrees, float pitchDegrees)
+        {
+            var h = useExit ? PalmViewExitYawDegrees : PalmViewEnterYawDegrees;
+            var v = useExit ? PalmViewExitPitchDegrees : PalmViewEnterPitchDegrees;
+            var y = yawDegrees / h;
+            var p = pitchDegrees / v;
+            return Mathf.Sqrt(y * y + p * p);
+        }
+
+        /// <summary>手が開いているとみなす、指（親指を除く）の曲がり具合の平均（0 = 伸びている, 1 = 握っている）の入り。既定値。</summary>
+        public const float PalmOpenEnterCurl = 0.3f;
+
+        /// <summary>同（抜け）。入りより緩め、境界の往復でちらつかないようにする。既定値。</summary>
+        public const float PalmOpenExitCurl = 0.4f;
+
+        /// <summary>
+        /// 指の曲がり具合の平均から、手のひらを開いているかを判定する。ヒステリシス付き。
+        /// 握った手や力を抜いた手を除くためのもので、たまたま開いている手までは区別しない。
+        /// </summary>
+        public static bool IsPalmOpen(bool wasOpen, float meanCurl)
+        {
+            return wasOpen ? meanCurl < PalmOpenExitCurl : meanCurl < PalmOpenEnterCurl;
+        }
+
+        /// <summary>
+        /// 手のひらの呼び出し口（ボタン）を出すか。<b>パネルが開いている間は出さない。</b>
+        /// <paramref name="palmRaised"/> は、向き・視線・開き具合の 3 つの判定が全部通っていること。
+        /// </summary>
+        public static bool ShowPalmButton(bool panelOpen, bool handTrackingAvailable, bool palmRaised)
+        {
+            if (panelOpen) return false;
+            return handTrackingAvailable && palmRaised;
+        }
+
+        /// <summary>手のひらのボタンの置き場所。値は <see cref="PalmSlotOffset"/> と配列の添字に使う。</summary>
+        public enum PalmSlot { Settings = 0, Mute = 1, HostDim = 2, HandControl = 3, Share = 4 }
+
+        /// <summary><see cref="PalmSlot"/> の数。</summary>
+        public const int PalmSlotCount = 5;
+
+        /// <summary>隣り合うボタンの中心の間隔（m）。既定値。</summary>
+        public const float PalmButtonSpacingMeters = 0.048f;
+
+        /// <summary>真上から時計回りに測った、各置き場所の角度（度）。頂点が下を向く正五角形。</summary>
+        private static float SlotAngleDegrees(PalmSlot slot)
+        {
+            switch (slot)
+            {
+                case PalmSlot.Settings: return -36f;
+                case PalmSlot.Mute: return 36f;
+                case PalmSlot.HostDim: return 108f;
+                case PalmSlot.HandControl: return 180f;
+                default: return -108f;
+            }
+        }
+
+        /// <summary>手のひらの前の基準点から、ボタン群の中心を頭の上方向へ持ち上げる距離（m）。既定値。</summary>
+        public const float PalmRingLiftMeters = 0.025f;
+
+        /// <summary>
+        /// 置き場所の中心の、手のひらの前の基準点からの位置（m。x = 頭の右、y = 頭の上）。
+        /// 一番下のボタンが手首にかからないよう、ボタン群は基準点より <see cref="PalmRingLiftMeters"/> だけ上に置く。
+        ///
+        /// ★ 置き場所は固定。ほかのボタンが出ていなくても動かさない（押す位置を覚えられるように）。
+        /// </summary>
+        public static Vector2 PalmSlotOffset(PalmSlot slot)
+        {
+            var radius = PalmButtonSpacingMeters / (2f * Mathf.Sin(36f * Mathf.Deg2Rad));
+            var angle = SlotAngleDegrees(slot) * Mathf.Deg2Rad;
+            return new Vector2(Mathf.Sin(angle), Mathf.Cos(angle)) * radius + new Vector2(0f, PalmRingLiftMeters);
+        }
 
         /// <summary>
         /// 手のひらのボタンの当たり判定の半径（m）。
@@ -118,6 +207,13 @@ namespace ChatterMascot.Xr
 
         /// <summary>呼び出し口（歯車・手のひらボタン）の見た目の大きさ（m）。基本の大きさ。既定値。</summary>
         public const float InvokerWorldSizeMeters = 0.035f;
+
+        /// <summary>
+        /// 手のひらのボタンの見た目の大きさ（m）。既定値。
+        ///
+        /// ★ 歯車より小さくする。5 つを輪にすると、歯車と同じ大きさでは手のひらから大きくはみ出す。
+        /// </summary>
+        public const float PalmButtonWorldSizeMeters = 0.028f;
 
         /// <summary>呼び出し口の当たり判定の半径（m）。見た目より大きく取る。既定値。</summary>
         public const float InvokerHitRadiusMeters = 0.05f;

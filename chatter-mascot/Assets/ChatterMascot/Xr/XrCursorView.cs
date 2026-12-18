@@ -145,7 +145,8 @@ namespace ChatterMascot.Xr
             HideCircle();
             var normal = boardRotation * Vector3.forward;
             if (Vector3.Dot(normal, toCamera) < 0f) normal = -normal;
-            var target = pinching ? PinchingScale : 1f;
+            // 構えたことは塗りの色だけでなく大きさ（縮みが解ける）でも示す
+            var target = pinching && !armed ? PinchingScale : 1f;
             _scale = _arrowShown
                 ? Mathf.Lerp(_scale, target, 1f - Mathf.Exp(-ScaleFollowRate * Time.unscaledDeltaTime))
                 : target;

@@ -205,6 +205,8 @@ pub struct Hub {
     standby_generation: AtomicU64,
     /// 視聴者ごとのポインタの状態。
     control: Mutex<Control>,
+    /// 離れた後の猶予を見張るスレッドが居るか。立てる・下ろすのは `control` を持ったまま。
+    restore_pending: AtomicBool,
     /// 求めるかどうかの判断と切り替えを直列にする。
     mic: Mutex<MicState>,
     /// 端末の音を鳴らしている間だけ置く。
@@ -262,6 +264,7 @@ impl Screen {
             standby: AtomicBool::new(settings.screen_standby),
             standby_generation: AtomicU64::new(0),
             control: Mutex::new(Control::default()),
+            restore_pending: AtomicBool::new(false),
             mic: Mutex::new(MicState::default()),
             mic_play: Mutex::new(None),
             audio: Mutex::new(None),

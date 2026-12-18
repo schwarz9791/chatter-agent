@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::ffi::{c_void, CStr};
 use std::sync::atomic::Ordering;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -485,25 +485,41 @@ pub struct Session {
     keys: Vec<u16>,
     /// 入れなかった押下のボタン。離すまでは押していないことにする。
     swallowed: u8,
+    /// 板の中身から離れた時刻。猶予が過ぎるまでは、まだ指している扱いのまま。
+    left_at: Option<Instant>,
 }
+
+/// 板の中身から離れてから、カーソルを映像へ戻すまでの猶予。縁での手のぶれや、別の板へ移る間に
+/// 映像のカーソルが点滅しないようにする。
+const LEAVE_GRACE: Duration = Duration::from_millis(300);
 
 const BUTTONS: [(u8, Button); 2] = [(LEFT, Button::Left), (RIGHT, Button::Right)];
 
 impl Session {
     pub fn leave(&mut self) {
         self.inside = false;
+        self.left_at = None;
+    }
+
+    /// `stream` の中身から離れた。今ポインタが居る番号で、指している間なら猶予を始める（始めたか）。
+    /// 猶予の間は指している扱いのままで、戻る側のポインタが来れば取り消される。
+    pub fn begin_leave(&mut self, stream: u32, now: Instant) -> bool {
+        if self.stream != Some(stream) || !self.inside || self.left_at.is_some() {
+            return false;
+        }
+        self.left_at = Some(now);
+        true
+    }
+
+    /// 猶予が終わるまでの残り。`None` は猶予中でない、ゼロは終わっている。
+    pub fn leave_wait(&self, now: Instant) -> Option<Duration> {
+        self.left_at
+            .map(|t| (t + LEAVE_GRACE).saturating_duration_since(now))
     }
 
     /// カーソルの描き分けを決める状態（最後の板, 指している間か）。
     pub fn cursor_state(&self) -> (Option<u32>, bool) {
         (self.stream, self.inside)
-    }
-
-    /// `stream` から離れた。今ポインタが居る番号でなければ、既に離れているので何もしない。
-    pub fn leave_stream(&mut self, stream: u32) {
-        if self.stream == Some(stream) {
-            self.leave();
-        }
     }
 
     /// `stream` の共有が終わる・選び直される。ポインタが居たのがその番号なら、押されたままのボタンを
@@ -563,6 +579,7 @@ impl Session {
     pub fn pointer(&mut self, buttons: u8, at: Point, now: Instant, interval: Duration) -> Plan {
         let activate = !self.inside;
         self.inside = true;
+        self.left_at = None;
         let mut actions: Vec<Action> = self.moved(at).into_iter().collect();
         for (bit, button) in BUTTONS {
             let (was, is) = (self.buttons & bit != 0, buttons & bit != 0);
@@ -1032,7 +1049,7 @@ pub(super) struct Control {
 
 impl Hub {
     /// 端末から届いた操作。受け付ける条件が揃わなければ捨てる。
-    pub(super) fn control_input(&self, generation: u64, kind: u8, body: &[u8]) {
+    pub(super) fn control_input(self: &Arc<Self>, generation: u64, kind: u8, body: &[u8]) {
         let Some((stream, input)) = parse(kind, body) else {
             return;
         };
@@ -1053,9 +1070,9 @@ impl Hub {
             return;
         };
         if input == Input::Leave {
-            let before = session.cursor_state();
-            session.leave_stream(stream);
-            self.sync_if_changed(before, session);
+            if session.begin_leave(stream, Instant::now()) {
+                self.start_restore();
+            }
             return;
         }
         // 修飾キーの押されたままを追うための診断。打った文字は残さないので、修飾キーだけ。
@@ -1177,62 +1194,104 @@ impl Hub {
                     post_action(action, at, flags);
                 }
             }
-            self.sync_if_changed(before, session);
         }
-        match input {
-            Input::Pointer(p) => {
-                let Some(at) = to_global(rect, video, p.x, p.y) else {
-                    return;
-                };
-                let now = Instant::now();
-                // 窓の板はパネルを描かないので、パネルの下に見えている位置を押すとパネルに入る。その範囲の押下は入れない。
-                // 前面のアプリを前面化し直しても、パネルは閉じない
-                let window = matches!(target, Target::Window { .. });
-                let buttons = session.unswallowed(p.buttons);
-                if panel.is_some_and(|id| {
-                    window
-                        && !transient
-                        && session.presses(buttons)
-                        && layer_and_rect(id).is_some_and(|(_, r)| r.contains(at))
-                }) {
-                    session.swallow(buttons);
-                    return;
-                }
-                let plan = session.pointer(buttons, at, now, double_click_interval());
-                self.sync_if_changed(before, session);
-                let pressing = plan.actions.iter().any(|a| matches!(a, Action::Down(..)));
-                if pressing {
-                    self.log_stray_modifiers(flags);
-                }
-                // パネルが出ている間は、ほかの板を指しただけでは前面化しない（前面化するとパネルが閉じる）。押したら合わせる
-                if !transient && (panel.is_none() || pressing) {
-                    if plan.activate {
-                        bring_to_front(target, true);
-                        *front_checked = Some(now);
-                    } else if front_check_due(*front_checked, now, pressing) {
-                        bring_to_front(target, false);
-                        *front_checked = Some(now);
+        // ★ 描き分けの同期は適用が終わってから 1 回だけ。途中で同期すると、別の板へ移るたびに
+        // 両方の板へ一瞬カーソルが戻り、設定の更新が余計に走る。
+        'apply: {
+            match input {
+                Input::Pointer(p) => {
+                    let Some(at) = to_global(rect, video, p.x, p.y) else {
+                        break 'apply;
+                    };
+                    let now = Instant::now();
+                    // 窓の板はパネルを描かないので、パネルの下に見えている位置を押すとパネルに入る。その範囲の押下は入れない。
+                    // 前面のアプリを前面化し直しても、パネルは閉じない
+                    let window = matches!(target, Target::Window { .. });
+                    let buttons = session.unswallowed(p.buttons);
+                    if panel.is_some_and(|id| {
+                        window
+                            && !transient
+                            && session.presses(buttons)
+                            && layer_and_rect(id).is_some_and(|(_, r)| r.contains(at))
+                    }) {
+                        session.swallow(buttons);
+                        break 'apply;
+                    }
+                    let plan = session.pointer(buttons, at, now, double_click_interval());
+                    let pressing = plan.actions.iter().any(|a| matches!(a, Action::Down(..)));
+                    if pressing {
+                        self.log_stray_modifiers(flags);
+                    }
+                    // パネルが出ている間は、ほかの板を指しただけでは前面化しない（前面化するとパネルが閉じる）。押したら合わせる
+                    if !transient && (panel.is_none() || pressing) {
+                        if plan.activate {
+                            bring_to_front(target, true);
+                            *front_checked = Some(now);
+                        } else if front_check_due(*front_checked, now, pressing) {
+                            bring_to_front(target, false);
+                            *front_checked = Some(now);
+                        }
+                    }
+                    for action in plan.actions {
+                        post_action(action, at, flags);
                     }
                 }
-                for action in plan.actions {
-                    post_action(action, at, flags);
+                Input::Scroll(s) => {
+                    let (Some(at), Some((dx, dy))) = (
+                        to_global(rect, video, s.x, s.y),
+                        scroll_points(rect, video, s.dx, s.dy),
+                    ) else {
+                        break 'apply;
+                    };
+                    if let Some(action) = session.moved(at) {
+                        post_action(action, at, flags);
+                    }
+                    if let Some((vertical, horizontal)) = session.wheel(dx, dy) {
+                        post_scroll(vertical, horizontal, flags);
+                    }
                 }
+                Input::Key { .. } | Input::Leave => {}
             }
-            Input::Scroll(s) => {
-                let (Some(at), Some((dx, dy))) = (
-                    to_global(rect, video, s.x, s.y),
-                    scroll_points(rect, video, s.dx, s.dy),
-                ) else {
-                    return;
-                };
-                if let Some(action) = session.moved(at) {
-                    post_action(action, at, flags);
+        }
+        self.sync_if_changed(before, session);
+    }
+
+    /// 猶予のあとにカーソルを戻す見張りを、無ければ 1 本だけ起こす。`control` を持って呼ぶ。
+    fn start_restore(self: &Arc<Self>) {
+        if self.restore_pending.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let hub = Arc::clone(self);
+        std::thread::spawn(move || hub.restore_after_grace());
+    }
+
+    /// 猶予が終わった離脱を確定させ、猶予中の離脱が無くなったら終わる。
+    /// フラグを下ろすのは `control` を持ったまま。新しい離脱も `control` の下で始まるので、取りこぼさない。
+    fn restore_after_grace(&self) {
+        loop {
+            let wait = {
+                let mut control = lock(&self.control);
+                let wait = control
+                    .session
+                    .as_ref()
+                    .and_then(|(_, s)| s.leave_wait(Instant::now()));
+                match wait {
+                    None => {
+                        self.restore_pending.store(false, Ordering::SeqCst);
+                        return;
+                    }
+                    Some(d) if d.is_zero() => {
+                        if let Some((_, s)) = control.session.as_mut() {
+                            s.leave();
+                            let (active, inside) = s.cursor_state();
+                            self.sync_cursors(active, inside);
+                        }
+                        continue;
+                    }
+                    Some(d) => d,
                 }
-                if let Some((vertical, horizontal)) = session.wheel(dx, dy) {
-                    post_scroll(vertical, horizontal, flags);
-                }
-            }
-            Input::Key { .. } | Input::Leave => {}
+            };
+            std::thread::sleep(wait);
         }
     }
 
@@ -1431,14 +1490,45 @@ mod tests {
         }
     }
 
-    #[test]
-    fn leaving_restores_the_cursor_state() {
+    fn inside(stream: u32, now: Instant) -> Session {
         let mut s = Session::default();
-        s.enter(2);
-        s.pointer(0, (1.0, 1.0), Instant::now(), Duration::ZERO);
+        s.enter(stream);
+        s.pointer(0, (1.0, 1.0), now, Duration::ZERO);
+        s
+    }
+
+    #[test]
+    fn leaving_waits_for_the_grace_before_it_is_due() {
+        let t = Instant::now();
+        let mut s = inside(2, t);
+        assert_eq!(s.leave_wait(t), None);
+        assert!(s.begin_leave(2, t));
         assert_eq!(s.cursor_state(), (Some(2), true));
-        s.leave_stream(2);
+        assert_eq!(s.leave_wait(t), Some(LEAVE_GRACE));
+        assert_eq!(s.leave_wait(t + LEAVE_GRACE), Some(Duration::ZERO));
+        s.leave();
+        assert_eq!(s.leave_wait(t + LEAVE_GRACE), None);
         assert_eq!(s.cursor_state(), (Some(2), false));
+    }
+
+    #[test]
+    fn a_pointer_within_the_grace_cancels_the_leave() {
+        let t = Instant::now();
+        let mut s = inside(2, t);
+        assert!(s.begin_leave(2, t));
+        s.pointer(0, (2.0, 2.0), t, Duration::ZERO);
+        assert_eq!(s.leave_wait(t), None);
+        assert_eq!(s.cursor_state(), (Some(2), true));
+    }
+
+    #[test]
+    fn leaving_another_stream_is_not_pending() {
+        let t = Instant::now();
+        let mut s = inside(2, t);
+        assert!(!s.begin_leave(1, t));
+        assert_eq!(s.leave_wait(t), None);
+        let mut idle = Session::default();
+        assert!(!idle.begin_leave(2, t));
     }
 
     #[test]
@@ -1789,9 +1879,10 @@ mod tests {
         let mut s = Session::default();
         s.enter(1);
         s.pointer(0, at(1.0), now, INTERVAL);
-        s.leave_stream(2);
+        assert!(!s.begin_leave(2, now));
         assert!(!s.pointer(0, at(2.0), now, INTERVAL).activate);
-        s.leave_stream(1);
+        assert!(s.begin_leave(1, now));
+        s.leave();
         assert!(s.pointer(0, at(3.0), now, INTERVAL).activate);
     }
 

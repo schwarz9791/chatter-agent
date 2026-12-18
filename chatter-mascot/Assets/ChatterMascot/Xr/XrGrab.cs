@@ -971,6 +971,8 @@ namespace ChatterMascot.Xr
             }
             else
             {
+                // ★ ホバーしていなかった手でつまんでも、まず「指している」状態から始める（Mac が映像のカーソルを消す）
+                SendBoard(board, BoardPointerEvent.Pointer(_boardUv, 0));
                 _boardPinch.Begin(_boardUv, ray.direction, Time.unscaledTime);
             }
 

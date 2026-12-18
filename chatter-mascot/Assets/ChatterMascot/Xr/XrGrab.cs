@@ -430,7 +430,7 @@ namespace ChatterMascot.Xr
                 // ★ 何にも当たっていなくても、指している向きは見せる。奥行きはキャラに揃える
                 //   （→ XrCursorGazeSource.PointNearModel）
                 _cursor.Show(XrCursorGazeSource.PointNearModel(ray, _stage), camera,
-                    armed ? XrCursorView.Look.Armed : XrCursorView.Look.Miss, hand.Down);
+                    XrCursorView.Look.Miss, hand.Down);
                 return;
             }
 
@@ -441,17 +441,19 @@ namespace ChatterMascot.Xr
                              aim.Target == AimTarget.WalkHandle ||
                              aim.Target == AimTarget.PlaneOffset ||
                              (aim.Target == AimTarget.Model && !aim.WalksInstead));
-            // ★ 板の中身で Mac を操作している間は、映像に映る Mac のカーソルだけを見せる（2 つ重ねると指す先が分からない）。
-            //   Mac が操作を受け付けているかは分からないので見ない。構えた合図と、板やスライダーを動かしている間は出す
-            var operatingMac = !armed && !holdingSlider &&
+            // ★ 板の中身で Mac を操作している間は、円ではなく先端が指す先に来る矢印を出す（映像の Mac のカーソルは
+            //   消えているので、指す先は矢印だけが示す）。
+            //   Mac が操作を受け付けているかは分からないので見ない。板やスライダーを動かしている間は円
+            var operatingMac = !holdingSlider &&
                                aim.Target == AimTarget.Board && aim.BoardPart == BoardPart.Body &&
                                (_grabbedHand == null || (_grabbed == Grabbed.BoardBody && aim.Board == _heldBoard)) && MayControlScreen(hand);
             if (operatingMac)
             {
-                _cursor.Hide();
+                aim.Board.TryGetPose(out _, out var boardRotation);
+                _cursor.ShowArrow(aim.Point, camera, boardRotation, armed, hand.Down);
                 return;
             }
-            var look = armed ? XrCursorView.Look.Armed : grabbable ? XrCursorView.Look.Grab : XrCursorView.Look.Point;
+            var look = grabbable ? XrCursorView.Look.Grab : XrCursorView.Look.Point;
             _cursor.Show(aim.Point, camera, look, hand.Down);
         }
 
@@ -969,6 +971,8 @@ namespace ChatterMascot.Xr
             }
             else
             {
+                // ★ ホバーしていなかった手でつまんでも、まず「指している」状態から始める（Mac が映像のカーソルを消す）
+                SendBoard(board, BoardPointerEvent.Pointer(_boardUv, 0));
                 _boardPinch.Begin(_boardUv, ray.direction, Time.unscaledTime);
             }
 

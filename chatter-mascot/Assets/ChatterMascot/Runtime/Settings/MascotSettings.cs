@@ -42,6 +42,7 @@ namespace ChatterMascot.Settings
             string vrmFileName,
             int frameRate,
             string serverUrl, string token, string assetSync,
+            string mode, string customToken, string tailscaleUrl,
             float xrHeight, float xrLegacyScale, float xrDistance, float xrAzimuth, float xrFeetBelowEye,
             bool walk,
             float xrDimming,
@@ -61,6 +62,9 @@ namespace ChatterMascot.Settings
             ServerUrl = serverUrl;
             Token = token;
             AssetSync = assetSync;
+            Mode = mode;
+            CustomToken = customToken;
+            TailscaleUrl = tailscaleUrl;
             XrHeight = xrHeight;
             XrLegacyScale = xrLegacyScale;
             XrDistance = xrDistance;
@@ -126,23 +130,49 @@ namespace ChatterMascot.Settings
         public int FrameRate { get; }
 
         /// <summary>
-        /// 接続先（<c>ws://</c> / <c>wss://</c> の絶対 URL）。空なら未指定（→ <c>MascotRunner</c> の既定 /
-        /// 起動引数に譲る）。
+        /// 繋ぎ方（<see cref="SettingsMapping.ModeLan"/> / <see cref="SettingsMapping.ModeTailscale"/> /
+        /// <see cref="SettingsMapping.ModeCustom"/>、既定は <c>lan</c>）。
         ///
+        /// ★ <b>どの接続先とトークンを使うかを決める。</b> <c>lan</c> は探索か既定（<see cref="ServerUrl"/> は見ない）、
+        ///   <c>tailscale</c> は <see cref="TailscaleUrl"/> ＋ <see cref="Token"/>、
+        ///   <c>custom</c> は <see cref="ServerUrl"/> ＋ <see cref="CustomToken"/>。
+        ///   接続先が空の <c>custom</c> / <c>tailscale</c> は <c>lan</c> と同じに動く。
+        /// ★ ファイルに無いとき・知らない値のときは <see cref="SettingsMapping.InferMode"/> が決める。
+        /// </summary>
+        public string Mode { get; }
+
+        /// <summary>
+        /// 「指定」した接続先（<c>ws://</c> / <c>wss://</c> の絶対 URL）。空なら未指定。
+        ///
+        /// ★ <b>繋ぎ方を替えても消さない</b>（<see cref="Mode"/> を <c>custom</c> に戻したときに復元するため）。
         /// ★★ <b>起動時に読まれる</b>（<see cref="MascotRunner.ResolveServerUrl"/>）。
         ///   外から（<c>adb</c> など）ファイルを書き換えても、<b>次回の起動まで反映されない</b>。
-        ///   起動中に繋ぎ直すのはペアリングだけ（→ <c>MascotRunner.Reconnect</c>）。
-        ///   ペアリングは接続先をファイルに書かない——次回の起動も探索で見つける。
+        ///   起動中に繋ぎ直すのはペアリングと設定パネルの繋ぎ方の切り替えだけ（→ <c>MascotRunner.Reconnect</c>）。
         /// </summary>
         public string ServerUrl { get; }
 
         /// <summary>
-        /// 非ループバックの接続に要る共有トークン。空なら未指定。
+        /// Mac のサーバーに繋ぐための共有トークン（<c>lan</c> と <c>tailscale</c> で使う）。空なら未指定。
         ///
         /// ★ <see cref="ServerUrl"/> と同じく<b>起動時に読まれる</b>。ペアリングで受け取った値は
         ///   ここへ保存され、その場で <c>MascotRunner.Reconnect</c> にも渡される。
+        /// ★★ <b><c>custom</c> では使わない</b>（→ <see cref="CustomToken"/>）。
         /// </summary>
         public string Token { get; }
+
+        /// <summary>
+        /// 「指定」した接続先（<see cref="ServerUrl"/>）に送るトークン。空なら未指定。
+        ///
+        /// ★★ <b>トークンは接続先と対になる値。</b> 指定した先へ Mac のトークン（<see cref="Token"/>）を送ると、
+        ///   別のホストへ資格情報を渡すことになるので、分けて持つ。接続先を変えたら空に戻す。
+        /// </summary>
+        public string CustomToken { get; }
+
+        /// <summary>
+        /// サーバーが教えてくれた Tailscale 経由のアドレス（<c>ws://100.x.y.z:port</c>）。空なら未取得。
+        /// ★ 一度 LAN で繋いだときに覚える（→ <c>TailscaleMemo</c>）。Tailscale の範囲の IPv4 以外は持たない。
+        /// </summary>
+        public string TailscaleUrl { get; }
 
         /// <summary>
         /// サーバーから <c>models/</c> / <c>animations/</c> を取りに行くか
@@ -235,6 +265,7 @@ namespace ChatterMascot.Settings
                     "",
                     SettingsMapping.DefaultFrameRate,
                     "", "", SettingsMapping.DefaultAssetSync,
+                    SettingsMapping.ModeLan, "", "",
                     SettingsMapping.XrDefaultHeight, 0f, SettingsMapping.XrDefaultDistance,
                     SettingsMapping.XrDefaultAzimuth, SettingsMapping.XrDefaultFeetBelowEye,
                     true,
@@ -261,6 +292,7 @@ namespace ChatterMascot.Settings
             string vrmFileName = null,
             int? frameRate = null,
             string serverUrl = null, string token = null, string assetSync = null,
+            string mode = null, string customToken = null, string tailscaleUrl = null,
             float? xrHeight = null, float? xrLegacyScale = null,
             float? xrDistance = null, float? xrAzimuth = null, float? xrFeetBelowEye = null,
             bool? walk = null,
@@ -282,6 +314,9 @@ namespace ChatterMascot.Settings
                 serverUrl ?? ServerUrl,
                 token ?? Token,
                 assetSync ?? AssetSync,
+                mode ?? Mode,
+                customToken ?? CustomToken,
+                tailscaleUrl ?? TailscaleUrl,
                 xrHeight ?? XrHeight,
                 xrLegacyScale ?? XrLegacyScale,
                 xrDistance ?? XrDistance,
@@ -306,6 +341,9 @@ namespace ChatterMascot.Settings
         public MascotSettings WithServerUrl(string value) => Copy(serverUrl: value);
         public MascotSettings WithToken(string value) => Copy(token: value);
         public MascotSettings WithAssetSync(string value) => Copy(assetSync: value);
+        public MascotSettings WithMode(string value) => Copy(mode: value);
+        public MascotSettings WithCustomToken(string value) => Copy(customToken: value);
+        public MascotSettings WithTailscaleUrl(string value) => Copy(tailscaleUrl: value);
         public MascotSettings WithXrHeight(float value) => Copy(xrHeight: value);
         public MascotSettings WithXrLegacyScale(float value) => Copy(xrLegacyScale: value);
         public MascotSettings WithXrDistance(float value) => Copy(xrDistance: value);
@@ -320,13 +358,15 @@ namespace ChatterMascot.Settings
         public MascotSettings WithScale(float value) => Copy(scale: value);
 
         /// <summary>
-        /// 「すべての設定をリセット」用。<b>接続先とトークンだけは残す</b>。
+        /// 「すべての設定をリセット」用。<b>接続のキー（<see cref="Mode"/> / <see cref="ServerUrl"/> /
+        /// <see cref="Token"/> / <see cref="CustomToken"/> / <see cref="TailscaleUrl"/>）だけは残す</b>。
         ///
-        /// ★ 確認ダイアログが列挙する項目にも設定パネルの項目にも <see cref="ServerUrl"/> /
-        ///   <see cref="Token"/> は無いので、単純に <see cref="Defaults"/> へ戻すと
-        ///   消えたことに気付けないまま次の起動で既定の接続先に繋ぐ。
+        /// ★ 確認ダイアログが列挙する項目にも設定パネルの項目にも接続のキーは無いので、
+        ///   単純に <see cref="Defaults"/> へ戻すと消えたことに気付けないまま次の起動で既定の接続先に繋ぐ。
         /// </summary>
-        public MascotSettings ResetKeepingConnection() => Defaults.WithServerUrl(ServerUrl).WithToken(Token);
+        public MascotSettings ResetKeepingConnection() =>
+            Defaults.WithMode(Mode).WithServerUrl(ServerUrl).WithToken(Token)
+                .WithCustomToken(CustomToken).WithTailscaleUrl(TailscaleUrl);
 
         /// <summary>
         /// ★★ <b>プロパティを足したらここにも足すこと</b>（→ 型の doc）。
@@ -346,6 +386,9 @@ namespace ChatterMascot.Settings
                 && string.Equals(ServerUrl, other.ServerUrl, StringComparison.Ordinal)
                 && string.Equals(Token, other.Token, StringComparison.Ordinal)
                 && string.Equals(AssetSync, other.AssetSync, StringComparison.Ordinal)
+                && string.Equals(Mode, other.Mode, StringComparison.Ordinal)
+                && string.Equals(CustomToken, other.CustomToken, StringComparison.Ordinal)
+                && string.Equals(TailscaleUrl, other.TailscaleUrl, StringComparison.Ordinal)
                 && XrHeight.Equals(other.XrHeight)
                 && XrLegacyScale.Equals(other.XrLegacyScale)
                 && XrDistance.Equals(other.XrDistance)
@@ -377,6 +420,9 @@ namespace ChatterMascot.Settings
             hash = (hash * 397) ^ (ServerUrl != null ? ServerUrl.GetHashCode() : 0);
             hash = (hash * 397) ^ (Token != null ? Token.GetHashCode() : 0);
             hash = (hash * 397) ^ (AssetSync != null ? AssetSync.GetHashCode() : 0);
+            hash = (hash * 397) ^ (Mode != null ? Mode.GetHashCode() : 0);
+            hash = (hash * 397) ^ (CustomToken != null ? CustomToken.GetHashCode() : 0);
+            hash = (hash * 397) ^ (TailscaleUrl != null ? TailscaleUrl.GetHashCode() : 0);
             hash = (hash * 397) ^ XrHeight.GetHashCode();
             hash = (hash * 397) ^ XrLegacyScale.GetHashCode();
             hash = (hash * 397) ^ XrDistance.GetHashCode();

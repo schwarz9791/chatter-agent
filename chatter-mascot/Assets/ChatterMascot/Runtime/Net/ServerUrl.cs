@@ -1,4 +1,5 @@
 using System;
+using System.Net;
 
 namespace ChatterMascot.Net
 {
@@ -71,6 +72,118 @@ namespace ChatterMascot.Net
             Uri parsed;
             if (!Uri.TryCreate(url, UriKind.Absolute, out parsed)) return false;
             return parsed.Scheme == "ws" || parsed.Scheme == "wss";
+        }
+
+        /// <summary>
+        /// 100.64.0.0/10（Tailscale が割り当てる範囲）の IPv4 リテラルか。
+        /// ★ 4 つの 10 進数を厳密に読む。<c>IPAddress.TryParse</c> は <c>100.64.1</c> のような省略形や
+        ///   先頭 0 の八進表記を通しうる。
+        /// </summary>
+        public static bool IsTailscaleHost(string host)
+        {
+            byte[] b;
+            return TryParseIPv4(host, out b) && b[0] == 100 && b[1] >= 64 && b[1] <= 127;
+        }
+
+        /// <summary>
+        /// 覚えてよい Tailscale のアドレスか。<c>ws://</c> かつホストが <see cref="IsTailscaleHost"/>。
+        /// ★ 範囲が決まっているので <c>wss://</c> は採らない（Tailscale の IP に証明書は付かない）。
+        /// </summary>
+        public static bool IsTailscaleUrl(string url)
+        {
+            Uri parsed;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out parsed)) return false;
+            return parsed.Scheme == "ws" && IsTailscaleHost(parsed.Host);
+        }
+
+        /// <summary>パネルで入力した「指定」の接続先の検査結果。</summary>
+        public enum CustomCheck
+        {
+            Ok,
+
+            /// <summary><c>ws://</c> / <c>wss://</c> の絶対 URL ではない</summary>
+            Malformed,
+
+            /// <summary>平文（<c>ws://</c>）で、行き先が手元のネットワークと言えない</summary>
+            InsecureRemote,
+        }
+
+        /// <summary>
+        /// 入力した接続先を受け付けてよいか。
+        ///
+        /// ★★ <b>パネルでの入力にだけ掛けること。</b> ファイルや <c>-serverUrl</c> から読む値に掛けると、
+        ///   既存の端末の接続先が変わる。
+        /// ★ <c>wss://</c> はいつでも可。<c>ws://</c> は、ホストがプライベート・ループバック・リンクローカル・
+        ///   Tailscale・<c>.local</c> / <c>.ts.net</c> のときだけ可。それ以外へ平文で繋ぐと、
+        ///   トークンが平文のままインターネットを流れる。
+        /// </summary>
+        public static CustomCheck CheckCustom(string url)
+        {
+            Uri parsed;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out parsed)) return CustomCheck.Malformed;
+            if (parsed.Scheme == "wss") return string.IsNullOrEmpty(parsed.Host) ? CustomCheck.Malformed : CustomCheck.Ok;
+            if (parsed.Scheme != "ws" || string.IsNullOrEmpty(parsed.Host)) return CustomCheck.Malformed;
+            return IsLocalHost(parsed) ? CustomCheck.Ok : CustomCheck.InsecureRemote;
+        }
+
+        private static bool IsLocalHost(Uri uri)
+        {
+            var host = uri.DnsSafeHost.ToLowerInvariant();
+
+            byte[] b;
+            if (TryParseIPv4(host, out b)) return IsLocalIPv4(b);
+
+            IPAddress ip;
+            if (uri.HostNameType == UriHostNameType.IPv6)
+            {
+                var literal = host;
+                var scope = literal.IndexOf('%');
+                if (scope >= 0) literal = literal.Substring(0, scope);
+                if (!IPAddress.TryParse(literal, out ip)) return false;
+                if (ip.IsIPv6LinkLocal || IPAddress.IsLoopback(ip)) return true;
+                var v6 = ip.GetAddressBytes();
+                if (ip.IsIPv4MappedToIPv6) return IsLocalIPv4(new[] { v6[12], v6[13], v6[14], v6[15] });
+                // fc00::/7（ULA）
+                return (v6[0] & 0xFE) == 0xFC;
+            }
+
+            return host == "localhost"
+                || host.EndsWith(".local", StringComparison.Ordinal)
+                || host.EndsWith(".ts.net", StringComparison.Ordinal);
+        }
+
+        private static bool IsLocalIPv4(byte[] b)
+        {
+            if (b[0] == 10 || b[0] == 127) return true;
+            if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;
+            if (b[0] == 192 && b[1] == 168) return true;
+            if (b[0] == 169 && b[1] == 254) return true;
+            return b[0] == 100 && b[1] >= 64 && b[1] <= 127;
+        }
+
+        private static bool TryParseIPv4(string host, out byte[] bytes)
+        {
+            bytes = null;
+            if (string.IsNullOrEmpty(host)) return false;
+            var parts = host.Split('.');
+            if (parts.Length != 4) return false;
+
+            var result = new byte[4];
+            for (var i = 0; i < 4; i++)
+            {
+                var part = parts[i];
+                if (part.Length == 0 || part.Length > 3) return false;
+                var value = 0;
+                foreach (var ch in part)
+                {
+                    if (ch < '0' || ch > '9') return false;
+                    value = value * 10 + (ch - '0');
+                }
+                if (value > 255) return false;
+                result[i] = (byte)value;
+            }
+            bytes = result;
+            return true;
         }
     }
 }

@@ -260,29 +260,40 @@ CHATTER_AGENT_PORT=8571 ./scripts/run-android.sh
 | デスクトップ | `{RuntimeDirectory}/mascot/settings.json`（`~/.config/chatter-agent/mascot/settings.json`。`window.json` と同じディレクトリ） | `SettingsLocation.Resolve` |
 | Android | `Application.persistentDataPath/settings.json` | 同上 |
 
-接続先とトークンは `connection` セクションに持つ。
+繋ぎ方・接続先・トークンは `connection` セクションに持つ。
 
 ```json
-{ "connection": { "serverUrl": "ws://192.168.1.10:8570", "token": "…" } }
+{ "connection": { "mode": "custom", "serverUrl": "ws://192.168.1.10:8570", "token": "…", "customToken": "…", "tailscaleUrl": "" } }
 ```
 
-優先順位は **`-serverUrl`（起動引数）＞ `connection.serverUrl` ＞ 探索（Android かつ
-`connection.token` が空でない）＞ `[SerializeField]` の既定**（`MascotRunner.ResolveServerUrl`）。
+優先順位は **`-serverUrl`（起動引数）＞ `connection.mode` の接続先（`custom` は `serverUrl`、`tailscale` は
+`tailscaleUrl`）＞ 探索（`lan`、Android かつ `connection.token` が空でない）＞ `[SerializeField]` の既定**
+（`MascotRunner.ResolveServerUrl`）。`custom` で `serverUrl` が空、`tailscale` で `tailscaleUrl` が空のときは
+`lan` と同じに動く。`lan` は `serverUrl` を見ない（指定した接続先を覚えたまま、LAN へ戻せる）。
+`mode` が無い・知らない値のときは、`serverUrl` が空なら `lan`、入っていれば `custom` と読み、`custom` と読んだときに
+`customToken` のキーが無ければ `token` を写す。以前の `configure-android.sh ws://…` のファイルが、更新後も同じ先へ
+同じトークンで繋ぎ続けるための規則。キーがあって空のときは写さない。
 探索は `NsdManager` で DNS-SD の `_chatter-agent._tcp` を探す（`ServerDiscovery.java`。サーバーは
 非ループバックで待ち受けているときだけ広告し、インスタンス名は Mac のホスト名）。
 トークンを条件にするのは、非ループバックの接続にトークンが要るため。トークンが無ければ従来どおり既定
 （`adb reverse` の経路は `connection` が空であることに頼る）。見つかるまで探索を一定間隔で張り直し続け（解決の失敗や後から起動したサーバーも拾う）、ループバックへは
-倒さない。繋がらない状態が続けば端末の通知で知らせる（接続先はペアリング以外では起動中固定。通知は使う人が打てる手——
+倒さない。繋がらない状態が続けば端末の通知で知らせる（接続先はペアリングと繋ぎ方の切り替え以外では起動中固定。通知は使う人が打てる手——
 サーバーの起動状態の確認とアプリの再起動、トークンが無いときはペアリング——だけを言い、トークンの不一致の可能性はログにだけ出す）。複数の Mac が見つかったら最初に解決できた1台に繋ぐ。パーミッションは足さない。
 
-トークンは `connection.token` からしか読まない
-（起動引数は無い）。**`-serverUrl` で接続先を上書きしたときは `connection.token` を使わない**
+トークンは `connection` からしか読まない
+（起動引数は無い）。**`-serverUrl` で接続先を上書きしたときは、どのトークンも使わない**
 （別のホストへトークンを送らないため）。トークンが要る接続先は `connection` で指定する。
+
+★★ **トークンは接続先と対になる値なので、`custom` だけ専用の `customToken` を持つ。** 指定した接続先へ Mac の
+`token` を送ると、別のホストへ資格情報を渡すことになる（`-serverUrl` で `token` を使わないのと同じ理由）。
+`tailscale` は同じ Mac へ別の道で繋ぐだけなので `token` を共用する。接続先を替えたら `customToken` を空にする
+（設定パネルが前と違う URL を受け付けたとき）。`configure-android.sh ws://…` は `token` と `customToken` の両方へ
+書く（`custom` で使うのは `customToken` だけ。`token` は `lan` に戻したときのために残す）。
 
 ★★ **どちらも `Awake` で**、専用のストアを作らず**起動時に1回だけ**読む（探索のときだけ、
 接続先が決まるのが見つかった後になり、その時点で `BeginSession` が走る）。ファイルを
 書き換えても**次回の起動まで反映されない** —— 接続を1回きり捕まえる設計（`MascotRunner.ServerUrl`
-の doc）を保つため。**例外はペアリングだけ**で、成功するとアプリを再起動せず `MascotRunner.Reconnect` で
+の doc）を保つため。**例外はペアリングと設定パネルの繋ぎ方の切り替え（`MascotRunner.ApplyConnection`）だけ**で、成功するとアプリを再起動せず `MascotRunner.Reconnect` で
 その場で繋ぎ直す（受け取ったトークンは、ファイルの読み直しではなく呼び出し側が渡す）。採用した出どころ（起動引数 / 設定ファイル / 既定）とトークンの有無はログ（デスクトップは
 Player.log、Android は `adb logcat -s Unity`）に出る。
 
@@ -302,8 +313,8 @@ CHATTER_AGENT_HOST=0.0.0.0 npm run start:server
 #### `configure-android.sh`
 
 ```bash
-./scripts/configure-android.sh                          # serverUrl を空・token を書く（端末が mDNS で探す）
-./scripts/configure-android.sh ws://192.168.1.10:8570    # 接続先を明示
+./scripts/configure-android.sh                          # mode = lan・serverUrl を空・token を書く（端末が mDNS で探す）
+./scripts/configure-android.sh ws://192.168.1.10:8570    # 接続先を明示（mode = custom。customToken と token の両方へ書く）
 ./scripts/configure-android.sh --no-restart              # 端末側のアプリを再起動しない
 ```
 
@@ -330,11 +341,33 @@ XR の設定パネルから `configure-android.sh` なしでトークンを受�
 [`protocol.md`](../protocol.md)「ペアリング」、操作は [`../mascot.md`](../mascot.md)「ペアリング（サブページ）」）。
 
 - ★ **端末が叩くのは `POST /v1/pairing/claim` だけ。** 発行はループバック限定で、LAN の端末には見せない
-- ★ **保存するのは `token` だけで、`serverUrl` は書かない。** 書くと次回から mDNS を使わなくなり、
-  Mac のアドレスが変わったときに固定した古い先へ繋ぎ続ける
+- ★ **保存するのはトークンだけで、接続先は書かない。** 書くと次回から mDNS を使わなくなり、
+  Mac のアドレスが変わったときに固定した古い先へ繋ぎ続ける。**保存先は繋ぎ方で変わる**——`custom` は
+  `customToken`、`lan` / `tailscale` は `token`。送り先も繋ぎ方で決まり（`custom` は `serverUrl`、`tailscale` は
+  `tailscaleUrl`、`lan` は探索）、`lan` は `serverUrl` を見ない
+- ★ **探索で見つかったとき、セッションがもう始まっていれば `BeginSession` ではなく `Reconnect` で繋ぎ直す。**
+  `BeginSession` はセッションにつき1回。繋ぎ方を `lan` へ戻すと今のクライアントを外して探索をやり直すため、
+  始まっているセッションへ探索の結果が届く
+- ★ **ペアリングの探索（`_pairingDiscovering`）が走っている間は、繋ぎ方の切り替えから Java 側の探索を触らない。**
+  `ServerDiscovery` は static で `stop()` が相手の探索も止めるので、ペアリングの探索が終わるときに張り直す
 - ★ **探索は `MascotRunner` の中だけで走らせる。** `ServerDiscovery` は1つしか動かせず、ペアリング用に
   別の呼び出し口を作ると起動時の探索と取り合う
 - ★ **サブページにしたのはパネルの高さ上限のため。** 本体に4桁の入力を足すと、パネル全体が縮んで他の行が読めなくなる
+
+#### Tailscale のアドレスを覚える
+
+サーバーは `GET /v1/health` の応答に `"tailscale":"ws://100.x.y.z:8570"` を載せる（載らないこともある）。
+非ループバックからはトークンが要る（`Authorization: Bearer`。`Origin` は付けない）。
+
+- 呼ぶ時機は、繋ぎ方が `lan` か `tailscale` で `token` があり、サーバーに繋がった（`ServerConnected` が false → true）とき。
+  `custom` の接続先は Mac ではないので聞かない（`customToken` も渡さない）。見張るのは `TailscaleMemo`（Xr）。
+  `XrSettingsBridge.WatchConnection` はパネルを開いている間しか動かないので、別にしてある
+- 採るのは文字列で、`ws://` かつホストが `100.64.0.0/10` の IPv4 リテラルのときだけ（`TailscaleClient.Parse`。純粋関数）。
+  それ以外・キーが無い・JSON が壊れている・取れなかったときは覚えている値を消さない。`settings.json` の
+  `tailscaleUrl` も同じ条件で読み、外れた値は警告して捨てる
+- 覚えるまでは設定パネルの繋ぎ方に「Tailscale」を入れない。ホストが Tailscale を使っていれば LAN で一度繋いだ後に
+  選べることを note で案内する（使っていないホストでは、いつまでも出ない）
+- 失敗はログだけ。使う人が打てる手が無いので、端末への通知は出さない
 
 #### Android で効くキーと効かないキー
 
@@ -350,7 +383,7 @@ Android で共通。1秒ポーリングで外部変更も拾う。
 | `xr.height` | 効く（XR が起動したときだけ）。他の `xr.*` と違い**設定パネルの「大きさ」からその場で変えられる**——起動時の読み込みだけに限らない |
 | `character.idleMotion` / `character.cursorGaze` / `character.blink` | 効く（視線は手を追跡できている間だけ追従し、それ以外は自律的な漂いになる） |
 | `character.walk`（既定 `true`） | 効く。設定パネルの「歩く」からその場で切り替えられる。デスクトップでは何もしない（歩かないため） |
-| `connection.serverUrl` / `connection.token` | 効く（起動時に1回だけ。`serverUrl` が空で `token` があれば LAN から探す）。ペアリングが書く `token` だけは、その場で繋ぎ直して使う |
+| `connection.mode` / `connection.serverUrl` / `connection.token` / `connection.customToken` / `connection.tailscaleUrl` | 効く（起動時に1回だけ。`lan` で `token` があれば LAN から探す）。設定パネルの繋ぎ方の切り替えとペアリングが書く値は、その場で繋ぎ直して使う。`tailscaleUrl` はサーバーが教えた値を `TailscaleMemo` が書く |
 | `connection.assetSync` | 効く（設定パネルの「モデルとモーションを同期」からも変えられるが、**次回の起動から**——読むのは起動時の1回だけ。パネルの「今すぐ同期」は設定のいまの値を見るので、ON にしたその場で押せる） |
 | `character.vrm` | **効かない。** VRM の探索は `AssetEnv.HasUserConfigDirectory` のときだけユーザー段を見るが、Android はこれが `false`（共有ファイルシステムが無い） |
 | `audio.muteHotKey` / `ui.hideHotKey` | **効かない。** グローバルショートカットを登録するのは ChatterAgent（macOS）だけで、マスコットは読み飛ばす |
@@ -381,6 +414,7 @@ Android のログは `adb logcat -s Unity`。★★ **Android では 401 と「�
 | ペアリング: 端末に「PIN を出し直してください」 | 期限（5 分）切れ、失敗が 5 回に達して `locked`、または未発行 | ChatterAgent の「Android とペアリング…」で出し直す（窓を開き直すか「発行し直す」） |
 | ペアリング: 端末に「このサーバーはペアリングに対応していません」 | 古い server（`401` / `404`） | server を更新して再起動する |
 | ペアリング: 端末に「サーバーに繋がりません」「サーバーの応答を読めませんでした」 | server が止まっている・LAN の経路が通らない／想定外の応答 | server の起動状態と、同じネットワークか。ログに `[HTTP] Pairing failed: <端末の IP> (<status>)` が出ていれば届いている |
+| トークンが無いまま繋がらず、端末に「接続先に繋がりません」が出る | 接続先で何も応答しない（アドレス・ポートの誤り）。トークンが無いと Android では 401 と到達不能を見分けられないので、端末が `/v1/health` を1回だけトークン無しで叩き、応答があればペアリングの案内、無ければ接続先の案内に振り分ける。トーストは Android 12 以降で2行までしか出ないので、文言は2行に収めてある | ログの `[Mascot] Address probe:` の行。アドレスとポートを確かめる |
 
 #### ★★ close フレーム無しで切れた後、Android では `Abort` しないと再接続が止まる
 

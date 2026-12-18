@@ -64,6 +64,9 @@ namespace ChatterMascot.Settings
         /// <summary>サーバーに繋がっているか。XR だけが使う。</summary>
         public bool ServerConnected { get; set; }
 
+        /// <summary>繋がらない旨を案内した後か。XR だけが使う。</summary>
+        public bool ServerUnreachable { get; set; }
+
         /// <summary>ホストとの繋がりと画面の共有の状態。XR だけが使う。</summary>
         public ShareLink ShareLink { get; set; }
 

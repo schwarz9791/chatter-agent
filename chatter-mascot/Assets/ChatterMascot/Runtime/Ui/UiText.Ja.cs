@@ -50,7 +50,7 @@ namespace ChatterMascot.Ui
         public override string XrDimming => "減光";
         public override string XrShowPlanes => "検知した平面を表示";
         public override string XrHandControl => "画面操作に手を使用する";
-        public override string XrDimmingNote => "共有中の画面を見ているときだけ部屋を暗くします。0% のときは端末本体の減光のままにします";
+        public override string XrDimmingNote => "共有中の画面を見ている間だけ、グラスを暗くします";
         public override string XrHostDim => "ホストの画面を暗くする";
         public override string XrHostDimNote => "接続している間、ホストの画面を真っ黒にします";
         public override string XrHostDimOfflineNote => "ホストと接続すると切り替えられます";
@@ -76,7 +76,21 @@ namespace ChatterMascot.Ui
         public override string XrServerAddress => "接続先";
         public override string XrServerSearching => "探しています…";
         public override string XrServerConnectedNote => "接続中";
-        public override string XrServerDisconnectedNote => "接続していません";
+        public override string XrServerConnectingNote => "接続しています…";
+        public override string XrServerUnreachableNote => "接続できません";
+        public override string XrConnectionMode => "繋ぎ方";
+        public override string XrModeLan => "ローカルネットワーク";
+        public override string XrModeTailscale => "Tailscale";
+        public override string XrModeCustom => "接続先を指定";
+        public override string XrModeLanNote => "同じネットワークにあるサーバーへ繋ぎます";
+        public override string XrModeLanNoTailscaleNote => "ホストが Tailscale を使っていれば、繋いだ後に選べます";
+        public override string XrModeTailscaleNote => "Tailscale 越しにサーバーへ繋ぎます";
+        public override string XrModeCustomNote => "入力した IP やホスト名の ChatterAgent に接続します";
+        public override string XrConnectionUrl => "接続先を入力…";
+        public override string XrConnectionUrlUnset => "未設定";
+        public override string XrConnectionUrlMalformed => "ws:// か wss:// で始まる URL を入れてください";
+        public override string XrConnectionUrlInsecure => "インターネット越しは wss:// を使ってください";
+        public override string XrConnectionUrlKeyboardUnavailable => "キーボードを開けません";
         public override string XrShareStart => "画面を共有…";
         public override string XrShareStop => "共有をやめる";
         public override string XrShareStartNote => "共有するウインドウを選びます";
@@ -114,12 +128,13 @@ namespace ChatterMascot.Ui
         public override string XrPairBadResponse => "サーバーの応答を読めませんでした";
         public override string XrBack => "戻る";
         public override string ServerUnreachableToast =>
-            "サーバーに繋がりません\nサーバーの起動状態を確認し、\nアプリを再起動してください";
+            "サーバーに繋がりません\nサーバーの起動状態を確かめて、アプリを再起動してください";
         public override string ServerNotFoundToast =>
-            "サーバーが見つかりません\nホストのサーバーが LAN に公開されているか（host 0.0.0.0）、\n同じネットワークにいるか確認してください";
+            "サーバーが見つかりません\n同じネットワークにいるか、LAN に公開されているか確かめてください";
         public override string PairingNeededToast =>
-            "サーバーに繋がりません\nホストの ChatterAgent のメニュー「Android とペアリング…」で PIN を表示し、\n" +
-            "設定パネルの「ペアリング…」で入力してください";
+            "設定パネルの「ペアリング…」でペアリングしてください\nPIN は ChatterAgent の「Android とペアリング…」に出ます";
+        public override string AddressUnreachableToast =>
+            "接続先に繋がりません\nアドレスとポートを確かめてください";
         public override string UpdateAvailableToast(string version) =>
             $"新しい版 {version} があります\nRelease ページの APK を adb install -r で入れてください";
         public override string PairingDialogMessage =>

@@ -50,7 +50,7 @@ namespace ChatterMascot.Ui
         public override string XrDimming => "Room Dimming";
         public override string XrShowPlanes => "Show Detected Planes";
         public override string XrHandControl => "Use Hands to Control the Screen";
-        public override string XrDimmingNote => "Dims the room only while you look at a shared screen. At 0%, the device's own dimming is left as is.";
+        public override string XrDimmingNote => "Dims the glasses only while you look at a shared screen.";
         public override string XrHostDim => "Darken the Host's Screen";
         public override string XrHostDimNote => "Turns the host's screen black while connected.";
         public override string XrHostDimOfflineNote => "Available while connected to the host.";
@@ -76,7 +76,21 @@ namespace ChatterMascot.Ui
         public override string XrServerAddress => "Server";
         public override string XrServerSearching => "Searching…";
         public override string XrServerConnectedNote => "Connected";
-        public override string XrServerDisconnectedNote => "Not connected";
+        public override string XrServerConnectingNote => "Connecting…";
+        public override string XrServerUnreachableNote => "Can't connect";
+        public override string XrConnectionMode => "Connect via";
+        public override string XrModeLan => "Local network";
+        public override string XrModeTailscale => "Tailscale";
+        public override string XrModeCustom => "Custom address";
+        public override string XrModeLanNote => "Connects to a server on the same network.";
+        public override string XrModeLanNoTailscaleNote => "Once connected, Tailscale appears if the host uses it.";
+        public override string XrModeTailscaleNote => "Connects to the server over Tailscale.";
+        public override string XrModeCustomNote => "Connects to ChatterAgent at the IP or host name you enter.";
+        public override string XrConnectionUrl => "Enter address…";
+        public override string XrConnectionUrlUnset => "Not set";
+        public override string XrConnectionUrlMalformed => "Enter a URL starting with ws:// or wss://.";
+        public override string XrConnectionUrlInsecure => "Use wss:// over the internet.";
+        public override string XrConnectionUrlKeyboardUnavailable => "Couldn't open the keyboard.";
         public override string XrShareStart => "Share Screen…";
         public override string XrShareStop => "Stop Sharing";
         public override string XrShareStartNote => "Choose windows to share.";
@@ -114,12 +128,13 @@ namespace ChatterMascot.Ui
         public override string XrPairBadResponse => "Couldn't read the server's response.";
         public override string XrBack => "Back";
         public override string ServerUnreachableToast =>
-            "Can't reach the server\nCheck that the server is running,\nthen restart the app.";
+            "Can't reach the server\nCheck that it is running, then restart the app.";
         public override string ServerNotFoundToast =>
-            "Can't find the server\nCheck that the host's server is exposed to the LAN (host 0.0.0.0)\nand on the same network.";
+            "Can't find the server\nCheck the same network and that it is exposed to the LAN.";
         public override string PairingNeededToast =>
-            "Can't reach the server\nShow a PIN from \"Pair with Android…\" in the ChatterAgent menu on the host,\n" +
-            "then enter it from \"Pair…\" in the settings panel.";
+            "Pair from \"Pair…\" in the settings panel\nThe PIN is under \"Pair with Android…\" in ChatterAgent.";
+        public override string AddressUnreachableToast =>
+            "Can't reach the address\nCheck the address and port.";
         public override string UpdateAvailableToast(string version) =>
             $"A new version {version} is available\nInstall the APK from the Release page with adb install -r.";
         public override string PairingDialogMessage =>

@@ -20,6 +20,15 @@ namespace ChatterMascot.Settings
         /// <summary>接続先の表示。値は持たない（表示だけ）。XR の設定パネルだけに出す</summary>
         public const string ServerInfo = "serverInfo";
 
+        /// <summary>繋ぎ方（<see cref="MascotSettings.Mode"/>）。XR の設定パネルだけに出す</summary>
+        public const string ConnectionMode = "connectionMode";
+
+        /// <summary>
+        /// 「指定」する接続先をキーボードで入れる。繋ぎ方が <c>custom</c> のときだけ出す。
+        /// XR の設定パネルだけに出す。
+        /// </summary>
+        public const string ConnectionUrl = "connectionUrl";
+
         /// <summary>共有の開始・停止。押した瞬間だけ意味を持つ。XR の設定パネルだけに出す</summary>
         public const string XrShareToggle = "xrShareToggle";
 
@@ -157,8 +166,10 @@ namespace ChatterMascot.Settings
                 SettingKeys.ServerInfo, text.XrServerAddress,
                 // ★ 読めない接続先を「探しています…」と出さない（探していないのに探しているように見える）
                 c.ServerAddress == null ? text.XrServerSearching : c.ServerAddress.Length > 0 ? c.ServerAddress : "—",
-                note: c.ServerConnected ? text.XrServerConnectedNote : text.XrServerDisconnectedNote));
-            // ★ 入力の行はここに直に足さない。1 タブに載せる行が増えると文字が小さくなるので、
+                note: c.ServerConnected ? text.XrServerConnectedNote
+                    : c.ServerUnreachable ? text.XrServerUnreachableNote : text.XrServerConnectingNote));
+            AddConnectionMode(items, c, settings);
+            // ★ PIN の入力の行はここに直に足さない。1 タブに載せる行が増えると文字が小さくなるので、
             //   入力はサブページに逃がす
             items.Add(SettingSpec.Button(SettingKeys.PairingOpen, text.XrPairOpen));
 
@@ -214,6 +225,53 @@ namespace ChatterMascot.Settings
             items.Add(SettingSpec.Footer(text.XrVersion(c.AppVersion)));
 
             return items;
+        }
+
+        /// <summary>
+        /// 繋ぎ方の Choice と、<c>custom</c> のときだけ出す接続先の入力ボタン（→ <see cref="BuildXr"/>）。
+        ///
+        /// ★ <b>覚えた Tailscale のアドレスが無い間は <c>tailscale</c> を選択肢に入れない</b>。
+        ///   選んでも繋ぎ先が無く、<c>lan</c> と同じに動くだけになる。
+        ///   ファイルに <c>tailscale</c> と書かれていても、アドレスが無ければ <c>lan</c> として出す
+        ///   （選択中の値は選択肢の中にあること）。
+        /// ★ <b>note は常に出す。</b> 有無が変わると <c>XrSettingsPanel.Signature</c> が変わってパネルが
+        ///   行を作り直し、押そうとした行がずれる。
+        /// </summary>
+        private static void AddConnectionMode(List<SettingSpec> items, SettingsContext c, MascotSettings settings)
+        {
+            var text = c.Text;
+            var hasTailscale = !string.IsNullOrEmpty(settings.TailscaleUrl);
+            var mode = settings.Mode;
+            if (!SettingsMapping.IsKnownMode(mode) || (mode == SettingsMapping.ModeTailscale && !hasTailscale))
+            {
+                mode = SettingsMapping.ModeLan;
+            }
+
+            var choices = new List<SettingChoice>
+            {
+                new SettingChoice(SettingsMapping.ModeLan, text.XrModeLan),
+            };
+            if (hasTailscale) choices.Add(new SettingChoice(SettingsMapping.ModeTailscale, text.XrModeTailscale));
+            choices.Add(new SettingChoice(SettingsMapping.ModeCustom, text.XrModeCustom));
+
+            string note;
+            switch (mode)
+            {
+                case SettingsMapping.ModeTailscale: note = text.XrModeTailscaleNote; break;
+                case SettingsMapping.ModeCustom: note = text.XrModeCustomNote; break;
+                default: note = hasTailscale ? text.XrModeLanNote : text.XrModeLanNoTailscaleNote; break;
+            }
+            // ★ ペアリングの間は替えさせない。ペアリングは始めた時点の繋ぎ方で送り先を決め、終わると
+            //   そこへ繋ぎ直すので、途中で替えると設定と実際の接続先が食い違う
+            items.Add(SettingSpec.Choice(
+                SettingKeys.ConnectionMode, text.XrConnectionMode, mode, choices,
+                enabled: !c.PairingRunning, note: note));
+
+            if (mode != SettingsMapping.ModeCustom) return;
+            items.Add(SettingSpec.Button(
+                SettingKeys.ConnectionUrl, text.XrConnectionUrl,
+                enabled: !c.PairingRunning,
+                note: string.IsNullOrEmpty(settings.ServerUrl) ? text.XrConnectionUrlUnset : settings.ServerUrl));
         }
 
         /// <summary>

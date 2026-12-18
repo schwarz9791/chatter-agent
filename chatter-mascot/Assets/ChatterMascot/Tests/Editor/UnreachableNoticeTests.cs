@@ -23,5 +23,46 @@ namespace ChatterMascot.Tests
         {
             Assert.AreEqual(expected, UnreachableNotices.Decide(hasToken, connectedOnce, canPrompt));
         }
+
+        [TestCase(UnreachableNotice.PairingToast, true, UnreachableNotice.PairingToast)]
+        [TestCase(UnreachableNotice.PairingToast, false, UnreachableNotice.AddressUnreachable)]
+        [TestCase(UnreachableNotice.PairingPrompt, true, UnreachableNotice.PairingPrompt)]
+        [TestCase(UnreachableNotice.PairingPrompt, false, UnreachableNotice.AddressUnreachable)]
+        [TestCase(UnreachableNotice.ServerDown, true, UnreachableNotice.ServerDown)]
+        [TestCase(UnreachableNotice.ServerDown, false, UnreachableNotice.ServerDown)]
+        public void RefineChangesOnlyPairingNotices(UnreachableNotice decided, bool responds, UnreachableNotice expected)
+        {
+            Assert.AreEqual(expected, UnreachableNotices.Refine(decided, responds));
+        }
+
+        [Test]
+        public void ToastTextsFitTwoLines()
+        {
+            foreach (var text in new[] { UiText.Ja, UiText.En })
+            {
+                var toasts = new[]
+                {
+                    text.PairingNeededToast, text.ServerUnreachableToast, text.ServerNotFoundToast,
+                    text.AddressUnreachableToast, text.UpdateAvailableToast("1.2.3"), text.XrScreenCertChanged,
+                    text.XrScreenApprove("123456"), text.XrMicOn, text.XrMicOff, text.XrMicPermissionDenied,
+                    text.XrPairing, text.XrPairDone,
+                };
+                foreach (var toast in toasts)
+                {
+                    Assert.LessOrEqual(toast.Split('\n').Length, 2, toast);
+                }
+            }
+        }
+
+        [TestCase(0, false, false)]
+        [TestCase(0, true, false)]
+        [TestCase(1, true, true)]
+        [TestCase(1, false, false)]
+        [TestCase(4, false, false)]
+        [TestCase(5, false, true)]
+        public void ShouldNotifyByThreshold(int failures, bool switchedByUser, bool expected)
+        {
+            Assert.AreEqual(expected, UnreachableNotices.ShouldNotify(failures, switchedByUser, 5));
+        }
     }
 }

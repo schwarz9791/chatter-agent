@@ -430,7 +430,7 @@ namespace ChatterMascot.Xr
                 // ★ 何にも当たっていなくても、指している向きは見せる。奥行きはキャラに揃える
                 //   （→ XrCursorGazeSource.PointNearModel）
                 _cursor.Show(XrCursorGazeSource.PointNearModel(ray, _stage), camera,
-                    armed ? XrCursorView.Look.Armed : XrCursorView.Look.Miss, hand.Down);
+                    XrCursorView.Look.Miss, hand.Down);
                 return;
             }
 
@@ -442,21 +442,18 @@ namespace ChatterMascot.Xr
                              aim.Target == AimTarget.PlaneOffset ||
                              (aim.Target == AimTarget.Model && !aim.WalksInstead));
             // ★ 板の中身で Mac を操作している間は、円ではなく先端が指す先に来る矢印を出す（映像の Mac のカーソルは
-            //   消えているので、指す先は矢印だけが示す）。押している間は塗りが緑、構えた間は橙。
+            //   消えているので、指す先は矢印だけが示す）。
             //   Mac が操作を受け付けているかは分からないので見ない。板やスライダーを動かしている間は円
             var operatingMac = !holdingSlider &&
                                aim.Target == AimTarget.Board && aim.BoardPart == BoardPart.Body &&
                                (_grabbedHand == null || (_grabbed == Grabbed.BoardBody && aim.Board == _heldBoard)) && MayControlScreen(hand);
             if (operatingMac)
             {
-                var pressed = _grabbedHand != null && _grabbed == Grabbed.BoardBody;
                 aim.Board.TryGetPose(out _, out var boardRotation);
-                _cursor.ShowArrow(aim.Point, camera, boardRotation,
-                    armed ? XrCursorView.Look.Armed : pressed ? XrCursorView.Look.Pressed : XrCursorView.Look.Point,
-                    hand.Down);
+                _cursor.ShowArrow(aim.Point, camera, boardRotation, armed, hand.Down);
                 return;
             }
-            var look = armed ? XrCursorView.Look.Armed : grabbable ? XrCursorView.Look.Grab : XrCursorView.Look.Point;
+            var look = grabbable ? XrCursorView.Look.Grab : XrCursorView.Look.Point;
             _cursor.Show(aim.Point, camera, look, hand.Down);
         }
 

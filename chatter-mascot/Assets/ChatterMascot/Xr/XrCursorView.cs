@@ -27,12 +27,6 @@ namespace ChatterMascot.Xr
 
             /// <summary>つまめば掴む対象（キャラクター・板・歩行範囲のハンドル）。</summary>
             Grab,
-
-            /// <summary>板の中身を長押しして構えた。動かせばドラッグ、動かさず離せば右クリックになる。</summary>
-            Armed,
-
-            /// <summary>板の中身を押している（構える前）。矢印の塗りがこの色になる。</summary>
-            Pressed,
         }
 
         // ── 見た目の既定値（実測値ではない） ─────────────────
@@ -66,11 +60,8 @@ namespace ChatterMascot.Xr
         private static readonly Color BorderColor = new Color(0.62f, 0.62f, 0.64f, 1f);
         private static readonly Color BorderGrabbableColor = new Color(0.66f, 0.78f, 0.98f, 1f);
 
-        /// <summary>構えた合図の色。円の縁と矢印の塗りで共通。</summary>
-        private static readonly Color ArmedColor = new Color(1f, 0.6f, 0.15f, 1f);
-
         private static readonly Color ArrowFillPointColor = new Color(0.16f, 0.16f, 0.18f, 1f);
-        private static readonly Color ArrowFillPressedColor = new Color(0.2f, 0.78f, 0.35f, 1f);
+        private static readonly Color ArrowFillArmedColor = new Color(0.08f, 0.18f, 0.45f, 1f);
 
         private Transform _disc;
         private Transform _border;
@@ -105,7 +96,7 @@ namespace ChatterMascot.Xr
 
             HideArrow();
             var normal = toCamera / distance;
-            var target = (look == Look.Grab || look == Look.Armed ? GrabbableScale : 1f) * (pinching ? PinchingScale : 1f);
+            var target = (look == Look.Grab ? GrabbableScale : 1f) * (pinching ? PinchingScale : 1f);
             // ★ 出し直したときは目標の大きさから始める（前回の大きさから伸び縮みさせない）
             _scale = _shown
                 ? Mathf.Lerp(_scale, target, 1f - Mathf.Exp(-ScaleFollowRate * Time.unscaledDeltaTime))
@@ -136,9 +127,9 @@ namespace ChatterMascot.Xr
 
         /// <summary>
         /// 矢印を、先端が <paramref name="point"/> に来るように出す。毎フレーム呼ぶ。
-        /// 板の面に沿わせて置き、板のどちら側から見ても手前に出す。
+        /// 板の面に沿わせて置き、板のどちら側から見ても手前に出す。<paramref name="armed"/> は長押しで構えた合図で、塗りの色を変える。
         /// </summary>
-        public void ShowArrow(Vector3 point, Vector3 cameraPosition, Quaternion boardRotation, Look look, bool pinching)
+        public void ShowArrow(Vector3 point, Vector3 cameraPosition, Quaternion boardRotation, bool armed, bool pinching)
         {
             if (!_built) Build();
             if (_buildFailed) return;
@@ -159,7 +150,7 @@ namespace ChatterMascot.Xr
                 ? Mathf.Lerp(_scale, target, 1f - Mathf.Exp(-ScaleFollowRate * Time.unscaledDeltaTime))
                 : target;
 
-            var fillColor = ArrowFillColorFor(look);
+            var fillColor = armed ? ArrowFillArmedColor : ArrowFillPointColor;
             if (!_arrowShown || fillColor != _arrowFillColor)
             {
                 _arrowFillMaterial.SetColor("_BaseColor", fillColor);
@@ -188,19 +179,8 @@ namespace ChatterMascot.Xr
             switch (look)
             {
                 case Look.Grab: return BorderGrabbableColor;
-                case Look.Armed: return ArmedColor;
                 case Look.Miss: return FillColor;
                 default: return BorderColor;
-            }
-        }
-
-        private static Color ArrowFillColorFor(Look look)
-        {
-            switch (look)
-            {
-                case Look.Armed: return ArmedColor;
-                case Look.Pressed: return ArrowFillPressedColor;
-                default: return ArrowFillPointColor;
             }
         }
 

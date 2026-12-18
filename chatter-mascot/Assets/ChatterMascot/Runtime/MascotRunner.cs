@@ -230,6 +230,10 @@ namespace ChatterMascot
         /// <summary>今のクライアントがサーバーに繋がっているか。設定パネルの表示用。</summary>
         public bool ServerConnected { get; private set; }
 
+        /// <summary>繋がっておらず、繋がらない旨の案内を出した後か。設定パネルの表示用。</summary>
+        public bool ServerUnreachable =>
+            !ServerConnected && (_warnedUnreachable || (_discovering && _warnedDiscoveryNotFound));
+
         /// <summary>LAN から接続先を探している最中か。設定パネルの表示用。</summary>
         public bool ServerDiscovering => _discovering;
 
@@ -305,6 +309,9 @@ namespace ChatterMascot
         private float _discoveryRestartedAt;
         private bool _warnedUnreachable;
         private bool _connectedOnce;
+
+        /// <summary>設定パネルで接続先を替えた直後は <c>true</c>。最初の失敗で案内を出す。繋がれば戻る。</summary>
+        private bool _switchedByUser;
         private bool _warnedDiscoveryNotFound;
 
         /// <summary>探索結果を見に行く間隔。</summary>
@@ -318,6 +325,9 @@ namespace ChatterMascot
 
         /// <summary>接続の確立にこの回数続けて失敗したら、確認すべきことを1回だけ知らせる。</summary>
         private const int ConnectFailureNoticeCount = 5;
+
+        /// <summary>トークン無しで接続先の応答を確かめる待ち時間（ミリ秒）。</summary>
+        private const int ProbeTimeoutMs = 5000;
 
         /// <summary>この間見つからなければ、確認すべきことを1回だけ知らせる。</summary>
         private const float DiscoveryNotFoundNoticeSeconds = 10f;
@@ -981,6 +991,9 @@ namespace ChatterMascot
         {
             if (_shuttingDown) return false;
 
+            _connectedOnce = false;
+            _switchedByUser = true;
+
             var target = ConnectionTarget.Resolve(settings);
             if (!target.IsLan) return Reconnect(target.Url, target.Token);
 
@@ -1075,8 +1088,32 @@ namespace ChatterMascot
         /// </summary>
         public Action PairingPrompt { get; set; }
 
-        /// <summary>このセッションで一度でも繋がったか。一度 <c>true</c> になれば戻らない。</summary>
+        /// <summary>今の接続先に一度でも繋がったか。接続先を設定パネルで替えると <c>false</c> に戻る。</summary>
         public bool ConnectedOnce => _connectedOnce;
+
+        /// <summary>
+        /// ★ トークンが無いと 401 と到達不能を見分けられないので、応答の有無でペアリングかアドレスの確認かを選ぶ。
+        ///   待つ間に接続先が替わった・繋がった・終了したなら、何も出さない。
+        /// </summary>
+        private async Task NotifyPairingOrAddressAsync(SpeechClient client, UnreachableNotice decided)
+        {
+            var responds = await ServerProbe.RespondsAsync(ChatterMascot.Net.ServerUrl.ToHttpBase(ServerUrl), ProbeTimeoutMs);
+            Debug.Log("[Mascot] Address probe: " + (responds ? "a server answered" : "no answer"));
+            if (this == null || _shuttingDown || _client != client || ServerConnected) return;
+
+            switch (UnreachableNotices.Refine(decided, responds))
+            {
+                case UnreachableNotice.PairingPrompt:
+                    PairingPrompt();
+                    break;
+                case UnreachableNotice.AddressUnreachable:
+                    DeviceToast.Show(UiText.For(Application.systemLanguage).AddressUnreachableToast);
+                    break;
+                default:
+                    DeviceToast.Show(UiText.For(Application.systemLanguage).PairingNeededToast);
+                    break;
+            }
+        }
 
         private void Update()
         {
@@ -1093,22 +1130,19 @@ namespace ChatterMascot
             // ★ 端末に出すのは使う人が打てる手だけにする。トークンの不一致（401）も同じ失敗として
             //   数えられるが、Android では見分けられないので、候補としてログにだけ残す
             if (_client != null && !_warnedUnreachable
-                && _client.ConsecutiveConnectFailures >= ConnectFailureNoticeCount)
+                && UnreachableNotices.ShouldNotify(_client.ConsecutiveConnectFailures, _switchedByUser, ConnectFailureNoticeCount))
             {
                 _warnedUnreachable = true;
                 Debug.LogWarning("[Mascot] Cannot connect to the server. Either the server is stopped, its address changed, " +
                                  "or the token is wrong (indistinguishable from 401 on Android)");
-                switch (UnreachableNotices.Decide(ServerToken.Length > 0, _connectedOnce, PairingPrompt != null))
+                var decided = UnreachableNotices.Decide(ServerToken.Length > 0, _connectedOnce, PairingPrompt != null);
+                if (decided == UnreachableNotice.ServerDown)
                 {
-                    case UnreachableNotice.ServerDown:
-                        DeviceToast.Show(UiText.For(Application.systemLanguage).ServerUnreachableToast);
-                        break;
-                    case UnreachableNotice.PairingPrompt:
-                        PairingPrompt();
-                        break;
-                    default:
-                        DeviceToast.Show(UiText.For(Application.systemLanguage).PairingNeededToast);
-                        break;
+                    DeviceToast.Show(UiText.For(Application.systemLanguage).ServerUnreachableToast);
+                }
+                else
+                {
+                    _ = NotifyPairingOrAddressAsync(_client, decided);
                 }
             }
 
@@ -1218,6 +1252,7 @@ namespace ChatterMascot
         {
             ServerConnected = true;
             _connectedOnce = true;
+            _switchedByUser = false;
             _warnedBadFrame = false;
             _warnedUnreachable = false;
             _audioDeclarationChecked = false;

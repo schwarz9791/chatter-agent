@@ -578,9 +578,14 @@ namespace ChatterMascot.Tests
 
             Assert.That(searching.Kind, Is.EqualTo(SettingKind.Info));
             Assert.That(searching.Value, Is.EqualTo(UiText.Ja.XrServerSearching));
-            Assert.That(searching.Note, Is.EqualTo(UiText.Ja.XrServerDisconnectedNote));
+            Assert.That(searching.Note, Is.EqualTo(UiText.Ja.XrServerConnectingNote));
             Assert.That(connected.Value, Is.EqualTo("192.168.1.5:8570"));
             Assert.That(connected.Note, Is.EqualTo(UiText.Ja.XrServerConnectedNote));
+
+            context.ServerConnected = false;
+            context.ServerUnreachable = true;
+            var unreachable = Find(SettingsSchema.BuildXr(context), SettingKeys.ServerInfo);
+            Assert.That(unreachable.Note, Is.EqualTo(UiText.Ja.XrServerUnreachableNote));
         }
 
         /// <summary>読めない接続先は、探している最中と見分けがつくように出す</summary>

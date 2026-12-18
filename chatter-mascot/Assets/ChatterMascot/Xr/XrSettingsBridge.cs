@@ -124,6 +124,7 @@ namespace ChatterMascot.Xr
         /// <summary>直近に <see cref="RebuildContext"/> で見た接続と共有の状態（<see cref="WatchConnection"/> が見る）。</summary>
         private string _lastServerAddress;
         private bool _lastServerConnected;
+        private bool _lastServerUnreachable;
         private ShareLink _lastShareLink;
 
         private MascotRunner _runner;
@@ -369,7 +370,9 @@ namespace ChatterMascot.Xr
                 Debug.LogWarning("[Mascot] XR settings: could not switch the connection");
                 return;
             }
-            if (next.AssetSync != SettingsMapping.AssetSyncOff) runner.TryStartAssetSync(requested: false);
+            // ★ トークンの無い custom は同期が失敗するだけで、トーストが重なる。ペアリングの成功後に同期が始まる
+            var noToken = next.Mode == SettingsMapping.ModeCustom && string.IsNullOrEmpty(ConnectionTarget.Resolve(next).Token);
+            if (next.AssetSync != SettingsMapping.AssetSyncOff && !noToken) runner.TryStartAssetSync(requested: false);
         }
 
         /// <summary>
@@ -461,6 +464,7 @@ namespace ChatterMascot.Xr
             var runner = ResolveRunner();
             if (CurrentServerAddress(runner) == _lastServerAddress
                 && CurrentServerConnected(runner) == _lastServerConnected
+                && CurrentServerUnreachable(runner) == _lastServerUnreachable
                 && CurrentShareLink() == _lastShareLink) return;
 
             Refresh();
@@ -474,6 +478,8 @@ namespace ChatterMascot.Xr
         }
 
         private static bool CurrentServerConnected(MascotRunner runner) => runner != null && runner.ServerConnected;
+
+        private static bool CurrentServerUnreachable(MascotRunner runner) => runner != null && runner.ServerUnreachable;
 
         private ShareLink CurrentShareLink() => _screens != null && _screens.enabled ? _screens.Link : ShareLink.Disconnected;
 
@@ -756,9 +762,11 @@ namespace ChatterMascot.Xr
 
             _context.ServerAddress = CurrentServerAddress(runner);
             _context.ServerConnected = CurrentServerConnected(runner);
+            _context.ServerUnreachable = CurrentServerUnreachable(runner);
             _context.ShareLink = CurrentShareLink();
             _lastServerAddress = _context.ServerAddress;
             _lastServerConnected = _context.ServerConnected;
+            _lastServerUnreachable = _context.ServerUnreachable;
             _lastShareLink = _context.ShareLink;
         }
 

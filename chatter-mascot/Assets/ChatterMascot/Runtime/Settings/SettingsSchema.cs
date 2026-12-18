@@ -166,7 +166,8 @@ namespace ChatterMascot.Settings
                 SettingKeys.ServerInfo, text.XrServerAddress,
                 // ★ 読めない接続先を「探しています…」と出さない（探していないのに探しているように見える）
                 c.ServerAddress == null ? text.XrServerSearching : c.ServerAddress.Length > 0 ? c.ServerAddress : "—",
-                note: c.ServerConnected ? text.XrServerConnectedNote : text.XrServerDisconnectedNote));
+                note: c.ServerConnected ? text.XrServerConnectedNote
+                    : c.ServerUnreachable ? text.XrServerUnreachableNote : text.XrServerConnectingNote));
             AddConnectionMode(items, c, settings);
             // ★ PIN の入力の行はここに直に足さない。1 タブに載せる行が増えると文字が小さくなるので、
             //   入力はサブページに逃がす

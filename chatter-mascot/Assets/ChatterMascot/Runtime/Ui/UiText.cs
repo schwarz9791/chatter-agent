@@ -96,7 +96,8 @@ namespace ChatterMascot.Ui
         public abstract string XrServerAddress { get; }
         public abstract string XrServerSearching { get; }
         public abstract string XrServerConnectedNote { get; }
-        public abstract string XrServerDisconnectedNote { get; }
+        public abstract string XrServerConnectingNote { get; }
+        public abstract string XrServerUnreachableNote { get; }
         public abstract string XrConnectionMode { get; }
         public abstract string XrModeLan { get; }
         public abstract string XrModeTailscale { get; }
@@ -149,6 +150,7 @@ namespace ChatterMascot.Ui
         public abstract string ServerUnreachableToast { get; }
         public abstract string ServerNotFoundToast { get; }
         public abstract string PairingNeededToast { get; }
+        public abstract string AddressUnreachableToast { get; }
         public abstract string UpdateAvailableToast(string version);
         public abstract string PairingDialogMessage { get; }
         public abstract string Cancel { get; }

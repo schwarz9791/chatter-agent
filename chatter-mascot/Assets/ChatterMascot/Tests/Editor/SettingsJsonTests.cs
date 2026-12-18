@@ -403,6 +403,156 @@ namespace ChatterMascot.Tests
         }
 
         [Test]
+        public void RoundTripsTheConnectionModeAndTheNewKeys()
+        {
+            var settings = MascotSettings.Defaults
+                .WithMode(SettingsMapping.ModeTailscale)
+                .WithServerUrl("wss://mascot.example:443")
+                .WithToken("mac-token")
+                .WithCustomToken("custom-token")
+                .WithTailscaleUrl("ws://100.101.102.103:8570");
+
+            var written = SettingsJson.Write(settings);
+            var parsed = Parse(written);
+
+            Assert.That(parsed.Mode, Is.EqualTo("tailscale"));
+            Assert.That(parsed.ServerUrl, Is.EqualTo("wss://mascot.example:443"));
+            Assert.That(parsed.Token, Is.EqualTo("mac-token"));
+            Assert.That(parsed.CustomToken, Is.EqualTo("custom-token"));
+            Assert.That(parsed.TailscaleUrl, Is.EqualTo("ws://100.101.102.103:8570"));
+            Assert.That(_warnings, Is.Empty);
+        }
+
+        [Test]
+        public void WritesEveryConnectionKeyEvenWhenUnset()
+        {
+            var written = SettingsJson.Write(MascotSettings.Defaults);
+
+            Assert.That(written, Does.Contain("\"mode\": \"lan\""));
+            Assert.That(written, Does.Contain("\"customToken\": \"\""));
+            Assert.That(written, Does.Contain("\"tailscaleUrl\": \"\""));
+        }
+
+        /// <summary>★ 以前のファイル（serverUrl が空）は lan のまま</summary>
+        [Test]
+        public void WithoutModeAnEmptyServerUrlMeansLan()
+        {
+            var parsed = Parse("{\"connection\":{\"token\":\"abc\"}}");
+
+            Assert.That(parsed.Mode, Is.EqualTo("lan"));
+            Assert.That(parsed.Token, Is.EqualTo("abc"));
+            Assert.That(parsed.CustomToken, Is.Empty);
+        }
+
+        /// <summary>
+        /// ★ <c>configure-android.sh ws://…</c> が書いたファイルは、更新後も同じ先へ同じトークンで繋ぐ。
+        /// </summary>
+        [Test]
+        public void WithoutModeAServerUrlMeansCustomAndCopiesTheTokenOver()
+        {
+            var parsed = Parse("{\"connection\":{\"serverUrl\":\"ws://192.168.1.5:8570\",\"token\":\"abc\"}}");
+
+            Assert.That(parsed.Mode, Is.EqualTo("custom"));
+            Assert.That(parsed.ServerUrl, Is.EqualTo("ws://192.168.1.5:8570"));
+            Assert.That(parsed.CustomToken, Is.EqualTo("abc"));
+            Assert.That(parsed.Token, Is.EqualTo("abc"));
+        }
+
+        [Test]
+        public void TheTokenIsCopiedRegardlessOfKeyOrder()
+        {
+            var parsed = Parse("{\"connection\":{\"token\":\"abc\",\"serverUrl\":\"ws://192.168.1.5:8570\"}}");
+
+            Assert.That(parsed.Mode, Is.EqualTo("custom"));
+            Assert.That(parsed.CustomToken, Is.EqualTo("abc"));
+        }
+
+        /// <summary>★ キーがあれば（空でも）写さない。接続先を替えて空に戻した値を、元のトークンで埋めない</summary>
+        [Test]
+        public void AnExplicitEmptyCustomTokenIsNotFilledIn()
+        {
+            var parsed = Parse(
+                "{\"connection\":{\"mode\":\"custom\",\"serverUrl\":\"ws://192.168.1.5:8570\"," +
+                "\"token\":\"abc\",\"customToken\":\"\"}}");
+
+            Assert.That(parsed.Mode, Is.EqualTo("custom"));
+            Assert.That(parsed.CustomToken, Is.Empty);
+        }
+
+        [Test]
+        public void ExplicitCustomWithoutACustomTokenCopiesTheToken()
+        {
+            var parsed = Parse(
+                "{\"connection\":{\"mode\":\"custom\",\"serverUrl\":\"ws://192.168.1.5:8570\",\"token\":\"abc\"}}");
+
+            Assert.That(parsed.CustomToken, Is.EqualTo("abc"));
+        }
+
+        [Test]
+        public void LanAndTailscaleDoNotCopyTheToken()
+        {
+            var lan = Parse("{\"connection\":{\"mode\":\"lan\",\"serverUrl\":\"ws://192.168.1.5:8570\",\"token\":\"abc\"}}");
+            var tailscale = Parse("{\"connection\":{\"mode\":\"tailscale\",\"token\":\"abc\"}}");
+
+            Assert.That(lan.Mode, Is.EqualTo("lan"));
+            Assert.That(lan.CustomToken, Is.Empty);
+            Assert.That(tailscale.Mode, Is.EqualTo("tailscale"));
+            Assert.That(tailscale.CustomToken, Is.Empty);
+        }
+
+        [Test]
+        public void AnUnknownModeWarnsAndIsInferredLikeAMissingOne()
+        {
+            var lan = Parse("{\"connection\":{\"mode\":\"vpn\"}}");
+            Assert.That(lan.Mode, Is.EqualTo("lan"));
+            Assert.That(_warnings, Has.Count.EqualTo(1));
+
+            _warnings.Clear();
+            var custom = Parse("{\"connection\":{\"mode\":5,\"serverUrl\":\"ws://192.168.1.5:8570\",\"token\":\"abc\"}}");
+            Assert.That(custom.Mode, Is.EqualTo("custom"));
+            Assert.That(custom.CustomToken, Is.EqualTo("abc"));
+            Assert.That(_warnings, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public void CustomTokenFollowsTheSameAlphabetAsTheToken()
+        {
+            var parsed = Parse("{\"connection\":{\"mode\":\"custom\",\"customToken\":\"abc def\"}}");
+
+            Assert.That(parsed.CustomToken, Is.Empty);
+            Assert.That(_warnings, Has.Count.EqualTo(1));
+            Assert.That(_warnings[0], Does.Not.Contain("abc def"));
+        }
+
+        [Test]
+        public void TailscaleUrlIsKeptOnlyForTailscaleWsAddresses()
+        {
+            Assert.That(Parse("{\"connection\":{\"tailscaleUrl\":\"ws://100.64.0.1:8570\"}}").TailscaleUrl,
+                Is.EqualTo("ws://100.64.0.1:8570"));
+            Assert.That(_warnings, Is.Empty);
+
+            foreach (var bad in new[]
+            {
+                "ws://192.168.1.5:8570", "wss://100.64.0.1:8570", "ws://100.128.0.1:8570", "ws://mac.ts.net:8570", "garbage",
+            })
+            {
+                _warnings.Clear();
+                var parsed = Parse("{\"connection\":{\"tailscaleUrl\":\"" + bad + "\"}}");
+                Assert.That(parsed.TailscaleUrl, Is.Empty, bad);
+                Assert.That(_warnings, Has.Count.EqualTo(1), bad);
+            }
+        }
+
+        [Test]
+        public void EmptyTailscaleUrlMeansNotRemembered()
+        {
+            var parsed = Parse("{\"connection\":{\"tailscaleUrl\":\"\"}}");
+
+            Assert.That(parsed.TailscaleUrl, Is.Empty);
+            Assert.That(_warnings, Is.Empty);
+        }
+
+        [Test]
         public void EmptyServerUrlMeansUnspecified()
         {
             var parsed = Parse("{\"connection\":{\"serverUrl\":\"\"}}");

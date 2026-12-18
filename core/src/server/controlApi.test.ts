@@ -55,6 +55,7 @@ function api(overrides: Partial<ControlApiDeps> = {}) {
     assetCatalog: stubAssetCatalog,
     pairing: createPairing({ token: "tok", randomPin: () => "0427" }),
     lan: () => true,
+    tailscaleUrl: () => null,
     ...overrides,
   });
 }
@@ -70,6 +71,15 @@ describe("GET /v1/health", () => {
     const res = api().health();
     expect(res.status).toBe(200);
     expect(body(res)).toEqual({ ok: true, version: VERSION });
+  });
+
+  it("Tailscale の接続先があれば tailscale に載せる", () => {
+    const res = api({ tailscaleUrl: () => "ws://100.64.0.1:8570" }).health();
+    expect(body(res)).toEqual({ ok: true, version: VERSION, tailscale: "ws://100.64.0.1:8570" });
+  });
+
+  it("接続先が無ければ tailscale のキーを出さない", () => {
+    expect(body<object>(api().health())).not.toHaveProperty("tailscale");
   });
 });
 

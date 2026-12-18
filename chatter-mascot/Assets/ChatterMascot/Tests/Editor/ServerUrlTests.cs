@@ -87,5 +87,94 @@ namespace ChatterMascot.Tests
         {
             Assert.That(ServerUrl.ToScreenEndpoint(url, out _, out _), Is.False);
         }
+
+        // ── Tailscale ───────────────────────────────
+
+        /// <summary>★ 100.64.0.0/10 の境界。100.63 と 100.128 は範囲外</summary>
+        [TestCase("100.64.0.0", true)]
+        [TestCase("100.100.1.2", true)]
+        [TestCase("100.127.255.255", true)]
+        [TestCase("100.63.255.255", false)]
+        [TestCase("100.128.0.0", false)]
+        [TestCase("101.64.0.1", false)]
+        [TestCase("10.64.0.1", false)]
+        [TestCase("100.64.1", false)]
+        [TestCase("100.64.0.1.2", false)]
+        [TestCase("100.064.0.1", true)]
+        [TestCase("100.64.0.256", false)]
+        [TestCase("mac.ts.net", false)]
+        [TestCase("::1", false)]
+        [TestCase("", false)]
+        [TestCase(null, false)]
+        public void IsTailscaleHostCoversTheCgnatRange(string host, bool expected)
+        {
+            Assert.That(ServerUrl.IsTailscaleHost(host), Is.EqualTo(expected));
+        }
+
+        [TestCase("ws://100.101.102.103:8570", true)]
+        [TestCase("wss://100.101.102.103:8570", false)]
+        [TestCase("ws://192.168.1.5:8570", false)]
+        [TestCase("ws://mac.ts.net:8570", false)]
+        [TestCase("http://100.101.102.103:8570", false)]
+        [TestCase("garbage", false)]
+        [TestCase(null, false)]
+        public void IsTailscaleUrlNeedsWsAndATailscaleAddress(string url, bool expected)
+        {
+            Assert.That(ServerUrl.IsTailscaleUrl(url), Is.EqualTo(expected));
+        }
+
+        // ── 指定の接続先 ───────────────────────────
+
+        [TestCase("wss://mascot.example.com")]
+        [TestCase("wss://203.0.113.5:8570")]
+        [TestCase("ws://10.0.0.1:8570")]
+        [TestCase("ws://10.255.255.255:8570")]
+        [TestCase("ws://172.16.0.1:8570")]
+        [TestCase("ws://172.31.255.255:8570")]
+        [TestCase("ws://192.168.1.10:8570")]
+        [TestCase("ws://127.0.0.1:8570")]
+        [TestCase("ws://127.1.2.3:8570")]
+        [TestCase("ws://localhost:8570")]
+        [TestCase("ws://[::1]:8570")]
+        [TestCase("ws://169.254.10.20:8570")]
+        [TestCase("ws://[fe80::1]:8570")]
+        [TestCase("ws://[fd12:3456::1]:8570")]
+        [TestCase("ws://[fc00::1]:8570")]
+        [TestCase("ws://100.64.0.1:8570")]
+        [TestCase("ws://100.127.255.255:8570")]
+        [TestCase("ws://mac.local:8570")]
+        [TestCase("ws://Mac.Local:8570")]
+        [TestCase("ws://mac.tail1234.ts.net:8570")]
+        public void CheckCustomAcceptsWhatStaysOnAKnownNetwork(string url)
+        {
+            Assert.That(ServerUrl.CheckCustom(url), Is.EqualTo(ServerUrl.CustomCheck.Ok));
+        }
+
+        /// <summary>★ 平文でインターネットへ出る行き先は、トークンが流れるので受け付けない</summary>
+        [TestCase("ws://mascot.example.com:8570")]
+        [TestCase("ws://203.0.113.5:8570")]
+        [TestCase("ws://172.15.0.1:8570")]
+        [TestCase("ws://172.32.0.1:8570")]
+        [TestCase("ws://100.63.255.255:8570")]
+        [TestCase("ws://100.128.0.1:8570")]
+        [TestCase("ws://192.169.1.1:8570")]
+        [TestCase("ws://[2001:db8::1]:8570")]
+        [TestCase("ws://[fe00::1]:8570")]
+        [TestCase("ws://notlocal:8570")]
+        [TestCase("ws://example.local.evil.com:8570")]
+        public void CheckCustomRejectsPlainWsToTheInternet(string url)
+        {
+            Assert.That(ServerUrl.CheckCustom(url), Is.EqualTo(ServerUrl.CustomCheck.InsecureRemote));
+        }
+
+        [TestCase("http://192.168.1.10:8570")]
+        [TestCase("192.168.1.10:8570")]
+        [TestCase("ws://")]
+        [TestCase("")]
+        [TestCase(null)]
+        public void CheckCustomRejectsMalformedInput(string url)
+        {
+            Assert.That(ServerUrl.CheckCustom(url), Is.EqualTo(ServerUrl.CustomCheck.Malformed));
+        }
     }
 }

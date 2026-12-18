@@ -55,6 +55,8 @@ cd chatter-mascot
 | C. LAN 越し（Wi-Fi の実機） | `config.json` に `"host": "0.0.0.0"` を足して、ChatterAgent の「サーバーを再起動」（→ [サーバーを LAN に公開する](../README-ja.md#3-サーバーを-lan-に公開する)） | XR: 端末の設定パネルの「ペアリング…」に、XR なし: 繋がらないときに開くダイアログに、ChatterAgent の「Android とペアリング…」に出る4桁の PIN を入れます。mDNS が届かないとき: [繋がらないとき](../README-ja.md#5-繋がらないとき)を見る |
 | D. Mac と Android を同時に動かす | 別のランタイムルート・別ポートでもう1本 | B か C をそのポートで |
 
+XR の設定パネルの「繋ぎ方」で、ローカルネットワーク / Tailscale / 接続先を指定、を選べます（adb は要りません）。Tailscale は、Mac と端末の両方で Tailscale をオンにしておけば、LAN で一度繋いだ後に選べるようになります。接続先を指定すると、LAN の外のサーバーへも繋げます。
+
 ```bash
 # CLI プレーヤー（耳で聞くだけ。Unity を待たずに音が出ます）
 # ChatterAgent はマスコットを隠しているあいだ自分で起こします。手で起こすのは ChatterAgent を動かしていないときだけです（2つ繋ぐと文を取り合います）

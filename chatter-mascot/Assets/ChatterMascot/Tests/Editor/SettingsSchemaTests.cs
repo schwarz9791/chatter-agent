@@ -355,13 +355,123 @@ namespace ChatterMascot.Tests
                 null, SettingKeys.MotionPreview, SettingKeys.MotionPreviewPlay,
                 SettingKeys.Walk, SettingKeys.CursorGaze, SettingKeys.Blink,
                 null, SettingKeys.AssetSync, SettingKeys.AssetSyncNow,
-                null, null, SettingKeys.ServerInfo, SettingKeys.PairingOpen,
+                null, null, SettingKeys.ServerInfo, SettingKeys.ConnectionMode, SettingKeys.PairingOpen,
                 null, SettingKeys.XrDimming, SettingKeys.XrShowPlanes,
                 null, SettingKeys.ResetPosition, SettingKeys.ResetScreenPosition, SettingKeys.ResetAll,
                 null, SettingKeys.Quit,
                 null, SettingKeys.XrShareToggle, SettingKeys.XrScreenScale, SettingKeys.XrHandControl, SettingKeys.XrHostDim,
                 null,
             }));
+        }
+
+        // ── 繋ぎ方 ───────────────────────────────
+
+        private static SettingsContext ConnectionContext(string mode, string tailscaleUrl = "", string serverUrl = "")
+        {
+            var context = XrContext();
+            context.Settings = MascotSettings.Defaults
+                .WithMode(mode).WithTailscaleUrl(tailscaleUrl).WithServerUrl(serverUrl);
+            return context;
+        }
+
+        /// <summary>★ 覚えていない間は選べない。選んでも繋ぎ先が無い</summary>
+        [Test]
+        public void TailscaleIsNotOfferedUntilItHasBeenRemembered()
+        {
+            var items = SettingsSchema.BuildXr(ConnectionContext("lan"));
+
+            var choice = Find(items, SettingKeys.ConnectionMode);
+            Assert.That(choice.Kind, Is.EqualTo(SettingKind.Choice));
+            Assert.That(choice.Choices.Select(c => c.Value), Is.EqualTo(new[] { "lan", "custom" }));
+            Assert.That(choice.Value, Is.EqualTo("lan"));
+            Assert.That(choice.Note, Is.EqualTo(UiText.Ja.XrModeLanNoTailscaleNote));
+        }
+
+        [Test]
+        public void TailscaleIsOfferedOnceRemembered()
+        {
+            var items = SettingsSchema.BuildXr(ConnectionContext("tailscale", "ws://100.101.102.103:8570"));
+
+            var choice = Find(items, SettingKeys.ConnectionMode);
+            Assert.That(choice.Choices.Select(c => c.Value), Is.EqualTo(new[] { "lan", "tailscale", "custom" }));
+            Assert.That(choice.Value, Is.EqualTo("tailscale"));
+            Assert.That(choice.Note, Is.EqualTo(UiText.Ja.XrModeTailscaleNote));
+            Assert.That(Find(SettingsSchema.BuildXr(ConnectionContext("lan", "ws://100.101.102.103:8570")),
+                SettingKeys.ConnectionMode).Note, Is.EqualTo(UiText.Ja.XrModeLanNote));
+        }
+
+        /// <summary>★ ファイルが tailscale でもアドレスが無ければ、選択中の値が選択肢の外に出ないよう lan として出す</summary>
+        [Test]
+        public void TailscaleWithoutAnAddressIsShownAsLan()
+        {
+            var choice = Find(SettingsSchema.BuildXr(ConnectionContext("tailscale")), SettingKeys.ConnectionMode);
+
+            Assert.That(choice.Value, Is.EqualTo("lan"));
+        }
+
+        [Test]
+        public void TheAddressRowAppearsOnlyForCustom()
+        {
+            Assert.That(Find(SettingsSchema.BuildXr(ConnectionContext("lan")), SettingKeys.ConnectionUrl), Is.Null);
+            Assert.That(Find(SettingsSchema.BuildXr(ConnectionContext("tailscale", "ws://100.101.102.103:8570")),
+                SettingKeys.ConnectionUrl), Is.Null);
+
+            var unset = Find(SettingsSchema.BuildXr(ConnectionContext("custom")), SettingKeys.ConnectionUrl);
+            Assert.That(unset.Kind, Is.EqualTo(SettingKind.Button));
+            Assert.That(unset.Note, Is.EqualTo(UiText.Ja.XrConnectionUrlUnset));
+
+            var set = Find(SettingsSchema.BuildXr(ConnectionContext("custom", serverUrl: "wss://mascot.example:443")),
+                SettingKeys.ConnectionUrl);
+            Assert.That(set.Note, Is.EqualTo("wss://mascot.example:443"));
+        }
+
+        /// <summary>★ ペアリングは始めた時点の繋ぎ方で送り先を決めるので、その間は替えさせない</summary>
+        [Test]
+        public void TheConnectionCannotChangeWhilePairing()
+        {
+            var context = ConnectionContext("custom");
+            Assert.That(Find(SettingsSchema.BuildXr(context), SettingKeys.ConnectionMode).Enabled, Is.True);
+            Assert.That(Find(SettingsSchema.BuildXr(context), SettingKeys.ConnectionUrl).Enabled, Is.True);
+
+            context.PairingRunning = true;
+            Assert.That(Find(SettingsSchema.BuildXr(context), SettingKeys.ConnectionMode).Enabled, Is.False);
+            Assert.That(Find(SettingsSchema.BuildXr(context), SettingKeys.ConnectionUrl).Enabled, Is.False);
+        }
+
+        [Test]
+        public void TheAddressRowSitsBetweenTheModeAndPairing()
+        {
+            var keys = SettingsSchema.BuildXr(ConnectionContext("custom")).Select(s => s.Key).ToList();
+
+            Assert.That(keys.IndexOf(SettingKeys.ConnectionMode) + 1, Is.EqualTo(keys.IndexOf(SettingKeys.ConnectionUrl)));
+            Assert.That(keys.IndexOf(SettingKeys.ConnectionUrl) + 1, Is.EqualTo(keys.IndexOf(SettingKeys.PairingOpen)));
+        }
+
+        /// <summary>★ note の有無が変わるとパネルが行を作り直す。どの状態でも出す</summary>
+        [Test]
+        public void ConnectionRowsAlwaysCarryANote()
+        {
+            foreach (var context in new[]
+            {
+                ConnectionContext("lan"), ConnectionContext("lan", "ws://100.101.102.103:8570"),
+                ConnectionContext("tailscale", "ws://100.101.102.103:8570"),
+                ConnectionContext("custom"), ConnectionContext("custom", serverUrl: "wss://a.example"),
+            })
+            {
+                var items = SettingsSchema.BuildXr(context);
+                Assert.That(Find(items, SettingKeys.ConnectionMode).Note, Is.Not.Empty);
+                var url = Find(items, SettingKeys.ConnectionUrl);
+                if (url != null) Assert.That(url.Note, Is.Not.Empty);
+            }
+        }
+
+        /// <summary>★ 増えるのは最大 2 行。マスコットのタブ（行数が最多）より高くしない</summary>
+        [Test]
+        public void TheConnectionTabStaysShorterThanTheMascotTab()
+        {
+            var tabs = TabsOf(SettingsSchema.BuildXr(ConnectionContext("custom", "ws://100.101.102.103:8570")));
+
+            Assert.That(tabs[1].Value.Count, Is.LessThanOrEqualTo(tabs[0].Value.Count));
         }
 
         /// <summary>タブごとの中身。次の Tab までの項目を、タブのラベルで引く。</summary>

@@ -250,16 +250,40 @@ namespace ChatterMascot.Xr
 
         private TouchScreenKeyboard _keyboard;
 
-        private void OpenKeyboard()
+        /// <summary>開いているキーボードの用途。確定したときの行き先を決める。</summary>
+        private enum KeyboardPurpose
+        {
+            Pin,
+            Url,
+        }
+
+        private KeyboardPurpose _keyboardPurpose;
+
+        private void OpenKeyboard(KeyboardPurpose purpose)
         {
             if (_keyboard != null) return;
+
+            var noticeKey = purpose == KeyboardPurpose.Url ? SettingKeys.ConnectionUrl : SettingKeys.PairingClaim;
             if (!TouchScreenKeyboard.isSupported)
             {
-                Notice(SettingKeys.PairingClaim, _context.Text.XrPairKeyboardUnavailable);
+                Notice(noticeKey, purpose == KeyboardPurpose.Url
+                    ? _context.Text.XrConnectionUrlKeyboardUnavailable
+                    : _context.Text.XrPairKeyboardUnavailable);
                 Refresh();
                 return;
             }
-            Notice(SettingKeys.PairingClaim, null);
+            Notice(noticeKey, null);
+            _keyboardPurpose = purpose;
+
+            if (purpose == KeyboardPurpose.Url)
+            {
+                var host = MascotSettingsHost.Instance;
+                var current = host != null ? host.Current.ServerUrl : "";
+                _keyboard = TouchScreenKeyboard.Open(
+                    string.IsNullOrEmpty(current) ? "ws://" : current, TouchScreenKeyboardType.URL,
+                    false, false, false, false, "ws://", 0);
+                return;
+            }
             _keyboard = TouchScreenKeyboard.Open("", TouchScreenKeyboardType.NumberPad, false, false, false, false, "PIN", 4);
         }
 
@@ -270,7 +294,7 @@ namespace ChatterMascot.Xr
             _keyboard = null;
         }
 
-        /// <summary>確定（Done）のときだけ PIN として使う。取り消しやフォーカス喪失は捨てる。</summary>
+        /// <summary>確定（Done）のときだけ使う。取り消しやフォーカス喪失は捨てる。</summary>
         private void WatchKeyboard()
         {
             if (_keyboard == null) return;
@@ -280,6 +304,12 @@ namespace ChatterMascot.Xr
             var typed = status == TouchScreenKeyboard.Status.Done ? _keyboard.text : null;
             _keyboard = null;
             if (status != TouchScreenKeyboard.Status.Done) return;
+
+            if (_keyboardPurpose == KeyboardPurpose.Url)
+            {
+                CommitConnectionUrl(typed);
+                return;
+            }
 
             var pin = SettingsSchema.ParseTypedPin(typed);
             if (pin == null)
@@ -291,6 +321,55 @@ namespace ChatterMascot.Xr
             _context.PairingPin = pin;
             Refresh();
             _ = PairAsync();
+        }
+
+        /// <summary>
+        /// 入力した接続先を検査し、受け付けたら保存してその場で繋ぎ直す。拒否したら理由を行の note に出す。
+        ///
+        /// ★ <b>前と違う接続先なら <c>customToken</c> を空にする。</b> 別のサーバーへ古いトークンを送らない。
+        /// </summary>
+        private void CommitConnectionUrl(string typed)
+        {
+            var host = MascotSettingsHost.Instance;
+            if (host == null) return;
+
+            var url = (typed ?? "").Trim();
+            var text = _context.Text;
+            switch (ServerUrl.CheckCustom(url))
+            {
+                case ServerUrl.CustomCheck.Malformed:
+                    Notice(SettingKeys.ConnectionUrl, text.XrConnectionUrlMalformed);
+                    Refresh();
+                    return;
+                case ServerUrl.CustomCheck.InsecureRemote:
+                    Notice(SettingKeys.ConnectionUrl, text.XrConnectionUrlInsecure);
+                    Refresh();
+                    return;
+            }
+
+            var current = host.Current;
+            var next = current.WithServerUrl(url);
+            if (!string.Equals(current.ServerUrl, url, StringComparison.Ordinal)) next = next.WithCustomToken("");
+
+            Notice(SettingKeys.ConnectionUrl, null);
+            ApplyConnection(host, next);
+            Debug.Log("[Mascot] XR settings: connection address changed");
+            Refresh();
+        }
+
+        /// <summary>保存して、その場で繋ぎ直す。設定ファイルを書くのはここ（<c>MascotRunner</c> は書かない）。</summary>
+        private void ApplyConnection(MascotSettingsHost host, MascotSettings next)
+        {
+            host.Apply(next);
+
+            var runner = ResolveRunner();
+            if (runner == null) return;
+            if (!runner.ApplyConnection(next))
+            {
+                Debug.LogWarning("[Mascot] XR settings: could not switch the connection");
+                return;
+            }
+            if (next.AssetSync != SettingsMapping.AssetSyncOff) runner.TryStartAssetSync(requested: false);
         }
 
         /// <summary>
@@ -753,7 +832,25 @@ namespace ChatterMascot.Xr
                     return;
 
                 case SettingKeys.PairingKeyboard:
-                    OpenKeyboard();
+                    OpenKeyboard(KeyboardPurpose.Pin);
+                    return;
+
+                case SettingKeys.ConnectionMode:
+                {
+                    var current = host.Current;
+                    if (!SettingsMapping.IsKnownMode(value) || value == current.Mode) return;
+
+                    // ★ 開いている URL のキーボードは、確定されても行き先が無くなる
+                    if (_keyboard != null && _keyboardPurpose == KeyboardPurpose.Url) CloseKeyboard();
+                    Notice(SettingKeys.ConnectionUrl, null);
+                    ApplyConnection(host, current.WithMode(value));
+                    Debug.Log($"[Mascot] XR settings: connection mode changed to {value}");
+                    Refresh();
+                    return;
+                }
+
+                case SettingKeys.ConnectionUrl:
+                    OpenKeyboard(KeyboardPurpose.Url);
                     return;
 
                 case SettingKeys.PairingClaim:

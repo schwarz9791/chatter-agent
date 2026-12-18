@@ -297,6 +297,7 @@ namespace ChatterMascot.Xr
                 var grab = _origin.gameObject.AddComponent<XrGrab>();
                 var planeWires = _origin.gameObject.AddComponent<XrPlaneWires>();
                 _origin.gameObject.AddComponent<XrPlaneWatch>();
+                _origin.gameObject.AddComponent<TailscaleMemo>();
                 var settings = _origin.gameObject.AddComponent<XrSettingsBridge>();
                 settings.Begin(_stage, _origin, grab, walk, screens, planeWires);
                 grab.Begin(_origin, _stage, walk, settings, screens);

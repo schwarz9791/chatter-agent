@@ -219,7 +219,8 @@ namespace ChatterMascot
         ///   上書きを <c>Start</c> でやると<b>順序が未規定になる</b>。
         /// ★ <b>LAN から探すとき（→ <see cref="ResolveServerUrl"/>）は、見つかるまで既定値のまま。</b>
         ///   決まる前に読んでも既定値を焼くだけなので、読み手を足すときはセッションの開始後に読むこと。
-        /// ★ <b>ペアリング（<see cref="Reconnect"/>）で変わりうる。</b> 値を持ち越さず、使う時点で読むこと。
+        /// ★ <b>ペアリングと繋ぎ方の切り替え（<see cref="Reconnect"/> / <see cref="ApplyConnection"/>）で
+        ///   変わりうる。</b> 値を持ち越さず、使う時点で読むこと。
         /// </summary>
         public string ServerUrl
         {
@@ -233,15 +234,18 @@ namespace ChatterMascot
         public bool ServerDiscovering => _discovering;
 
         /// <summary>
-        /// 非ループバックの接続に要る共有トークン（<c>connection.token</c>）。空なら未指定。
+        /// 今の接続先に送る共有トークン。空なら未指定。繋ぎ方（<c>connection.mode</c>）で元の値が変わる
+        /// （<c>custom</c> は <c>customToken</c>、それ以外は <c>token</c>。→ <see cref="ConnectionTarget"/>）。
         ///
         /// ★ <see cref="ServerUrl"/> と同じ <c>settings.json</c> から <c>Awake</c> で読む
-        ///   （→ <see cref="ResolveServerUrl"/>）。以後はペアリングで受け取ったとき（<see cref="Reconnect"/>）だけ変わる。
+        ///   （→ <see cref="ResolveServerUrl"/>）。以後はペアリングと繋ぎ方の切り替え
+        ///   （<see cref="Reconnect"/> / <see cref="ApplyConnection"/>）のときだけ変わる。
         ///   <b>値そのものをログに出さないこと</b> ——
         ///   出してよいのは「あるかどうか」だけ。
-        /// ★★ <b>起動引数（<c>-serverUrl</c>）で接続先を上書きしたときは空にする。</b>
-        ///   トークンは接続先と対になる値なので、URL だけ差し替えてトークンを残すと、
-        ///   別ホストへ元のサーバーの資格情報を平文で送ることになる。トークンを渡す
+        /// ★★ <b>トークンは接続先と対になる値。</b> 指定した接続先へ Mac のトークンを送ると、
+        ///   別のホストへ資格情報を渡すことになる。
+        ///   <b>起動引数（<c>-serverUrl</c>）で接続先を上書きしたときも空にする</b>——URL だけ差し替えて
+        ///   トークンを残すと、別ホストへ元のサーバーの資格情報を平文で送る。トークンを渡す
         ///   起動引数は無い（<c>ps</c> に値が見えるため）——トークンが要る接続先は
         ///   <c>settings.json</c> の <c>connection</c> で指定する。
         /// </summary>
@@ -254,6 +258,12 @@ namespace ChatterMascot
         /// 上書きの分岐に入る前にこれを読む。
         /// </summary>
         private string _assetSyncMode = SettingsMapping.DefaultAssetSync;
+
+        /// <summary>
+        /// <c>[SerializeField]</c> の接続先（<c>adb reverse</c> の経路）。<see cref="ResolveServerUrl"/> が
+        /// <see cref="serverUrl"/> を上書きする前に覚え、LAN に戻すときの行き先にする。
+        /// </summary>
+        private string _defaultServerUrl;
 
         /// <summary>
         /// synced/ の1リクエストあたりの上限（ミリ秒）。★ モデルは数十 MB になりうるので、
@@ -531,8 +541,10 @@ namespace ChatterMascot
 
         /// <summary>
         /// <see cref="serverUrl"/> と <see cref="ServerToken"/> を決める。優先順位は
-        /// <c>-serverUrl</c>（起動引数）＞ <c>settings.json</c> の <c>connection.serverUrl</c> ＞
-        /// 探索（Android でトークンがあるときだけ）＞ <c>[SerializeField]</c> の既定。
+        /// <c>-serverUrl</c>（起動引数）＞ <c>settings.json</c> の繋ぎ方（<c>connection.mode</c>）。
+        /// 繋ぎ方が <c>custom</c> なら <c>serverUrl</c>、<c>tailscale</c> なら <c>tailscaleUrl</c>
+        /// （どちらも空なら <c>lan</c> と同じ）。<c>lan</c> は探索（Android でトークンがあるときだけ）＞
+        /// <c>[SerializeField]</c> の既定。
         ///
         /// ★ <b>探索のときは接続先が見つかるまで決まらない</b>——<see cref="_discovering"/> の間は
         ///   <see cref="serverUrl"/> は既定のままで、<see cref="Update"/> が決めて
@@ -554,11 +566,13 @@ namespace ChatterMascot
         ///   <c>MascotSettingsHost</c> だけで、こちらは<b>読むだけで一切書かない</b>ので、
         ///   2つのストアが同じファイルへ競合して書く問題は起こらない。
         ///   外から（<c>adb</c> など）ファイルを書き換えても<b>次回の起動まで反映されない</b>。
-        ///   起動中に繋ぎ直すのはペアリング（<see cref="Reconnect"/>）だけで、その値はここではなく
+        ///   起動中に繋ぎ直すのはペアリングと設定パネルの繋ぎ方の切り替え
+        ///   （<see cref="Reconnect"/> / <see cref="ApplyConnection"/>）だけで、その値はここではなく
         ///   呼び出し側が渡す。
         /// </summary>
         private void ResolveServerUrl()
         {
+            _defaultServerUrl = serverUrl;
             var settingsPath = SettingsLocation.Resolve(AssetEnvFactory.Current());
             var fromFile = ReadConnectionSettings(settingsPath);
 
@@ -576,22 +590,25 @@ namespace ChatterMascot
                 return;
             }
 
-            ServerToken = fromFile.Token ?? "";
+            var target = ConnectionTarget.Resolve(fromFile);
+            ServerToken = target.Token;
             // ★ 値は出さない。401 の切り分けには「持っているか」だけで足りる
+            Debug.Log($"[Mascot] Connection mode: {fromFile.Mode}");
             Debug.Log(ServerToken.Length > 0 ? "[Mascot] Token: set" : "[Mascot] Token: not set");
 
-            if (!string.IsNullOrEmpty(fromFile.ServerUrl))
+            if (!target.IsLan)
             {
                 // ★ ファイルのパスと「Inspector の値は使っていない」を添える。Editor の再生でも
                 //   ここを通るので、デスクトップで connection を試したことがあると気付かないまま
                 //   Inspector の serverUrl を変えても反映されない
-                Debug.Log($"[Mascot] serverUrl: using \"{fromFile.ServerUrl}\" from settings file (\"{settingsPath}\") " +
+                Debug.Log($"[Mascot] serverUrl: using \"{target.Url}\" from settings file (\"{settingsPath}\") " +
                           "(Inspector value is not used)");
-                serverUrl = fromFile.ServerUrl;
+                serverUrl = target.Url;
                 return;
             }
 
-            if (ServerDiscovery.ShouldDiscover(Application.platform, fromFile.ServerUrl, ServerToken)
+            // ★ lan では serverUrl（「指定」の接続先）を見ない
+            if (ServerDiscovery.ShouldDiscover(Application.platform, "", ServerToken)
                 && ServerDiscovery.Start())
             {
                 _discovering = true;
@@ -622,11 +639,10 @@ namespace ChatterMascot
                     return;
                 }
 
-                serverUrl = url;
-                _discovering = false;
-                ServerDiscovery.Stop();
                 Debug.Log($"[Mascot] serverUrl: using {url} of {name} found on the LAN");
-                BeginSession();
+                // ★ セッションが始まっていれば繋ぎ直し、始まっていなければ開始する（どちらも Reconnect が見分ける。
+                //   BeginSession はセッションにつき1回）。探索の停止もここで済む
+                Reconnect(url, ServerToken);
                 StartAssetSyncIfNeeded();
                 return;
             }
@@ -902,14 +918,12 @@ namespace ChatterMascot
         }
 
         /// <summary>
-        /// 接続先とトークンを差し替えて、アプリを再起動せずに繋ぎ直す（ペアリングの後）。
+        /// 接続先とトークンを差し替えて、アプリを再起動せずに繋ぎ直す（ペアリングの後・繋ぎ方の切り替え・探索の完了）。
         /// 入れられない接続先なら何もせず <c>false</c>。
         ///
         /// ★ <b><see cref="PlaybackState"/> は作り直さず引き継ぐ。</b> 重複と世代違いは epoch と Seen が
         ///   処理するので、繋ぎ直しで再生中の音を止めたり、取得済みを捨てたりしない。
-        /// ★★ <b>古いクライアントを外してから <c>Disconnected</c> を流すこと。</b> 保留中の ack は
-        ///   接続が戻って最初のフレームで世代を確かめてから流す（→ <c>PlaybackQueue</c> の Connected）ので、
-        ///   旧サーバー宛ての ack が新しいクライアントへ出ない。
+        /// ★★ <b>古いクライアントを外してから <c>Disconnected</c> を流すこと</b>（→ <see cref="DetachClient"/>）。
         /// ★ セッション未開始（探索中・URL 不正で止まっていた）なら、そのまま開始する。
         /// </summary>
         public bool Reconnect(string url, string token)
@@ -933,12 +947,72 @@ namespace ChatterMascot
                 return _client != null;
             }
 
+            DetachClient();
+            Connect();
+            return true;
+        }
+
+        /// <summary>
+        /// 今のクライアントを外し、<c>Disconnected</c> を流して閉じる。
+        ///
+        /// ★★ <b>外してから <c>Disconnected</c> を流すこと。</b> 保留中の ack は接続が戻って最初のフレームで
+        ///   世代を確かめてから流す（→ <c>PlaybackQueue</c> の Connected）ので、旧サーバー宛ての ack が
+        ///   新しいクライアントへ出ない。
+        /// </summary>
+        private void DetachClient()
+        {
             var old = _client;
             _client = null;
             ServerConnected = false;
             Dispatch(PlaybackEvent.Disconnected());
             if (old != null) _ = old.CloseAsync();
-            Connect();
+        }
+
+        /// <summary>
+        /// 設定パネルで繋ぎ方を替えたときに、<paramref name="settings"/> の繋ぎ方で繋ぎ直す。
+        /// 繋ぎ直せたら <c>true</c>。
+        ///
+        /// ★ <c>custom</c> / <c>tailscale</c> は <see cref="Reconnect"/>。<c>lan</c> はトークンがあれば
+        ///   今のクライアントを外して探索をやり直し（見つかったら <see cref="PollDiscovery"/> が繋ぐ）、
+        ///   無ければ <c>[SerializeField]</c> の既定（<c>adb reverse</c> の経路）へ繋ぐ。
+        /// ★ <b>設定ファイルは書かない。</b> 保存は呼び手（<c>MascotSettingsHost.Apply</c>）の仕事。
+        /// </summary>
+        public bool ApplyConnection(MascotSettings settings)
+        {
+            if (_shuttingDown) return false;
+
+            var target = ConnectionTarget.Resolve(settings);
+            if (!target.IsLan) return Reconnect(target.Url, target.Token);
+
+            if (ServerDiscovery.ShouldDiscover(Application.platform, "", target.Token))
+            {
+                return RestartDiscovery(target.Token);
+            }
+            return Reconnect(_defaultServerUrl, target.Token);
+        }
+
+        /// <summary>
+        /// 今のクライアントを外して LAN の探索をやり直す。見つかるまで接続先は無い（ループバックへは倒さない）。
+        ///
+        /// ★ ペアリングの探索（<see cref="_pairingDiscovering"/>）が走っている間は Java 側を触らない
+        ///   （static で、<c>stop()</c> が相手の探索も止める）。その探索が終わるときに張り直す。
+        /// </summary>
+        private bool RestartDiscovery(string token)
+        {
+            if (!_pairingDiscovering)
+            {
+                ServerDiscovery.Stop();
+                if (!ServerDiscovery.Start()) return Reconnect(_defaultServerUrl, token);
+            }
+
+            if (_state != null) DetachClient();
+            ServerToken = token ?? "";
+            _warnedUnreachable = false;
+            _warnedDiscoveryNotFound = false;
+            _discovering = true;
+            _discoveryStartedAt = Time.realtimeSinceStartup;
+            _discoveryRestartedAt = _discoveryStartedAt;
+            Debug.Log("[Mascot] serverUrl: searching the LAN (_chatter-agent._tcp)");
             return true;
         }
 
@@ -989,6 +1063,8 @@ namespace ChatterMascot
             {
                 _pairingDiscovering = false;
                 ServerDiscovery.Stop();
+                // ★ 探索の最中に繋ぎ方が lan へ戻っていたら、止めてしまった探索を張り直す
+                if (_discovering && !_shuttingDown) ServerDiscovery.Start();
             }
         }
 
@@ -1012,7 +1088,7 @@ namespace ChatterMascot
 
             if (_discovering) PollDiscovery();
 
-            // ★ 接続先はペアリング（Reconnect）以外では変わらない。Mac のアドレスが変わるとペアリングし直すか
+            // ★ 接続先はペアリングと繋ぎ方の切り替え（Reconnect / ApplyConnection）以外では変わらない。Mac のアドレスが変わるとペアリングし直すか
             //   アプリを起動し直すしかなく、これが無いと端末側にはそれが伝わらない
             // ★ 端末に出すのは使う人が打てる手だけにする。トークンの不一致（401）も同じ失敗として
             //   数えられるが、Android では見分けられないので、候補としてログにだけ残す

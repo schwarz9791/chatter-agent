@@ -366,7 +366,7 @@ Ordinal 昇順に並ぶ。
 トークンさえあれば LAN 越しに話者一覧や設定を読める —— Android クライアントが繋ぐため。
 
 ```
-GET   /v1/health           200 {"ok":true,"version":"0.1.0"}
+GET   /v1/health           200 {"ok":true,"version":"0.1.0","tailscale":"ws://100.64.0.1:8570"}（tailscale は条件を満たすときだけ。下の「Tailscale の接続先」）
 GET   /v1/speakers         200 {"speakers":[{"id":"888753760","label":"Anneli（ノーマル）"}]}
                            503 {"error":"engine_unreachable","detail":"…"}
 GET   /v1/config           200 {"values":{…},"origins":{…},"writable":[…],"defaults":{…}}
@@ -593,6 +593,21 @@ server は **非ループバックで bind したときだけ**、LAN に DNS-SD
 逆に、クライアントは**見つけた相手へトークンを送る**ことになる（ペアリングでは **PIN を送る**。
 偽の相手は PIN を本物の server へ中継してトークンを取れる）。LAN 上の平文 `ws://` と同じ信頼モデルで、
 同じ LAN に偽の広告を出せる相手には送り先を騙せる。
+
+### Tailscale の接続先 — `GET /v1/health` の `tailscale`
+
+端末が LAN で繋がっている間に、外出先（Tailscale 越し）の接続先を覚えられるよう、`GET /v1/health` が
+`"tailscale":"ws://<IPv4>:<server が bind したポート>"` を返す。
+
+- 載せる条件: bind が**ワイルドカード**（`0.0.0.0` か `::`）で、非 internal なインターフェースに
+  `100.64.0.0/10` の IPv4 があるとき。複数あれば最初の1つ。満たさなければ**キーごと出さない**（`null` も入れない）
+- 要求のたびに `os.networkInterfaces()` から引く（Tailscale は後から上がることがある）。CLI は使わない
+- IPv6（`fd7a:115c:a1e0::/48`）は返さない。`0.0.0.0` は IPv4 でしか待ち受けないため
+- 非ループバックからの `GET /v1/health` はトークンが要る。**トークンを持つ相手にだけ見える**
+
+★ 端末は受け取った値のホストが `100.64.0.0/10` かを**確かめてから**使う。トークンを Tailscale の経路の外へ
+送らないため。server は範囲だけで選ぶので、Tailscale 以外の CGNAT アドレスを返すことはあり得る（その Mac 自身の
+アドレスなので、外から繋がらないだけで済む）。MagicDNS の名前ではなく IP にしているのは、端末の名前解決に頼らないため。
 
 ## 画面の配信 — ChatterAgent → XR
 

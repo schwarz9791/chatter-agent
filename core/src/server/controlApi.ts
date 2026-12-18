@@ -2,7 +2,7 @@
  * 設定パネル（[#76]）のための制御 API。`/v1/*`。
  *
  * ```
- * GET   /v1/health           200 {"ok":true,"version":"…"}
+ * GET   /v1/health           200 {"ok":true,"version":"…","tailscale":"ws://100.x.y.z:8570"}（tailscale は条件を満たすときだけ。→ `server/tailscale.ts`）
  * GET   /v1/speakers         200 {"speakers":[{"id":…,"label":"…"}]} / 503 engine_unreachable
  * GET   /v1/config           200 {"values":…,"origins":…,"writable":[…],"defaults":…}
  * PATCH /v1/config           200 {"values":…}（**適用後に読み直した値**）
@@ -135,6 +135,8 @@ export interface ControlApiDeps {
   pairing: Pairing;
   /** LAN に出ているか。出ていなければ PIN を発行しても受け取る相手が居ない */
   lan: () => boolean;
+  /** 外出先から繋ぐ Tailscale の接続先。無ければ null（要求のたびに引く。後から上がることがある） */
+  tailscaleUrl: () => string | null;
   /**
    * `PATCH /v1/config` が書き込みに成功した直後に、実際に変わったキーの一覧で呼ばれる。
    *
@@ -174,7 +176,8 @@ export function createControlApi(deps: ControlApiDeps): ControlApi {
 
   return {
     health() {
-      return json(200, { ok: true, version: VERSION });
+      const tailscale = deps.tailscaleUrl();
+      return json(200, tailscale === null ? { ok: true, version: VERSION } : { ok: true, version: VERSION, tailscale });
     },
 
     async speakers() {

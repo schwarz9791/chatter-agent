@@ -64,8 +64,11 @@ namespace ChatterMascot.Settings
                 //   設定パネルは connection を書かないが、ここに含めておけば保存のたびに落ちない
                 ["connection"] = new JObject
                 {
+                    ["mode"] = settings.Mode ?? SettingsMapping.ModeLan,
                     ["serverUrl"] = settings.ServerUrl ?? "",
                     ["token"] = settings.Token ?? "",
+                    ["customToken"] = settings.CustomToken ?? "",
+                    ["tailscaleUrl"] = settings.TailscaleUrl ?? "",
                     ["assetSync"] = settings.AssetSync ?? SettingsMapping.DefaultAssetSync,
                 },
             };
@@ -336,7 +339,12 @@ namespace ChatterMascot.Settings
         }
 
         /// <summary>
-        /// 接続先とトークン（→ <see cref="MascotSettings.ServerUrl"/> / <see cref="MascotSettings.Token"/> の doc）。
+        /// 繋ぎ方・接続先・トークン（→ <see cref="MascotSettings.Mode"/> ほかの doc）。
+        ///
+        /// ★ <b><c>mode</c> が無い・知らない値のときは <see cref="SettingsMapping.InferMode"/> で決める。</b>
+        ///   <c>custom</c> と読んだときに <c>customToken</c> のキーが無ければ <c>token</c> を写す——
+        ///   以前のファイルが、更新後も同じ先へ同じトークンで繋ぐため。
+        ///   ★ キーがあって空のときは写さない（接続先を替えて空に戻した値を、元のトークンで埋めない）。
         /// </summary>
         private static MascotSettings ReadConnection(JToken raw, MascotSettings settings, Action<string> warn)
         {
@@ -347,10 +355,16 @@ namespace ChatterMascot.Settings
                 return settings;
             }
 
+            string mode = null;
+            var hasCustomToken = false;
             foreach (var property in connection)
             {
                 switch (property.Key)
                 {
+                    case "mode":
+                        mode = ReadMode(property.Value, "connection.mode", warn);
+                        break;
+
                     case "serverUrl":
                         settings = settings.WithServerUrl(
                             ReadServerUrl(property.Value, "connection.serverUrl", settings.ServerUrl, warn));
@@ -359,6 +373,17 @@ namespace ChatterMascot.Settings
                     case "token":
                         settings = settings.WithToken(
                             ReadToken(property.Value, "connection.token", settings.Token, warn));
+                        break;
+
+                    case "customToken":
+                        hasCustomToken = true;
+                        settings = settings.WithCustomToken(
+                            ReadToken(property.Value, "connection.customToken", settings.CustomToken, warn));
+                        break;
+
+                    case "tailscaleUrl":
+                        settings = settings.WithTailscaleUrl(
+                            ReadTailscaleUrl(property.Value, "connection.tailscaleUrl", settings.TailscaleUrl, warn));
                         break;
 
                     case "assetSync":
@@ -371,7 +396,49 @@ namespace ChatterMascot.Settings
                         break;
                 }
             }
+
+            // ★ serverUrl と token は順不同で読むので、全部読み終えてから決める
+            if (mode == null) mode = SettingsMapping.InferMode(settings.ServerUrl);
+            settings = settings.WithMode(mode);
+            if (mode == SettingsMapping.ModeCustom && !hasCustomToken)
+            {
+                settings = settings.WithCustomToken(settings.Token);
+            }
             return settings;
+        }
+
+        /// <summary>知らない値・文字列でない値は <c>null</c>（呼び手が推定する）。</summary>
+        private static string ReadMode(JToken value, string key, Action<string> warn)
+        {
+            if (value.Type != JTokenType.String)
+            {
+                Warn(warn, $"{key} is not a string ({value}); inferring it from serverUrl");
+                return null;
+            }
+
+            var text = value.Value<string>().Trim();
+            if (SettingsMapping.IsKnownMode(text)) return text;
+
+            Warn(warn, $"{key} must be \"{SettingsMapping.ModeLan}\", \"{SettingsMapping.ModeTailscale}\" or " +
+                       $"\"{SettingsMapping.ModeCustom}\" ({text}); inferring it from serverUrl");
+            return null;
+        }
+
+        /// <summary>空文字は「未取得」。空でなければ Tailscale の範囲の <c>ws://</c> であること。</summary>
+        private static string ReadTailscaleUrl(JToken value, string key, string fallback, Action<string> warn)
+        {
+            if (value.Type != JTokenType.String)
+            {
+                Warn(warn, $"{key} is not a string ({value}); using default");
+                return fallback;
+            }
+
+            var text = value.Value<string>().Trim();
+            if (text.Length == 0) return "";
+            if (ServerUrl.IsTailscaleUrl(text)) return text;
+
+            Warn(warn, $"{key} must be a ws:// URL of a Tailscale address (100.64.0.0/10) ({text}); using default");
+            return fallback;
         }
 
         /// <summary>

@@ -127,7 +127,7 @@ namespace ChatterMascot.Xr
 
         /// <summary>
         /// 矢印を、先端が <paramref name="point"/> に来るように出す。毎フレーム呼ぶ。
-        /// 板の面に沿わせて置き、板のどちら側から見ても手前に出す。<paramref name="armed"/> は長押しで構えた合図で、塗りの色を変える。
+        /// 板の面に沿わせて置き、板のどちら側から見ても手前に出す。<paramref name="armed"/> は長押しで構えた合図。
         /// </summary>
         public void ShowArrow(Vector3 point, Vector3 cameraPosition, Quaternion boardRotation, bool armed, bool pinching)
         {

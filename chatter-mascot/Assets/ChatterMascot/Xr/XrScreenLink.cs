@@ -645,6 +645,14 @@ namespace ChatterMascot.Xr
             {
                 yield return _poll;
 
+                // 繋ぎ方を替えたら、新しい接続先で張り直す（古い経路の画面を映し続けない）
+                if (!ServerUrl.ToScreenEndpoint(_runner.ServerUrl, out var nowHost, out var nowPort)
+                    || nowHost != host || nowPort != port)
+                {
+                    _retryNow = true;
+                    yield break;
+                }
+
                 // 終了の競合で偽の「やめた」を出さないよう、状態より先に読む（切断では先に音が止まる）
                 var micNow = XrScreenJava.Query<bool>("micActive");
                 var state = XrScreenJava.Query<int>("state");

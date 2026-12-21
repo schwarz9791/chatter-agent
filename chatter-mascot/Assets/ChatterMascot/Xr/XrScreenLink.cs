@@ -49,6 +49,10 @@ namespace ChatterMascot.Xr
         private XROrigin _origin;
 
         private readonly List<XrScreenBoard> _boards = new List<XrScreenBoard>();
+
+        // まとめて動かしている板（_groupDrag の姿勢と同じ並び）
+        private readonly List<XrScreenBoard> _groupBoards = new List<XrScreenBoard>();
+        private BoardGroupDrag _groupDrag;
         private readonly XrKeyTarget _keyTarget = new XrKeyTarget();
 
         // 板が 1 枚も無くなったとき、最後の板の姿勢を覚えて、次に出す板へ引き継ぐ。起動している間だけ保つ
@@ -447,6 +451,48 @@ namespace ChatterMascot.Xr
             for (var i = 0; i < poses.Length; i++) shown[i].PlaceAt(poses[i].position, poses[i].rotation);
             ArrangeLayers();
 #endif
+        }
+
+        /// <summary>まとめて動かし始める。基準は、次の <see cref="DragAll"/> で取る。</summary>
+        internal void BeginDragAll() => _groupDrag = null;
+
+        /// <summary>
+        /// 一時的な板を除く全部の板を、並びを保ったまま動かす（<see cref="BoardGroupDrag"/>）。基準は、レイの先が定まった
+        /// 最初のフレームで取り、そのフレームでは動かさない。途中で増えた板は動かさない。
+        /// </summary>
+        /// <param name="held">つまんだ板。この板がレイに付いてくる。</param>
+        internal void DragAll(XrScreenBoard held, Ray ray, float depthOffset)
+        {
+            var camera = _origin != null ? _origin.Camera : null;
+            if (camera == null) return;
+            var head = camera.transform.position;
+            if (_groupDrag == null)
+            {
+                _groupBoards.Clear();
+                var positions = new List<Vector3>(_boards.Count);
+                foreach (var board in _boards)
+                {
+                    if (board.IsTransient || !board.TryGetPose(out var position, out _)) continue;
+                    _groupBoards.Add(board);
+                    positions.Add(position);
+                }
+                var index = _groupBoards.IndexOf(held);
+                if (index >= 0) BoardGroupDrag.TryBegin(ray, head, positions, index, out _groupDrag);
+                return;
+            }
+            if (!_groupDrag.TryMove(ray, head, depthOffset, out var poses)) return;
+            for (var i = 0; i < poses.Length; i++) _groupBoards[i].MoveTo(poses[i].position, poses[i].rotation);
+            ArrangeLayers();
+        }
+
+        /// <summary>まとめて動かし終える。動かさずに離したときは false。</summary>
+        internal bool EndDragAll()
+        {
+            var moved = _groupDrag != null && _groupDrag.Moved;
+            if (moved) Debug.Log($"[Mascot] XR screen: moved all boards count={_groupBoards.Count}");
+            _groupDrag = null;
+            _groupBoards.Clear();
+            return moved;
         }
 
         /// <summary>

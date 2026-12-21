@@ -513,4 +513,138 @@ namespace ChatterMascot.Xr
             return true;
         }
     }
+
+    /// <summary>
+    /// 全部の板を、並びを保ったままひとまとまりで動かす。つまんだ板は <see cref="BoardDrag"/> で動かし、ほかの板は
+    /// 水平の回転と平行移動だけで付いてくるので、板どうしの間隔と高さの差は変わらない。板はそれぞれ頭へ向け直す。
+    /// </summary>
+    public sealed class BoardGroupDrag
+    {
+        /// <summary>つまんだ板の行き先がこれだけ離れるまでは、動かしたとみなさない（m）。押しただけの手の揺れで動かさない。</summary>
+        public const float MoveThreshold = 0.05f;
+
+        private const float LimitTolerance = 1e-2f;
+
+        // 限界を確かめながら進める刻み（度・m）
+        private const float ElevationStep = 1f;
+        private const float DistanceStep = 0.02f;
+
+        private readonly BoardDrag _drag;
+
+        // 頭からの位置。つまんだ板の水平の向きを +Z とする
+        private readonly Vector3[] _offsets;
+        private readonly float[] _maxElevations;
+        private readonly Vector3 _heldOffset;
+        private readonly Vector3 _heldStart;
+        private readonly (Vector3 position, Quaternion rotation)[] _poses;
+
+        // 最後に全部の板が限界に収まった、つまんだ板の仰角（度）と距離
+        private float _elevation;
+        private float _distance;
+
+        private BoardGroupDrag(BoardDrag drag, Vector3 head, IReadOnlyList<Vector3> positions, int held)
+        {
+            _drag = drag;
+            _heldStart = positions[held];
+            var toHeld = _heldStart - head;
+            _elevation = XrBoardRules.Elevation(toHeld);
+            _distance = toHeld.magnitude;
+
+            var inverse = Quaternion.Inverse(Quaternion.Euler(0f, XrBoardRules.Yaw(toHeld), 0f));
+            _offsets = new Vector3[positions.Count];
+            _maxElevations = new float[positions.Count];
+            _poses = new (Vector3, Quaternion)[positions.Count];
+            for (var i = 0; i < _offsets.Length; i++)
+            {
+                _offsets[i] = inverse * (positions[i] - head);
+                // 範囲の外にある板は、今より外へは出さない
+                _maxElevations[i] = Mathf.Max(
+                    XrBoardRules.MaxElevationDegrees, Mathf.Abs(XrBoardRules.Elevation(_offsets[i])));
+            }
+            _heldOffset = _offsets[held];
+        }
+
+        /// <summary>一度でも動かしたか。false のまま離したら、押しただけとして扱う。</summary>
+        public bool Moved { get; private set; }
+
+        /// <param name="held">つまんだ板の <paramref name="positions"/> での番号。</param>
+        public static bool TryBegin(
+            Ray ray, Vector3 head, IReadOnlyList<Vector3> positions, int held, out BoardGroupDrag group)
+        {
+            group = null;
+            if (!BoardDrag.TryBegin(ray, head, positions[held], out var drag)) return false;
+            group = new BoardGroupDrag(drag, head, positions, held);
+            return true;
+        }
+
+        /// <summary>
+        /// 全部の板の姿勢（始めたときの並び。配列は使い回す）。まだ動かしていないか、レイの先が定まらなければ false で、
+        /// 呼び出し側は最後の姿勢を保つ。
+        /// </summary>
+        public bool TryMove(
+            Ray ray, Vector3 head, float depthOffset, out (Vector3 position, Quaternion rotation)[] poses)
+        {
+            poses = _poses;
+            if (!_drag.TryMove(ray, head, depthOffset, out var target, out _)) return false;
+            Moved |= Vector3.Distance(target, _heldStart) >= MoveThreshold;
+            if (!Moved) return false;
+
+            // 水平の向きは限界に関わらないので、上下や奥行きが止まっている間も付いてくる
+            var toTarget = target - head;
+            Advance(XrBoardRules.Elevation(toTarget), toTarget.magnitude);
+
+            var turn = Quaternion.Euler(0f, XrBoardRules.Yaw(toTarget), 0f);
+            var shift = Shift(_elevation, _distance);
+            for (var i = 0; i < _poses.Length; i++)
+            {
+                var toBoard = turn * (_offsets[i] + shift);
+                _poses[i] = (head + toBoard, Quaternion.LookRotation(toBoard, Vector3.up));
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// つまんだ板の仰角と距離を、行き先まで進める。1 枚だけ止めると並びが崩れるので、どれかが限界に来たら全体で止める。
+        /// ★ 限界の向こうにもまた収まる所がある（頭を通り抜けた背中側）ので、行き先だけでなく途中も確かめる。
+        /// </summary>
+        private void Advance(float elevation, float distance)
+        {
+            var steps = Mathf.CeilToInt(Mathf.Max(
+                Mathf.Abs(elevation - _elevation) / ElevationStep, Mathf.Abs(distance - _distance) / DistanceStep));
+            if (steps == 0) return;
+            var elevationStep = (elevation - _elevation) / steps;
+            var distanceStep = (distance - _distance) / steps;
+            for (var i = 0; i < steps; i++)
+            {
+                var nextElevation = _elevation + elevationStep;
+                var nextDistance = _distance + distanceStep;
+                if (!Fits(nextElevation, nextDistance))
+                {
+                    if (Fits(nextElevation, _distance)) nextDistance = _distance;
+                    else if (Fits(_elevation, nextDistance)) nextElevation = _elevation;
+                    else return;
+                }
+                _elevation = nextElevation;
+                _distance = nextDistance;
+            }
+        }
+
+        private Vector3 Shift(float elevation, float distance) =>
+            XrBoardRules.Direction(0f, elevation) * distance - _heldOffset;
+
+        private bool Fits(float elevation, float distance)
+        {
+            var shift = Shift(elevation, distance);
+            for (var i = 0; i < _offsets.Length; i++)
+            {
+                var toBoard = _offsets[i] + shift;
+                var radius = toBoard.magnitude;
+                var start = _offsets[i].magnitude;
+                if (radius < Mathf.Min(XrBoardRules.MinDragRadius, start) - LimitTolerance ||
+                    radius > Mathf.Max(XrBoardRules.MaxDragRadius, start) + LimitTolerance ||
+                    Mathf.Abs(XrBoardRules.Elevation(toBoard)) > _maxElevations[i] + LimitTolerance) return false;
+            }
+            return true;
+        }
+    }
 }

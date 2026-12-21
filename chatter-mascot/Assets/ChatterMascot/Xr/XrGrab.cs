@@ -434,10 +434,10 @@ namespace ChatterMascot.Xr
                 return;
             }
 
-            // ツールバーのボタンは押すだけで掴まない
+            // ツールバーのボタンは押すだけで掴まない。「整列」だけは、つまんだまま全部の板を動かせる
             var grabbable = !holdingSlider &&
                             ((aim.Target == AimTarget.Board && aim.BoardPart != BoardPart.Body &&
-                              !XrToolbarRules.IsToolbar(aim.BoardPart)) ||
+                              (!XrToolbarRules.IsToolbar(aim.BoardPart) || aim.BoardPart == BoardPart.ToolbarArrange)) ||
                              aim.Target == AimTarget.WalkHandle ||
                              aim.Target == AimTarget.PlaneOffset ||
                              (aim.Target == AimTarget.Model && !aim.WalksInstead));
@@ -774,8 +774,9 @@ namespace ChatterMascot.Xr
                     return;
 
                 case AimTarget.Board:
-                    // ツールバーのボタンは、設定のボタンと同じく入った瞬間に押すだけで、掴まない
-                    if (XrToolbarRules.IsToolbar(aim.BoardPart))
+                    // ツールバーのボタンは、設定のボタンと同じく入った瞬間に押すだけで、掴まない。
+                    // 「整列」は全部の板のドラッグを兼ねるので、動かさずに離したときに押す
+                    if (XrToolbarRules.IsToolbar(aim.BoardPart) && aim.BoardPart != BoardPart.ToolbarArrange)
                     {
                         PressToolbar(aim.Board, aim.BoardPart);
                         return;
@@ -788,7 +789,8 @@ namespace ChatterMascot.Xr
                         BeginBoardBody(hand, ray, aim.Board);
                         return;
                     }
-                    aim.Board.Operate();
+                    // ツールバーは、キーの送り先を変えない
+                    if (aim.BoardPart != BoardPart.ToolbarArrange) aim.Board.Operate();
                     _heldBoard = aim.Board;
                     _grabbedHand = hand;
                     _grabbed = Grabbed.Board;
@@ -888,7 +890,13 @@ namespace ChatterMascot.Xr
                     if (Time.unscaledTime - _grabbedAt < TapMaxSeconds) return;
                     _dragging = true;
                     BeginDepth(ray);
-                    _heldBoard.BeginDrag(_grabbedBoardPart);
+                    if (_grabbedBoardPart == BoardPart.ToolbarArrange) _screens.BeginDragAll();
+                    else _heldBoard.BeginDrag(_grabbedBoardPart);
+                }
+                if (_grabbedBoardPart == BoardPart.ToolbarArrange)
+                {
+                    _screens.DragAll(_heldBoard, ray, UpdateDepth(ray));
+                    return;
                 }
                 // ★ 奥行きはフチで動かすときだけ。角と辺の拡縮には使わない
                 _heldBoard.Drag(ray, _grabbedBoardPart == BoardPart.Edge ? UpdateDepth(ray) : 0f);
@@ -1071,7 +1079,16 @@ namespace ChatterMascot.Xr
 
             if (_grabbed == Grabbed.Board)
             {
-                _heldBoard?.EndDrag();
+                if (_grabbedBoardPart == BoardPart.ToolbarArrange)
+                {
+                    var moved = _dragging && _screens.EndDragAll();
+                    // ★ 追跡が外れたつまみは、押したことにしない
+                    if (!moved && !trackingLost) PressToolbar(_heldBoard, _grabbedBoardPart);
+                }
+                else
+                {
+                    _heldBoard?.EndDrag();
+                }
                 _dragging = false;
                 Debug.Log($"[Mascot] XR grab: released the screen board depth={_depthOffset.ToString("+0.00;-0.00;+0.00")}");
                 return;

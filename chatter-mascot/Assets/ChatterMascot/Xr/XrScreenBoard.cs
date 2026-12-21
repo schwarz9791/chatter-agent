@@ -373,6 +373,14 @@ namespace ChatterMascot.Xr
 #endif
         }
 
+        /// <summary>姿勢だけを変える。ほかの板と一緒に動かす間、毎フレーム呼んでよい。</summary>
+        internal void MoveTo(Vector3 position, Quaternion rotation)
+        {
+            _position = position;
+            _rotation = rotation;
+            Apply();
+        }
+
         /// <summary>つまんでいても外して、決まった姿勢へ置く。大きさは保つ。</summary>
         internal void PlaceAt(Vector3 position, Quaternion rotation)
         {

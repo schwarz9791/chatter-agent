@@ -24,7 +24,8 @@ namespace ChatterMascot.Xr
     /// </summary>
     public sealed class XrScreenBoard
     {
-        private const float SurfacePollSeconds = 0.5f;
+        // 待つ間、板には何も映らない
+        private const float SurfacePollSeconds = 0.1f;
 
         /// <summary>光とハンドルが、指された・外れたに追いつく秒数。</summary>
         private const float GlowFadeSeconds = 0.15f;
@@ -191,6 +192,9 @@ namespace ChatterMascot.Xr
             rotation = _rotation;
             return _hasPose;
         }
+
+        /// <summary>最後に測った見え方。測る前は、見ている扱い。</summary>
+        internal BoardView View { get; private set; } = new BoardView(1f, false);
 
         /// <summary>板が出ているか。エディタでは常に false。</summary>
         public bool Shown
@@ -544,6 +548,25 @@ namespace ChatterMascot.Xr
             }
             XrScreenJava.AttachSurface(Stream, surface, _videoWidth, _videoHeight);
             _attached = true;
+        }
+
+        // ホストへ知らせている見え方
+        private readonly BoardViewing _viewing = new BoardViewing();
+
+        /// <summary>姿勢の決まった板の見え方を測る。それ以外は前の値を保つ。</summary>
+        internal void MeasureView()
+        {
+            if (!Shown || !_hasPose) return;
+            var view = _owner.Measure(_position, _rotation, Size);
+            if (view.HasValue) View = view.Value;
+        }
+
+        /// <summary>見え方が変わっていればホストへ知らせる。</summary>
+        internal void UpdateViewing()
+        {
+            if (!_helloSeen || !_viewing.Update(Time.unscaledTime, View.Coverage)) return;
+            XrScreenJava.Send("boardView", Stream, (int)_viewing.Level);
+            Debug.Log($"[Mascot] XR screen: view stream={Stream} level={_viewing.Level} coverage={View.Coverage:F2}");
         }
 
         /// <summary>

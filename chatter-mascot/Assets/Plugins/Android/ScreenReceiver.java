@@ -128,6 +128,7 @@ public final class ScreenReceiver {
     private static final int KIND_WINDOW_SIZE = 16;
     private static final int KIND_DIM = 17;
     private static final int KIND_DIM_SET = 18;
+    private static final int KIND_VIEW = 19;
 
     private static final String[] STATE_NAMES = {"IDLE", "CONNECTING", "WAITING_APPROVAL", "READY", "STREAMING", "CERT_MISMATCH", "CONNECTED"};
 
@@ -294,6 +295,13 @@ public final class ScreenReceiver {
     public static void windowSize(int stream, int w, int h) {
         Session s = current;
         if (s != null) s.enqueueCommand(KIND_WINDOW_SIZE, "{\"stream\":" + stream + ",\"width\":" + w + ",\"height\":" + h + "}");
+    }
+
+    // 板の見え方をホストへ知らせる。level は 0 = hidden / 1 = edge / 2 = full
+    public static void boardView(int stream, int level) {
+        Session s = current;
+        String view = level <= 0 ? "hidden" : level == 1 ? "edge" : "full";
+        if (s != null) s.enqueueCommand(KIND_VIEW, "{\"stream\":" + stream + ",\"view\":\"" + view + "\"}");
     }
 
     // 最後の hello の window（JSON）。無い番号・ディスプレイの共有は null

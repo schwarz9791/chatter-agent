@@ -736,6 +736,8 @@ namespace ChatterMascot.Xr
                 {
                     board.UpdateMic(_micActive);
                     board.Step();
+                    board.MeasureView();
+                    board.UpdateViewing();
                 }
             }
         }
@@ -965,6 +967,26 @@ namespace ChatterMascot.Xr
             _savedLevel = -1f;
         }
 
+        // 見え方の測定に使う射影。カメラが決まったときに一度だけ作る
+        private Camera _viewCamera;
+        private Func<Vector3, Vector3> _toViewport;
+        private Func<Vector2, Ray> _toRay;
+        private readonly List<BoardView> _views = new List<BoardView>();
+
+        /// <summary>板の見え方を測る。カメラが無ければ null。</summary>
+        internal BoardView? Measure(Vector3 position, Quaternion rotation, Vector2 size)
+        {
+            var camera = _origin != null ? _origin.Camera : null;
+            if (camera == null) return null;
+            if (camera != _viewCamera)
+            {
+                _viewCamera = camera;
+                _toViewport = camera.WorldToViewportPoint;
+                _toRay = v => camera.ViewportPointToRay(new Vector3(v.x, v.y, 0f));
+            }
+            return XrDimmingRules.Measure(position, rotation, size, _toViewport, _toRay);
+        }
+
         private void UpdateLooking(List<XrScreenBoard> shown)
         {
             var camera = _origin != null ? _origin.Camera : null;
@@ -974,14 +996,9 @@ namespace ChatterMascot.Xr
                 _cameraLogged = true;
                 Debug.Log($"[Mascot] XR screen: camera fieldOfView={camera.fieldOfView:F1} aspect={camera.aspect:F2}");
             }
-            var views = new List<BoardView>(shown.Count);
-            foreach (var board in shown)
-            {
-                board.TryGetPose(out var position, out var rotation);
-                views.Add(XrDimmingRules.Measure(
-                    position, rotation, board.BoardSize,
-                    camera.WorldToViewportPoint, v => camera.ViewportPointToRay(new Vector3(v.x, v.y, 0f))));
-            }
+            var views = _views;
+            views.Clear();
+            foreach (var board in shown) views.Add(board.View);
             var looking = XrDimmingRules.IsLooking(_looking, views);
             if (looking == _looking) return;
             _looking = looking;

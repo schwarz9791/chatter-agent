@@ -821,6 +821,24 @@ impl Hub {
         });
     }
 
+    /// 端末が板の見え方を伝えた。
+    fn view_request(&self, generation: u64, body: &[u8]) {
+        let Some((stream, view)) = wire::parse_view(body) else {
+            return;
+        };
+        if !self.is_viewer(generation) {
+            return;
+        }
+        // `Capture` の中で別の鍵を取るので、`shares` は放してから呼ぶ
+        let capture = lock(&self.shares)
+            .iter()
+            .find(|s| s.stream == stream)
+            .map(|s| s.capture.clone());
+        if let Some(capture) = capture {
+            capture.set_view(view);
+        }
+    }
+
     /// 端末がウインドウの大きさを決めた。ウインドウの共有の間だけ受け、必ず hello を返す。
     fn window_size_request(self: &Arc<Self>, generation: u64, body: &[u8]) {
         let Some((stream, size)) = wire::parse_window_size(body) else {
@@ -1790,7 +1808,14 @@ impl Hub {
         self.grace_seq.fetch_add(1, Ordering::SeqCst);
         self.control_end("viewer replaced");
         self.mic_stop();
-        // 前の相手が決めた大きさは、新しい相手に持ち越さない
+        // 前の相手が伝えた見え方と、決めた大きさは、新しい相手に持ち越さない
+        let captures: Vec<Arc<Capture>> = lock(&self.shares)
+            .iter()
+            .map(|s| s.capture.clone())
+            .collect();
+        for capture in captures {
+            capture.set_view(wire::View::default());
+        }
         // 戻したときの `refit` が hello を送るので、その共有には続けて送らない
         let restored = self.restore_current();
         // 共有の最中に繋いだ相手には、共有ごとに今の映像の始まりを伝える
@@ -1822,6 +1847,7 @@ impl Hub {
                         wire::STOP_SHARE => hub.stop_share_request(generation, body),
                         wire::OPEN_APP => hub.open_app(generation, body),
                         wire::WINDOW_SIZE => hub.window_size_request(generation, body),
+                        wire::VIEW => hub.view_request(generation, body),
                         wire::DIM_SET => hub.dim_set_request(generation, body),
                         _ => {}
                     })

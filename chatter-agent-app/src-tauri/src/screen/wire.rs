@@ -31,6 +31,8 @@ pub const WINDOW_SIZE: u8 = 16;
 pub const DIM: u8 = 17;
 /// クライアント → ChatterAgent。暗くする設定を変える `{"on":bool}`。保存したら `DIM` で答える。
 pub const DIM_SET: u8 = 18;
+/// クライアント → ChatterAgent。板の見え方 `{"stream":N,"view":"full"|"edge"|"hidden"}`。
+pub const VIEW: u8 = 19;
 /// クライアントから受ける 1 フレームの本文の上限。
 pub const MAX_INCOMING_BODY: usize = 64 * 1024;
 
@@ -39,8 +41,8 @@ pub const MAX_WINDOW_POINTS: (f64, f64) = (3200.0, 2130.0);
 
 /// 出力の画素数の上限。これを超える画面は縦横比を保って縮める。
 pub const MAX_PIXELS: u64 = 1920 * 1200;
-pub const FPS: i32 = 30;
-pub const BITRATE: i32 = 8_000_000;
+const FPS: i32 = 30;
+const BITRATE: i32 = 8_000_000;
 pub const KEYFRAME_INTERVAL_SECS: f64 = 10.0;
 /// 詰まったときに古い映像を持ち続けないための上限。映像ごと。
 pub const QUEUE_LIMIT: usize = 6;
@@ -123,6 +125,38 @@ pub fn avcc_to_annexb(
         rest = tail;
     }
     Ok(out)
+}
+
+/// 板の見え方。並びは「見える度合い」の順。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum View {
+    Hidden,
+    Edge,
+    #[default]
+    Full,
+}
+
+impl View {
+    /// フレームレートと平均ビットレート。見えていない板も止めない（目を戻した瞬間に古い画を見せないため）。
+    pub fn rates(self) -> (i32, i32) {
+        match self {
+            View::Full => (FPS, BITRATE),
+            View::Edge => (FPS / 2, BITRATE / 2),
+            View::Hidden => (1, BITRATE / 8),
+        }
+    }
+}
+
+/// 種別 19 の本文。知らない段・型違いは本文ごと捨てる。
+pub fn parse_view(body: &[u8]) -> Option<(u32, View)> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let view = match v.get("view")?.as_str()? {
+        "hidden" => View::Hidden,
+        "edge" => View::Edge,
+        "full" => View::Full,
+        _ => return None,
+    };
+    Some((stream_of(&v)?, view))
 }
 
 /// 拡大はせず、`MAX_PIXELS` 以下になるまで縦横比を保って縮める。寸法は 16 の倍数（切り下げ）で最小 16。
@@ -500,6 +534,32 @@ mod tests {
                 assert!((0.98..1.02).contains(&ratio), "{w}x{h}");
             }
         }
+    }
+
+    #[test]
+    fn less_visible_views_get_lower_rates() {
+        assert_eq!(View::default(), View::Full);
+        assert!(View::Hidden < View::Edge && View::Edge < View::Full);
+        let (hidden, edge, full) = (View::Hidden.rates(), View::Edge.rates(), View::Full.rates());
+        assert!(hidden.0 < edge.0 && edge.0 < full.0);
+        assert!(hidden.1 < edge.1 && edge.1 < full.1);
+        assert!(hidden.0 > 0);
+    }
+
+    #[test]
+    fn parse_view_cases() {
+        let ok = |b: &str| parse_view(b.as_bytes());
+        assert_eq!(
+            ok(r#"{"stream":1,"view":"hidden"}"#),
+            Some((1, View::Hidden))
+        );
+        assert_eq!(ok(r#"{"stream":2,"view":"edge"}"#), Some((2, View::Edge)));
+        assert_eq!(ok(r#"{"stream":3,"view":"full"}"#), Some((3, View::Full)));
+        assert_eq!(ok(r#"{"stream":1,"view":"huge"}"#), None);
+        assert_eq!(ok(r#"{"stream":1,"view":2}"#), None);
+        assert_eq!(ok(r#"{"stream":1}"#), None);
+        assert_eq!(ok(r#"{"view":"full"}"#), None);
+        assert_eq!(ok("full"), None);
     }
 
     #[test]

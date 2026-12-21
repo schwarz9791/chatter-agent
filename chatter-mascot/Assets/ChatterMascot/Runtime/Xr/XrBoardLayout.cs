@@ -24,8 +24,8 @@ namespace ChatterMascot.Xr
         /// <summary>同時に出せる板の数。ホストの上限と同じ。</summary>
         public const int MaxBoards = 4;
 
-        /// <summary>板どうしの隙間（m）。既定値。</summary>
-        public const float BoardGap = 0.1f;
+        /// <summary>板どうしの隙間（m）。並べた板の帯が隣の板の中身に掛からないよう、帯の幅にそろえる。</summary>
+        public const float BoardGap = XrBoardRules.BandWidth;
 
         private const float Epsilon = 1e-4f;
 

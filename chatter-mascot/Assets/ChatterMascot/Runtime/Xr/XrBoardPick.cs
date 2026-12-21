@@ -2,7 +2,7 @@ namespace ChatterMascot.Xr
 {
     /// <summary>
     /// レイが複数の板に当たったとき、どの板を指しているとするか。描画に依存しない判断。
-    /// 中身・角・辺・ツールバーのボタンは奥を隠すので手前のものを取る。外周の帯は普段見えず奥を隠さないので、奥の板の中身に譲る。
+    /// 外周の帯も含めて、手前の板を取る（奥の板に譲ると、重ねた手前の板を動かせない）。
     /// </summary>
     public static class XrBoardPick
     {
@@ -14,10 +14,7 @@ namespace ChatterMascot.Xr
         public static bool IsFront(BoardPart candidate, float candidateDistance, BoardPart best, float bestDistance)
         {
             if (candidate == BoardPart.None) return false;
-            if (best == BoardPart.None) return true;
-            var candidateHides = HidesBehind(candidate);
-            if (candidateHides != HidesBehind(best)) return candidateHides;
-            return candidateDistance < bestDistance;
+            return best == BoardPart.None || candidateDistance < bestDistance;
         }
     }
 }

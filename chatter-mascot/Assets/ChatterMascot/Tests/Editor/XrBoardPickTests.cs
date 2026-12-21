@@ -26,10 +26,23 @@ namespace ChatterMascot.Tests
         }
 
         [Test]
-        public void EdgeYieldsToABodyBehindIt()
+        public void NearerEdgeWinsOverABodyBehindIt()
         {
-            Assert.That(XrBoardPick.IsFront(BoardPart.Edge, 1f, BoardPart.Body, 2f), Is.False);
-            Assert.That(XrBoardPick.IsFront(BoardPart.Body, 2f, BoardPart.Edge, 1f), Is.True);
+            Assert.That(XrBoardPick.IsFront(BoardPart.Edge, 1f, BoardPart.Body, 2f), Is.True);
+            Assert.That(XrBoardPick.IsFront(BoardPart.Body, 2f, BoardPart.Edge, 1f), Is.False);
+        }
+
+        [Test]
+        public void EdgeBehindABodyLoses()
+        {
+            Assert.That(XrBoardPick.IsFront(BoardPart.Edge, 2f, BoardPart.Body, 1f), Is.False);
+            Assert.That(XrBoardPick.IsFront(BoardPart.Body, 1f, BoardPart.Edge, 2f), Is.True);
+        }
+
+        [Test]
+        public void EdgeDoesNotHideWhatIsBehindIt()
+        {
+            Assert.That(XrBoardPick.HidesBehind(BoardPart.Edge), Is.False);
         }
 
         [Test]

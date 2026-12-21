@@ -77,7 +77,7 @@ namespace ChatterMascot.Xr
         public const float MaxDragRadius = 5f;
 
         /// <summary>帯の幅（m）。板の大きさによらず固定。</summary>
-        public const float BandWidth = 0.08f;
+        public const float BandWidth = 0.1f;
 
         /// <summary>角とみなす範囲を、角から各辺に沿って何 m までにするか。辺の中ほどの当たりと、L 字・棒のハンドルの端（丸みを含む）もここにそろえる。</summary>
         public const float CornerReach = 0.04f;

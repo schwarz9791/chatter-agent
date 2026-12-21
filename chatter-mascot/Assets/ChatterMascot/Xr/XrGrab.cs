@@ -628,7 +628,7 @@ namespace ChatterMascot.Xr
         /// aim レイが何を指しているか（副作用なし）。<see cref="TryGrab"/> が作用する対象とカーソルの
         /// 位置は、どちらもこの結果から決める。
         ///
-        /// ★ 板の中身は深度を書くので、奥の歯車とハンドルは隠れて見えない。見えないものにつまみを吸わせない。
+        /// ★ 板の中身は深度を書くので、奥の歯車・ハンドル・キャラクターは隠れて見えない。見えないものにつまみを吸わせない。
         ///   角も中身と同じに扱う（指せば L 字が出る）。外周の帯（角以外）は普段は見えない当たり判定なので
         ///   奥を隠さず、キャラクターに譲る（床の行き先の指示よりは先）。
         /// ★ 補正の縦スライダーは、歩行範囲のハンドルの次・キャラクターより前に見る（出ている間だけ）。
@@ -647,13 +647,17 @@ namespace ChatterMascot.Xr
             var boardPart = BoardPart.None;
             var boardDistance = 0f;
             var transientHit = false;
+            // ★ 見えている範囲は、選んだ板ではなく全部の板で決める。手前の板の帯を選んでも、
+            //   奥の板の中身がその先を隠している
+            var visibleReach = float.PositiveInfinity;
             if (_screens != null)
             {
                 foreach (var candidate in _screens.Boards)
                 {
                     var part = candidate.Pick(ray, out var distance);
-                    // ★ 一時的な板は距離に関わらずほかの板より手前に描かれるので、当たればほかの板より先に取る。
-                    //   ほかの板の手前に重なって出るので、外周の帯も奥の板の中身に譲らない（譲るとつまんで動かせない）
+                    // ★ 外周の帯は普段は見えない当たり判定なので、奥のものを隠さない
+                    if (XrBoardPick.HidesBehind(part)) visibleReach = Mathf.Min(visibleReach, distance);
+                    // ★ 一時的な板は距離に関わらずほかの板より手前に描かれるので、当たればほかの板より先に取る
                     var hitsTransient = candidate.IsTransient && part != BoardPart.None;
                     if (!hitsTransient && (transientHit || !XrBoardPick.IsFront(part, distance, boardPart, boardDistance))) continue;
                     board = candidate;
@@ -662,9 +666,6 @@ namespace ChatterMascot.Xr
                     transientHit = hitsTransient;
                 }
             }
-            // ★ 外周の帯は普段は見えない当たり判定なので、奥のものを隠さない
-            var hidesBehind = XrBoardPick.HidesBehind(boardPart);
-            var visibleReach = hidesBehind ? boardDistance : float.PositiveInfinity;
 
             if (_settings != null)
             {
@@ -694,10 +695,10 @@ namespace ChatterMascot.Xr
 
             var collider = SyncedModelCollider();
             RaycastHit hit = default;
-            var modelHit = collider != null && collider.Raycast(ray, out hit, float.PositiveInfinity);
+            var modelHit = collider != null && collider.Raycast(ray, out hit, visibleReach);
 
-            // 中身と角は手前の方を取る。帯はキャラに当たっていれば譲り、当たっていなければ床の行き先の指示より先に取る
-            if (boardPart != BoardPart.None && (!modelHit || (hidesBehind && boardDistance < hit.distance)))
+            // 板に隠れていないキャラに当たっていれば譲る（帯は手前にあっても譲る）。当たっていなければ床の行き先の指示より先に取る
+            if (boardPart != BoardPart.None && !modelHit)
             {
                 aim.Target = AimTarget.Board;
                 aim.BoardPart = boardPart;

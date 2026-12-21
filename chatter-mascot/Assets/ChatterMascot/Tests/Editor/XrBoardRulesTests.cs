@@ -408,6 +408,139 @@ namespace ChatterMascot.Tests
             Assert.That(BoardDrag.TryBegin(RayTo(Head + new Vector3(0f, 5f, 1f)), Head, Center, out _), Is.False);
         }
 
+        // ── BoardGroupDrag ───────────────────────────────
+
+        // 左の板をつまむ。端の板で動かしても、列が傾かないことを見る
+        private const int Held = 0;
+
+        private static readonly Vector3[] Row =
+        {
+            Head + new Vector3(-1.2f, 0f, 1.6f),
+            Head + new Vector3(0f, 0f, 2f),
+            Head + new Vector3(1.2f, 0f, 1.6f),
+            Head + new Vector3(0f, 0.9f, 1.8f),
+        };
+
+        private static BoardGroupDrag BeginGroup(Vector3[] positions)
+        {
+            Assert.That(BoardGroupDrag.TryBegin(RayTo(positions[Held]), Head, positions, Held, out var group), Is.True);
+            return group;
+        }
+
+        private static Vector3 FromHead(float yawDegrees, float elevationDegrees) =>
+            Head + Quaternion.Euler(-elevationDegrees, yawDegrees, 0f) * Vector3.forward;
+
+        private static float ElevationOf(Vector3 position) => XrBoardRules.Elevation(position - Head);
+
+        [Test]
+        public void GroupDoesNotMoveWithinTheDepthSlop()
+        {
+            var group = BeginGroup(Row);
+            Assert.That(group.TryMove(RayTo(Row[Held]), Head, BoardGroupDrag.DepthSlop * 0.9f, out _), Is.False);
+            Assert.That(group.Moved, Is.False);
+            Assert.That(group.TryMove(RayTo(Row[Held]), Head, BoardGroupDrag.DepthSlop * 1.1f, out _), Is.True);
+            Assert.That(group.Moved, Is.True);
+        }
+
+        [TestCase(1f)]
+        [TestCase(4.5f)]
+        public void GroupDoesNotMoveWithinTheRaySlopAtAnyDistance(float distance)
+        {
+            var group = BeginGroup(new[] { Head + new Vector3(0f, 0f, distance) });
+            Assert.That(group.TryMove(RayTo(FromHead(XrBoardPinch.SlopDegrees * 0.9f, 0f)), Head, 0f, out _), Is.False);
+            Assert.That(group.Moved, Is.False);
+            Assert.That(group.TryMove(RayTo(FromHead(XrBoardPinch.SlopDegrees * 1.1f, 0f)), Head, 0f, out _), Is.True);
+            Assert.That(group.Moved, Is.True);
+        }
+
+        [Test]
+        public void GroupCountsAsMovedEvenWhenTheRayIsTooSteepToFollow()
+        {
+            // 板の下のボタンをつまみ、真下の方へ動かす
+            var positions = new[] { FromHead(0f, -45f) };
+            Assert.That(BoardGroupDrag.TryBegin(RayTo(FromHead(0f, -73f)), Head, positions, 0, out var group), Is.True);
+            Assert.That(group.TryMove(RayTo(FromHead(0f, -78f)), Head, 0f, out _), Is.False);
+            Assert.That(group.Moved, Is.True);
+        }
+
+        [Test]
+        public void GroupStaysMovedAfterComingBack()
+        {
+            var group = BeginGroup(Row);
+            group.TryMove(RayTo(FromHead(0f, 0f)), Head, 0f, out _);
+            Assert.That(group.TryMove(RayTo(Row[Held]), Head, 0f, out var poses), Is.True);
+            Assert.That(group.Moved, Is.True);
+            for (var i = 0; i < Row.Length; i++)
+                Assert.That(Vector3.Distance(poses[i].position, Row[i]), Is.LessThan(1e-3f));
+        }
+
+        [TestCase(20f, 0f, 0f)]
+        [TestCase(-36f, 25f, 0f)]
+        [TestCase(-36f, -30f, 0f)]
+        [TestCase(-36f, 0f, 1f)]
+        [TestCase(10f, 15f, -0.5f)]
+        public void GroupKeepsTheArrangement(float yaw, float elevation, float depth)
+        {
+            var ray = RayTo(FromHead(yaw, elevation));
+            Assert.That(BeginGroup(Row).TryMove(ray, Head, depth, out var poses), Is.True);
+
+            // つまんだ板は、1 枚で動かしたときと同じ所へ行く
+            Assert.That(Begin(Row[Held], Row[Held]).TryMove(ray, Head, depth, out var alone, out _), Is.True);
+            Assert.That(Vector3.Distance(poses[Held].position, alone), Is.LessThan(1e-3f));
+
+            for (var i = 0; i < Row.Length; i++)
+            {
+                for (var j = 0; j < i; j++)
+                {
+                    Assert.That(Vector3.Distance(poses[i].position, poses[j].position),
+                        Is.EqualTo(Vector3.Distance(Row[i], Row[j])).Within(1e-3f));
+                    Assert.That(poses[i].position.y - poses[j].position.y, Is.EqualTo(Row[i].y - Row[j].y).Within(1e-3f));
+                }
+                Assert.That(Vector3.Dot(poses[i].rotation * Vector3.forward, (poses[i].position - Head).normalized),
+                    Is.EqualTo(1f).Within(Tolerance));
+                Assert.That(Vector3.Dot(poses[i].rotation * Vector3.right, Vector3.up), Is.EqualTo(0f).Within(Tolerance));
+            }
+        }
+
+        [Test]
+        public void GroupStopsTogetherAtTheElevationLimitButStillTurns()
+        {
+            // 上の板が先に限界へ来る並び
+            var stack = new[] { Head + new Vector3(0f, 0f, 2f), Head + new Vector3(0f, 1.5f, 1.8f) };
+            var group = BeginGroup(stack);
+            for (var elevation = 1f; elevation <= 50f; elevation++)
+                group.TryMove(RayTo(FromHead(0f, elevation)), Head, 0f, out _);
+            Assert.That(group.TryMove(RayTo(FromHead(40f, 50f)), Head, 0f, out var poses), Is.True);
+
+            Assert.That(ElevationOf(poses[1].position), Is.LessThanOrEqualTo(XrBoardRules.MaxElevationDegrees + 0.02f));
+            Assert.That(ElevationOf(poses[1].position), Is.GreaterThan(XrBoardRules.MaxElevationDegrees - 2f));
+            Assert.That(poses[1].position.y - poses[0].position.y, Is.EqualTo(1.5f).Within(1e-3f));
+            var held = poses[0].position - Head;
+            Assert.That(Mathf.Atan2(held.x, held.z) * Mathf.Rad2Deg, Is.EqualTo(40f).Within(1e-2f));
+        }
+
+        [Test]
+        public void GroupStopsTogetherBeforeANearBoardReachesTheHead()
+        {
+            var positions = new[] { Head + new Vector3(0f, 0f, 3f), Head + new Vector3(0f, 0f, 1f) };
+            var group = BeginGroup(positions);
+            for (var depth = -0.1f; depth >= -2f; depth -= 0.1f)
+                group.TryMove(RayTo(positions[0]), Head, depth, out _);
+            Assert.That(group.TryMove(RayTo(positions[0]), Head, -2f, out var poses), Is.True);
+
+            Assert.That(poses[1].position.z - Head.z, Is.GreaterThanOrEqualTo(XrBoardRules.MinDragRadius - 0.02f));
+            Assert.That(poses[1].position.z - Head.z, Is.LessThan(XrBoardRules.MinDragRadius + 0.12f));
+            Assert.That(poses[0].position.z - poses[1].position.z, Is.EqualTo(2f).Within(1e-3f));
+        }
+
+        [Test]
+        public void GroupDoesNotJumpOverTheHeadInOneFrame()
+        {
+            var positions = new[] { Head + new Vector3(0f, 0f, 3f), Head + new Vector3(0f, 0f, 1f) };
+            Assert.That(BeginGroup(positions).TryMove(RayTo(positions[0]), Head, -2f, out var poses), Is.True);
+            Assert.That(poses[1].position.z - Head.z, Is.EqualTo(XrBoardRules.MinDragRadius).Within(0.03f));
+        }
+
         // ── Size ─────────────────────────────────────────
 
         [Test]

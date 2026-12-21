@@ -205,12 +205,11 @@ namespace ChatterMascot.Xr
             }
         }
 
-        /// <summary>レイが板のどこに当たるか。</summary>
-        public BoardPart Pick(Ray ray, out float distance)
+        /// <summary>レイが板のどこに当たるか。当たらなければ、部位は <see cref="BoardPart.None"/>。</summary>
+        public BoardHit Pick(Ray ray)
         {
-            distance = 0f;
-            if (!Shown) return BoardPart.None;
-            var part = XrBoardRules.Pick(ray, _position, _rotation, Size, out distance, Resizable);
+            if (!Shown) return default;
+            var part = XrBoardRules.Pick(ray, _position, _rotation, Size, out var distance, Resizable);
             // 一時的な板に角の L 字は無い。角も辺と同じく動かす
             if (IsTransient && part == BoardPart.Corner) part = BoardPart.Edge;
 #if UNITY_ANDROID && !UNITY_EDITOR
@@ -218,7 +217,11 @@ namespace ChatterMascot.Xr
             if (part == BoardPart.None && _glow > 0f && !IsTransient)
                 part = XrToolbarRules.Pick(ray, _position, _rotation, Size, ToolbarShowsApps, ToolbarShowsArrange, out distance);
 #endif
-            return part;
+            if (part == BoardPart.None) return default;
+            var overhang = XrToolbarRules.IsToolbar(part)
+                ? 0f
+                : XrBoardRules.Overhang(ray.GetPoint(distance), _position, _rotation, Size);
+            return new BoardHit(part, distance, overhang, _position, Size, _order);
         }
 
         /// <summary>
@@ -371,6 +374,14 @@ namespace ChatterMascot.Xr
             CancelResize();
             _hasPose = false;
 #endif
+        }
+
+        /// <summary>姿勢だけを変える。ほかの板と一緒に動かす間、毎フレーム呼んでよい。</summary>
+        internal void MoveTo(Vector3 position, Quaternion rotation)
+        {
+            _position = position;
+            _rotation = rotation;
+            Apply();
         }
 
         /// <summary>つまんでいても外して、決まった姿勢へ置く。大きさは保つ。</summary>

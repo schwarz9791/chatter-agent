@@ -24,8 +24,8 @@ namespace ChatterMascot.Xr
         /// <summary>同時に出せる板の数。ホストの上限と同じ。</summary>
         public const int MaxBoards = 4;
 
-        /// <summary>板どうしの隙間（m）。既定値。</summary>
-        public const float BoardGap = 0.1f;
+        /// <summary>板どうしの隙間（m）。並べた直後の帯が隣の板の中身に掛からないよう、帯の幅にそろえる。</summary>
+        public const float BoardGap = XrBoardRules.BandWidth;
 
         private const float Epsilon = 1e-4f;
 
@@ -177,28 +177,34 @@ namespace ChatterMascot.Xr
 
         private static bool Overlaps(Vector3 viewer, Vector3 position, Vector2 size, IReadOnlyList<BoardFootprint> others)
         {
+            foreach (var other in others)
+            {
+                if (Overlaps(viewer, position, size, other.Position, other.Size, BoardGap)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 2 枚の板が、見ている人から見て重なるか。水平の角度の範囲と仰角の範囲の両方が重なるかで見る。
+        /// <paramref name="gap"/>（m）より近いだけのときも重なりに数える。
+        /// </summary>
+        public static bool Overlaps(
+            Vector3 viewer, Vector3 position, Vector2 size, Vector3 otherPosition, Vector2 otherSize, float gap)
+        {
             var offset = position - viewer;
             var distance = Mathf.Max(offset.magnitude, Epsilon);
             var flat = Mathf.Max(Flat(offset).magnitude, Epsilon);
-            var gap = Mathf.Atan(BoardGap / distance);
-            var yawGap = Mathf.Atan(BoardGap / flat);
-            var yaw = YawOf(offset);
-            var elevation = Mathf.Atan2(offset.y, Flat(offset).magnitude);
-            var halfWidth = Mathf.Atan(size.x * 0.5f / flat);
-            var halfHeight = Mathf.Atan(size.y * 0.5f / distance);
+            var otherOffset = otherPosition - viewer;
+            var otherDistance = Mathf.Max(otherOffset.magnitude, Epsilon);
+            var otherFlat = Mathf.Max(Flat(otherOffset).magnitude, Epsilon);
 
-            foreach (var other in others)
-            {
-                var otherOffset = other.Position - viewer;
-                var otherDistance = Mathf.Max(otherOffset.magnitude, Epsilon);
-                var otherFlat = Mathf.Max(Flat(otherOffset).magnitude, Epsilon);
-                var dYaw = Mathf.Abs(Mathf.DeltaAngle(yaw * Mathf.Rad2Deg, YawOf(otherOffset) * Mathf.Rad2Deg)) * Mathf.Deg2Rad;
-                var dElevation = Mathf.Abs(elevation - Mathf.Atan2(otherOffset.y, Flat(otherOffset).magnitude));
-                var apartInYaw = dYaw >= halfWidth + Mathf.Atan(other.Size.x * 0.5f / otherFlat) + yawGap - Epsilon;
-                var apartInElevation = dElevation >= halfHeight + Mathf.Atan(other.Size.y * 0.5f / otherDistance) + gap - Epsilon;
-                if (!apartInYaw && !apartInElevation) return true;
-            }
-            return false;
+            var dYaw = Mathf.Abs(Mathf.DeltaAngle(YawOf(offset) * Mathf.Rad2Deg, YawOf(otherOffset) * Mathf.Rad2Deg)) * Mathf.Deg2Rad;
+            var dElevation = Mathf.Abs(Mathf.Atan2(offset.y, flat) - Mathf.Atan2(otherOffset.y, otherFlat));
+            var apartInYaw = dYaw >= Mathf.Atan(size.x * 0.5f / flat)
+                + Mathf.Atan(otherSize.x * 0.5f / otherFlat) + Mathf.Atan(gap / flat) - Epsilon;
+            var apartInElevation = dElevation >= Mathf.Atan(size.y * 0.5f / distance)
+                + Mathf.Atan(otherSize.y * 0.5f / otherDistance) + Mathf.Atan(gap / distance) - Epsilon;
+            return !apartInYaw && !apartInElevation;
         }
 
         private static Vector3 Flat(Vector3 v) => new Vector3(v.x, 0f, v.z);

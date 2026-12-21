@@ -15,7 +15,8 @@ namespace ChatterMascot.Xr
     /// 手でつまんで動かし、離したら平面へ置き直す。すぐ離したつまみはタップとして、歯車と歩行範囲を
     /// 出すだけにする。掴む対象はモデル本体・歩行範囲の円のハンドル（<see cref="XrWalk"/>）・
     /// Mac の画面の板（<see cref="XrScreenBoard"/>。映像ごとに 1 枚、集まりは <see cref="XrScreenLink"/>）のフチと角の3つ
-    /// （板の下のツールバーのボタンは掴まず、押すだけ）—— aim レイ・pinchValue のヒステリシス・
+    /// （板の下のツールバーのボタンは掴まず、押すだけ。「整列」だけは掴んで全部の板を動かせ、
+    /// 動かさずに離すと押したことになる）—— aim レイ・pinchValue のヒステリシス・
     /// 掴みの排他はここに一本化したまま、先に設定パネル・歯車、次にハンドル、最後にモデルと板の
     /// うち手前のものを見る。板の中身より奥の歯車とハンドルは見えないので飛ばす。
     /// 板の中身への操作（指す・つまむ・マウスのボタンとホイール）は、Mac の操作として板が送る。
@@ -434,10 +435,10 @@ namespace ChatterMascot.Xr
                 return;
             }
 
-            // ツールバーのボタンは押すだけで掴まない
+            // ツールバーのボタンは押すだけで掴まない。「整列」だけは、つまんだまま全部の板を動かせる
             var grabbable = !holdingSlider &&
                             ((aim.Target == AimTarget.Board && aim.BoardPart != BoardPart.Body &&
-                              !XrToolbarRules.IsToolbar(aim.BoardPart)) ||
+                              (!XrToolbarRules.IsToolbar(aim.BoardPart) || aim.BoardPart == BoardPart.ToolbarArrange)) ||
                              aim.Target == AimTarget.WalkHandle ||
                              aim.Target == AimTarget.PlaneOffset ||
                              (aim.Target == AimTarget.Model && !aim.WalksInstead));
@@ -628,7 +629,7 @@ namespace ChatterMascot.Xr
         /// aim レイが何を指しているか（副作用なし）。<see cref="TryGrab"/> が作用する対象とカーソルの
         /// 位置は、どちらもこの結果から決める。
         ///
-        /// ★ 板の中身は深度を書くので、奥の歯車とハンドルは隠れて見えない。見えないものにつまみを吸わせない。
+        /// ★ 板の中身は深度を書くので、奥の歯車・ハンドル・キャラクターは隠れて見えない。見えないものにつまみを吸わせない。
         ///   角も中身と同じに扱う（指せば L 字が出る）。外周の帯（角以外）は普段は見えない当たり判定なので
         ///   奥を隠さず、キャラクターに譲る（床の行き先の指示よりは先）。
         /// ★ 補正の縦スライダーは、歩行範囲のハンドルの次・キャラクターより前に見る（出ている間だけ）。
@@ -644,27 +645,27 @@ namespace ChatterMascot.Xr
 
             // ★ 板が複数あれば、手前のものを 1 枚だけ見る（→ XrBoardPick）
             XrScreenBoard board = null;
-            var boardPart = BoardPart.None;
-            var boardDistance = 0f;
+            BoardHit boardHit = default;
             var transientHit = false;
+            // ★ 見えている範囲は、選んだ板ではなく全部の板で決める。手前の板の帯を選んでも、
+            //   奥の板の中身がその先を隠している
+            var visibleReach = float.PositiveInfinity;
             if (_screens != null)
             {
+                var viewer = _origin.Camera.transform.position;
                 foreach (var candidate in _screens.Boards)
                 {
-                    var part = candidate.Pick(ray, out var distance);
-                    // ★ 一時的な板は距離に関わらずほかの板より手前に描かれるので、当たればほかの板より先に取る。
-                    //   ほかの板の手前に重なって出るので、外周の帯も奥の板の中身に譲らない（譲るとつまんで動かせない）
-                    var hitsTransient = candidate.IsTransient && part != BoardPart.None;
-                    if (!hitsTransient && (transientHit || !XrBoardPick.IsFront(part, distance, boardPart, boardDistance))) continue;
+                    var hitOnBoard = candidate.Pick(ray);
+                    // ★ 外周の帯は普段は見えない当たり判定なので、奥のものを隠さない
+                    if (XrBoardPick.HidesBehind(hitOnBoard.Part)) visibleReach = Mathf.Min(visibleReach, hitOnBoard.Distance);
+                    // ★ 一時的な板は距離に関わらずほかの板より手前に描かれるので、当たればほかの板より先に取る
+                    var hitsTransient = candidate.IsTransient && hitOnBoard.Part != BoardPart.None;
+                    if (!hitsTransient && (transientHit || !XrBoardPick.IsFront(viewer, hitOnBoard, boardHit))) continue;
                     board = candidate;
-                    boardPart = part;
-                    boardDistance = distance;
+                    boardHit = hitOnBoard;
                     transientHit = hitsTransient;
                 }
             }
-            // ★ 外周の帯は普段は見えない当たり判定なので、奥のものを隠さない
-            var hidesBehind = XrBoardPick.HidesBehind(boardPart);
-            var visibleReach = hidesBehind ? boardDistance : float.PositiveInfinity;
 
             if (_settings != null)
             {
@@ -694,15 +695,17 @@ namespace ChatterMascot.Xr
 
             var collider = SyncedModelCollider();
             RaycastHit hit = default;
-            var modelHit = collider != null && collider.Raycast(ray, out hit, float.PositiveInfinity);
+            var modelHit = collider != null && collider.Raycast(ray, out hit, visibleReach);
 
-            // 中身と角は手前の方を取る。帯はキャラに当たっていれば譲り、当たっていなければ床の行き先の指示より先に取る
-            if (boardPart != BoardPart.None && (!modelHit || (hidesBehind && boardDistance < hit.distance)))
+            // 板に隠れていないキャラに当たっていれば譲る（帯は手前にあっても譲る）。当たっていなければ床の行き先の指示より先に取る
+            if (boardHit.Part != BoardPart.None && !modelHit)
             {
                 aim.Target = AimTarget.Board;
-                aim.BoardPart = boardPart;
+                aim.BoardPart = boardHit.Part;
                 aim.Board = board;
-                aim.Point = ray.GetPoint(boardDistance);
+                // ★ 手前に描かれた板でも、指している所では奥の板の方が近いことがある。カーソルがその深度に隠れないよう、
+                //   近い方の面に出す
+                aim.Point = ray.GetPoint(Mathf.Min(boardHit.Distance, visibleReach));
                 return aim;
             }
 
@@ -773,8 +776,9 @@ namespace ChatterMascot.Xr
                     return;
 
                 case AimTarget.Board:
-                    // ツールバーのボタンは、設定のボタンと同じく入った瞬間に押すだけで、掴まない
-                    if (XrToolbarRules.IsToolbar(aim.BoardPart))
+                    // ツールバーのボタンは、設定のボタンと同じく入った瞬間に押すだけで、掴まない。
+                    // 「整列」は全部の板のドラッグを兼ねるので、動かさずに離したときに押す
+                    if (XrToolbarRules.IsToolbar(aim.BoardPart) && aim.BoardPart != BoardPart.ToolbarArrange)
                     {
                         PressToolbar(aim.Board, aim.BoardPart);
                         return;
@@ -787,7 +791,8 @@ namespace ChatterMascot.Xr
                         BeginBoardBody(hand, ray, aim.Board);
                         return;
                     }
-                    aim.Board.Operate();
+                    // ツールバーは、キーの送り先を変えない
+                    if (aim.BoardPart != BoardPart.ToolbarArrange) aim.Board.Operate();
                     _heldBoard = aim.Board;
                     _grabbedHand = hand;
                     _grabbed = Grabbed.Board;
@@ -887,7 +892,13 @@ namespace ChatterMascot.Xr
                     if (Time.unscaledTime - _grabbedAt < TapMaxSeconds) return;
                     _dragging = true;
                     BeginDepth(ray);
-                    _heldBoard.BeginDrag(_grabbedBoardPart);
+                    if (_grabbedBoardPart == BoardPart.ToolbarArrange) _screens.BeginDragAll();
+                    else _heldBoard.BeginDrag(_grabbedBoardPart);
+                }
+                if (_grabbedBoardPart == BoardPart.ToolbarArrange)
+                {
+                    _screens.DragAll(_heldBoard, ray, UpdateDepth(ray));
+                    return;
                 }
                 // ★ 奥行きはフチで動かすときだけ。角と辺の拡縮には使わない
                 _heldBoard.Drag(ray, _grabbedBoardPart == BoardPart.Edge ? UpdateDepth(ray) : 0f);
@@ -1070,7 +1081,16 @@ namespace ChatterMascot.Xr
 
             if (_grabbed == Grabbed.Board)
             {
-                _heldBoard?.EndDrag();
+                if (_grabbedBoardPart == BoardPart.ToolbarArrange)
+                {
+                    var pressed = !_dragging || _screens.EndDragAll();
+                    // ★ 追跡が外れたつまみは、押したことにしない
+                    if (pressed && !trackingLost) PressToolbar(_heldBoard, _grabbedBoardPart);
+                }
+                else
+                {
+                    _heldBoard?.EndDrag();
+                }
                 _dragging = false;
                 Debug.Log($"[Mascot] XR grab: released the screen board depth={_depthOffset.ToString("+0.00;-0.00;+0.00")}");
                 return;

@@ -90,6 +90,38 @@ namespace ChatterMascot.Tests
             Assert.That(reset.Volume, Is.EqualTo(MascotSettings.Defaults.Volume));
         }
 
+        /// <summary>★ 接続のキーはどれも消さない。繋ぎ方を替えたときに戻せなくなる</summary>
+        [Test]
+        public void ResetKeepingConnectionKeepsEveryConnectionKey()
+        {
+            var settings = MascotSettings.Defaults
+                .WithMode(SettingsMapping.ModeCustom)
+                .WithServerUrl("wss://mascot.example:443")
+                .WithToken("mac-token")
+                .WithCustomToken("custom-token")
+                .WithTailscaleUrl("ws://100.101.102.103:8570")
+                .WithAssetSync(SettingsMapping.AssetSyncOff)
+                .WithMuted(true);
+
+            var reset = settings.ResetKeepingConnection();
+
+            Assert.That(reset.Mode, Is.EqualTo(SettingsMapping.ModeCustom));
+            Assert.That(reset.ServerUrl, Is.EqualTo("wss://mascot.example:443"));
+            Assert.That(reset.Token, Is.EqualTo("mac-token"));
+            Assert.That(reset.CustomToken, Is.EqualTo("custom-token"));
+            Assert.That(reset.TailscaleUrl, Is.EqualTo("ws://100.101.102.103:8570"));
+            Assert.That(reset.AssetSync, Is.EqualTo(SettingsMapping.DefaultAssetSync));
+            Assert.That(reset.Muted, Is.False);
+        }
+
+        [Test]
+        public void DefaultsConnectOverTheLan()
+        {
+            Assert.That(MascotSettings.Defaults.Mode, Is.EqualTo(SettingsMapping.ModeLan));
+            Assert.That(MascotSettings.Defaults.CustomToken, Is.Empty);
+            Assert.That(MascotSettings.Defaults.TailscaleUrl, Is.Empty);
+        }
+
         [Test]
         public void EqualValuesAreEqual()
         {

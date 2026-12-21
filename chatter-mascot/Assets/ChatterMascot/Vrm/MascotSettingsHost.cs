@@ -93,10 +93,14 @@ namespace ChatterMascot.Vrm
             Current = _store.Current;
             ApplySettingsToScene();
 
-            // ★ 外から書き換えられた接続先は起動時にしか読まれない（→ MascotRunner.ResolveServerUrl）。
-            //   起動中に繋ぎ直すのはペアリング（MascotRunner.Reconnect）だけで、ここは通らない
-            if (!string.Equals(previous.ServerUrl, Current.ServerUrl, StringComparison.Ordinal) ||
-                !string.Equals(previous.Token, Current.Token, StringComparison.Ordinal))
+            // ★ 外から書き換えられた接続のキーは起動時にしか読まれない（→ MascotRunner.ResolveServerUrl）。
+            //   起動中に繋ぎ直すのはペアリングと設定パネルの繋ぎ方の切り替え（MascotRunner.Reconnect /
+            //   ApplyConnection）だけで、ここは通らない
+            if (!string.Equals(previous.Mode, Current.Mode, StringComparison.Ordinal) ||
+                !string.Equals(previous.ServerUrl, Current.ServerUrl, StringComparison.Ordinal) ||
+                !string.Equals(previous.Token, Current.Token, StringComparison.Ordinal) ||
+                !string.Equals(previous.CustomToken, Current.CustomToken, StringComparison.Ordinal) ||
+                !string.Equals(previous.TailscaleUrl, Current.TailscaleUrl, StringComparison.Ordinal))
             {
                 Debug.Log("[Mascot] Connection changes take effect after a restart");
             }

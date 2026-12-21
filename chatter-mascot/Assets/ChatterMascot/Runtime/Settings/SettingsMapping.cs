@@ -408,6 +408,30 @@ namespace ChatterMascot.Settings
         public const string DefaultAssetSync = AssetSyncAuto;
 
         /// <summary>
+        /// <see cref="MascotSettings.Mode"/> の選べる値（繋ぎ方）。
+        /// ★ <c>SettingsJson</c> の許可リストと設定パネルの選択肢が、同じ定数を読む。
+        /// </summary>
+        public const string ModeLan = "lan";
+
+        public const string ModeTailscale = "tailscale";
+        public const string ModeCustom = "custom";
+
+        public static bool IsKnownMode(string value)
+        {
+            return value == ModeLan || value == ModeTailscale || value == ModeCustom;
+        }
+
+        /// <summary>
+        /// <c>mode</c> が無い・知らない値のときの繋ぎ方。<c>serverUrl</c> が空なら <see cref="ModeLan"/>、
+        /// 入っていれば <see cref="ModeCustom"/>。
+        /// ★ 以前のファイル（<c>serverUrl</c> と <c>token</c> だけ）が、更新後も同じ先へ繋がるための規則。
+        /// </summary>
+        public static string InferMode(string serverUrl)
+        {
+            return string.IsNullOrEmpty(serverUrl) ? ModeLan : ModeCustom;
+        }
+
+        /// <summary>
         /// <c>display.frameRate</c> を反映していいプラットフォームか（→ <c>MascotRunner.targetFrameRate</c>
         /// の doc）。
         ///

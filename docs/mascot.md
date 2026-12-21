@@ -376,7 +376,7 @@ ChatterAgent の設定パネルで行う。やり取りの仕組み（依頼箱�
   "ui": { "hideHotKey": "ctrl+opt+h" },
   "character": { "idleMotion": true, "cursorGaze": true, "blink": true, "vrm": "", "walk": true, "scale": 1.0 },
   "display": { "frameRate": 30 },
-  "connection": { "serverUrl": "", "token": "", "assetSync": "auto" },
+  "connection": { "mode": "lan", "serverUrl": "", "token": "", "customToken": "", "tailscaleUrl": "", "assetSync": "auto" },
   "xr": { "height": 25, "distance": 0.6, "azimuth": 20, "feetBelowEye": 0.2, "normalDimming": 0, "showPlanes": false, "planeOffset": -1.0, "handControl": true, "screenScale": 1.0 }
 }
 ```
@@ -483,7 +483,7 @@ APK（`ChatterMascot.apk`）が付いている release だけを数える ——
 
 ### モデルとモーションを入れる
 
-**`adb push` は要らない。** `connection.serverUrl` / `connection.token`（→ 下の「接続」の C）が
+**`adb push` は要らない。** 接続の設定（`connection`。→ 下の「接続」の C）が
 入っていれば、起動のたびに `chatter-agent-server` の `GET /v1/assets` からモデル・モーションを
 自動で取りに行く（`connection.assetSync`。既定 `"auto"`、`"off"` で止められる。→ 上の「macOS: 描画と再生だけ」）。
 Mac 側にファイルを置く場所はデスクトップと同じ `~/.config/chatter-agent/models/` /
@@ -600,7 +600,9 @@ $ADB shell chmod -R 777 $D/animations
 | 同期 / 今すぐ同期 | 起動時と同じ同期をその場で走らせる。反映は次回の起動から。同期が OFF の間と、同期が走っている間は押せない |
 | **接続・環境** | |
 | 接続 / 接続先 | 表示だけの行。`host:port`（LAN で探している間は「探しています…」、接続先を読めないときは「—」）と、接続中かどうか。トークンは出さない |
-| 接続 / ペアリング… | LAN の server とペアリングしてトークンを受け取る。押すとサブページへ移る（下の「ペアリング」）。**繋ぎ直しはその場で反映**される |
+| 接続 / 繋ぎ方 | 「ローカルネットワーク」（`lan`）/「Tailscale」（`tailscale`）/「接続先を指定」（`custom`）。**替えたら保存して、その場で繋ぎ直す**。覚えた Tailscale のアドレスが無い間は「Tailscale」を選択肢に入れない（note で、ホストが Tailscale を使っていれば LAN で一度繋いだ後に選べることを案内する）。ペアリングの間は替えられない。「接続先を指定」を選んでもアドレスが空の間は、保存だけして今の接続を保つ。note は常に出す |
+| 接続 / 接続先を入力… | **`custom` のときだけ出る。** 端末のキーボード（URL）を開く。確定したら前後の空白を落として検査し、拒否したら理由を行の note に出す（形式が違う / インターネット越しは `wss://`）。受け付けたら `serverUrl` を保存し、**前と違う接続先なら `customToken` を空にして**その場で繋ぎ直す。note は今の接続先か「未設定」 |
+| 接続 / ペアリング… | server とペアリングしてトークンを受け取る。押すとサブページへ移る（下の「ペアリング」）。**繋ぎ直しはその場で反映**される |
 | 環境 / 減光 | スライダー。0 / 25 / 50 / 75 / 100%。Mac の画面の板を見ている間の部屋の暗さ。板が無い間と 0% のときはグラス本体の減光のまま。**その場で反映**される。部屋を暗くできない端末では出さない |
 | 環境 / 検知した平面を表示 | ON/OFF。着地できる面（上向きの水平面）を矩形の塗りと輪郭で描く。**その場で反映**される。平面検知を始めていない間は行を出さない |
 | リセット / 位置をリセット | `ModelAnchor` を起動時の位置・向きへ戻し、歩行範囲の半径も既定（身長 25cm のとき 20cm）へ戻す |
@@ -614,8 +616,14 @@ $ADB shell chmod -R 777 $D/animations
 | ホストの画面を暗くする | ON/OFF。値はホストが持ち、パネルはホストが伝えてきた値を映す（押すとホストへ変更を頼み、行は返ってきた値に従う）。ホストと繋がっていない間は押せない。板を出せない端末では「画面共有」のタブごと出さない |
 
 出さない項目: 音声スタイル・話す速さ・AI要約（core の書き込み口はループバック限定なので XR からは
-変えられない）、接続先の手入力（欄は無い。ペアリングか `settings.json`）、
-トークン（手入力しない。ペアリングで受け取る）。
+変えられない）、トークン（手入力しない。ペアリングで受け取る）。接続先の入力は
+繋ぎ方が「接続先を指定」のときだけ出る。
+
+接続先として受け付けるのは、`wss://` ならいつでも、`ws://` ならホストが手元のネットワークと言えるとき
+（プライベート IPv4・ループバック・リンクローカル・`100.64.0.0/10`・IPv6 ULA・`.local` / `.ts.net`）だけ
+（`ServerUrl.CheckCustom`）。それ以外の `ws://` は、トークンが平文でインターネットを流れるので拒否する。
+**この検査はパネルでの入力にだけ掛ける**——`settings.json` や `-serverUrl` から読む値には掛けない
+（既存の端末の接続先を変えない）。
 
 #### ペアリング（サブページ）
 
@@ -626,10 +634,12 @@ $ADB shell chmod -R 777 $D/animations
 |---|---|
 | PIN | 4 列のダイヤル（各列は上から ▲・数字・▼）。箱の上半分を指すと +1、下半分で −1（0〜9 を巡回）。箱の外は押しても何も起きない。ChatterAgent の「Android とペアリング…」窓に出ている PIN を入れる。実行中は無効 |
 | キーボードで入力 | 端末のキーボード（数字）を開く。確定して 4 桁の数字が入ったら、そのままペアリングへ進む。Bluetooth やエミュレータのホストの物理キーボードも同じ入力欄に入る |
-| ペアリング | 送る。接続先は `connection.serverUrl` があればそれ、無ければ mDNS で探して**最初に解決した1台** |
+| ペアリング | 送る。接続先は繋ぎ方で決まる——`custom` は `connection.serverUrl`、`tailscale` は `connection.tailscaleUrl`、`lan` は mDNS で探して**最初に解決した1台**（`lan` は `serverUrl` を見ない） |
 | 戻る | 本体へ戻る |
 
-- 成功したら**トークンだけ**を `settings.json` に保存する（`serverUrl` は書かない。次回も mDNS で探す）。
+- 成功したら**トークンだけ**を `settings.json` に保存する（接続先は書かない。`lan` は次回も mDNS で探す）。
+  保存先は繋ぎ方で変わる——`custom`（接続先あり）は `connection.customToken`、それ以外は `connection.token`。
+  `lan` でトークンが替わったときは別の Mac なので、覚えていた `connection.tailscaleUrl` を空にする（同じトークンなら残す）。
   **アプリを再起動せず、その場で繋ぎ直す**（`MascotRunner.Reconnect`。モデル同期も起こす。見た目への
   反映は従来どおり次回の起動から）
 - 失敗は端末に文言で出る: PIN 違い（あと N 回）/ 出し直しを促す（期限切れ・ロック・未発行）/
@@ -745,8 +755,21 @@ Mac のサーバーに届く。サーバーから見るとループバック接�
 `settings.json` の `connection` セクションに持つ。
 
 ```json
-{ "connection": { "serverUrl": "ws://192.168.1.10:8570", "token": "…" } }
+{ "connection": { "mode": "custom", "serverUrl": "ws://192.168.1.10:8570", "token": "…", "customToken": "…" } }
 ```
+
+`connection.mode`（繋ぎ方）が、どの接続先とトークンを使うかを決める。
+
+| `mode` | 接続先 | トークン |
+|---|---|---|
+| `lan` | 探索（Android かつ `token` あり）、無ければ `[SerializeField]` の既定。`serverUrl` は見ない | `token` |
+| `tailscale` | `tailscaleUrl`（サーバーが教えた Tailscale のアドレスを覚えたもの） | `token`（同じ Mac なので共用） |
+| `custom` | `serverUrl` | `customToken` |
+
+`custom` で `serverUrl` が空、`tailscale` で `tailscaleUrl` が空のときは `lan` と同じに動く。
+`mode` が無い（以前のファイル）・知らない値のときは、`serverUrl` が空なら `lan`、入っていれば `custom`
+と読み、`custom` と読んだときに `customToken` のキーが無ければ `token` の値を写す
+（以前の `configure-android.sh ws://…` のファイルが、同じ先へ同じトークンで繋ぎ続ける）。
 
 **既定の手順はペアリング。** 前提は、server が `0.0.0.0` で LAN に出ていることと、端末と Mac が
 同じ Wi-Fi にいること。
@@ -755,21 +778,33 @@ Mac のサーバーに届く。サーバーから見るとループバック接�
 2. 端末の設定パネルで「ペアリング…」を開き、PIN を入れて「ペアリング」（XR なしの端末は、繋がらないときに開くダイアログに PIN を入れる）
 3. 成功するとトークンが `settings.json` に入り、その場で繋ぎ直す（再起動は要らない）
 
+**繋ぎ方の切り替え（XR）。** 設定パネルの「繋ぎ方」で替える。替えたら保存して、再起動せずにその場で繋ぎ直す
+（`MascotRunner.ApplyConnection`）。
+
+- **Tailscale**: 送っているトークンが Mac のトークン（`connection.token`）と同じとき（繋ぎ方は問わない。`custom` で
+  Mac を指していても同じ）、サーバーに繋がるたびに `GET /v1/health` の
+  `tailscale` を読み、`connection.tailscaleUrl` へ覚える（`TailscaleMemo`）。覚えると「Tailscale」が選べる。
+  前提は、Mac と端末の両方に Tailscale を入れて同じ tailnet でオンにしていることと、server が `0.0.0.0` で
+  待ち受けていること。Mac を LAN で一度ペアリングしておけば、LAN の外から Tailscale 越しで繋げる
+- **接続先を指定**: 「接続先を入力…」で `ws://` / `wss://` の URL を入れ、「ペアリング…」でその接続先からトークンを受け取る。
+  adb は要らない。公開のデモサーバーなどへ繋ぐときに使う
+
 ペアリングの口の契約と守りは [`protocol.md`](./protocol.md)「ペアリング」。
 
 **`configure-android.sh` は代替。** mDNS が届かなくて接続先を明示したいときや、adb で済ませたいときに使う。
 adb の手順に戻すなら、ペアリングで入ったトークンを `./scripts/configure-android.sh --clear` で消してから書き直す
 （`connection` ごと消える）。
 
-**自動検出。** `configure-android.sh` を引数なしで実行すると `serverUrl` を空にしてトークンだけを書き、
+**自動検出。** `configure-android.sh` を引数なしで実行すると `mode` を `lan`、`serverUrl` を空にしてトークンだけを書き、
 端末は LAN の DNS-SD（`_chatter-agent._tcp`、`NsdManager`）で Mac のサーバーを探して繋ぐ。
-接続先の優先順位は `-serverUrl`（起動引数）＞ `connection.serverUrl` ＞ **探索（Android かつ
-`connection.token` あり）** ＞ `[SerializeField]` の既定（`ws://127.0.0.1:8570`）。明示した値は上書きしない。
+接続先の優先順位は `-serverUrl`（起動引数）＞ `connection.mode` の接続先（`custom` は `serverUrl`、
+`tailscale` は `tailscaleUrl`）＞ **探索（`lan`、Android かつ `connection.token` あり）** ＞
+`[SerializeField]` の既定（`ws://127.0.0.1:8570`）。明示した値は上書きしない。
 トークンが空のときは探さず既定のまま（B の `adb reverse` は `connection` が空であることに頼る）。
 見つかるまで探索を一定間隔で張り直し続け（解決の失敗や後から起動したサーバーも拾う）、既定の
 ループバックへは倒さない。一定時間見つからなければログと端末の通知で確認事項を1回だけ知らせる。
 接続先は起動中固定なので、繋がらない状態が続いたときも端末の通知で知らせる（Mac のアドレスが変わったときは
-ペアリングし直すかアプリを起動し直す。**ペアリングは例外で、起動中に繋ぎ直す**）。複数の Mac が見つかったときは最初に解決できた1台を使う。
+ペアリングし直すかアプリを起動し直す。**ペアリングと設定パネルの繋ぎ方の切り替えは例外で、起動中に繋ぎ直す**）。複数の Mac が見つかったときは最初に解決できた1台を使う。
 
 mDNS が通らない環境（ルーターがマルチキャストを通さない、別のサブネット・VLAN）では、ペアリングも探索で止まる。
 `configure-android.sh ws://<ip>:<port>` で明示する。AP のクライアント分離は端末どうしの通信をすべて止めるので、
@@ -782,9 +817,9 @@ CHATTER_AGENT_HOST=0.0.0.0 npm run start:server
 ```
 
 ```bash
-./scripts/configure-android.sh                          # 接続先を空にして端末に探させる（mDNS）
+./scripts/configure-android.sh                          # mode = lan、接続先を空にして端末に探させる（mDNS）
 ./scripts/configure-android.sh --clear                   # connection を消す（B へ戻す・ペアリングをやり直す）
-./scripts/configure-android.sh ws://192.168.1.10:8570    # 接続先を明示（mDNS が通らないとき）
+./scripts/configure-android.sh ws://192.168.1.10:8570    # 接続先を明示（mode = custom。customToken と token の両方へ書く）
 ./scripts/configure-android.sh --no-restart              # 端末側のアプリを再起動しない
 ```
 
@@ -819,7 +854,7 @@ B・C どちらの経路でもこのポートへ向ける。C（`configure-andro
 - トークンはサーバーの起動時に生成される。`configure-android.sh` は先に `chatter-agent-server`
   を起動してから使うこと。ペアリングも、server が動いていて LAN に出ていないと発行できない
 - `settings.json` は起動時にしか読まれない。書き換えても反映は次回の起動から
-  （`--no-restart` を使ったときも同じ）。**例外はペアリングだけ**で、成功するとその場で繋ぎ直す
+  （`--no-restart` を使ったときも同じ）。**例外はペアリングと設定パネルの繋ぎ方の切り替えだけ**で、その場で繋ぎ直す
   （端末が自分で書いた `connection.token` は、読み直しではなく受け取った値を直接使う）
 - 別ルートのサーバー（D）を使うときは、`configure-android.sh` にも同じ `XDG_CONFIG_HOME` を
   渡す。渡さないと常用サーバーのトークンを書き込んでしまう（`CHATTER_AGENT_PORT` は読まない。
@@ -1047,7 +1082,8 @@ Composition Layers は、ほかのレイヤーが使っている `Order` には�
 - **送って Android に渡さないのは、映像がある間・入力欄が開いていない・物理の英字キーボード（仮想でない）・システムのキー（音量・Back・Home など）でない・スキャンコードが 0 でない、の押下。**
   それ以外は今までどおり Unity / Android に渡る。押下を送ったキーの解放は、入力欄が開いた後でも必ず送る
 - リピートは Android が作るものを、そのまま押下として送る
-- PIN の入力欄（`TouchScreenKeyboard`）が開いている間は、物理キーボードのキーも入力欄へ入り、Mac へは送らない
+- PIN と接続先の入力欄（`TouchScreenKeyboard`）が開いている間は、物理キーボードのキーも入力欄へ入り、Mac へは送らない。
+  キーボードを引っ込めたら、その時点の文字で確定して入力を終える（入力欄は残さない）
 - Activity のフォーカスが外れたら、押しているキーを全部離す（メニューを開いたときなど、解放が届かないことがある）
 - 修飾キーの押下・解放と、フォーカスが外れてまとめて離したことは logcat に書く（押されたまま残る原因を追うため。修飾キー以外は書かない）
 - **Mac の ⌘ は、端末のキーボードの左 Alt（⌥ の位置）で打つ。⌥ は右 Alt だけになる。** Aura では Meta（アクションキー。⌘ の位置）をシステムが取り、

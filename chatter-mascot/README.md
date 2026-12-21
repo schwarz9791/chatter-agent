@@ -55,6 +55,8 @@ How the server and client pair up depends on the case. See
 | C. Over the LAN (a Wi-Fi device) | Add `"host": "0.0.0.0"` to `config.json`, then "Restart Server" in ChatterAgent (see [Expose the server to the LAN](../README.md#3-expose-the-server-to-the-lan)) | enter the 4-digit PIN shown by ChatterAgent's "Pair with Android…" into the device's settings panel ("Pair…") on XR, or into the dialog that opens when it can't connect without XR. When mDNS doesn't reach: see [If it doesn't connect](../README.md#5-if-it-doesnt-connect) |
 | D. Running Mac and Android at once | A second server on its own runtime root and port | Case B or C, pointed at that port |
 
+On XR, the settings panel's "Connect via" lets you pick Local network, Tailscale, or Custom address (no adb needed). With Tailscale on for both the Mac and the device, you can choose Tailscale after connecting over the LAN once. A custom address can reach a server outside your LAN.
+
 ```bash
 # CLI player (audio only. Sound plays without waiting on Unity)
 # ChatterAgent starts it itself while the mascot is hidden. Start it by hand only while ChatterAgent isn't running (two at once fight over sentences)

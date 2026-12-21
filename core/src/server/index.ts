@@ -52,6 +52,7 @@ import { createHttpServer } from "./httpServer";
 import { ensureServerToken } from "./lanToken";
 import { isLoopbackBind } from "./loopback";
 import { startMdnsAdvertiser } from "./mdns";
+import { tailscaleUrl } from "./tailscale";
 import { createWsServer } from "./wsServer";
 
 /**
@@ -486,10 +487,13 @@ async function main(): Promise<void> {
    */
   // ★ bind より前に作るので、LAN に出ているかは bind 後に決まる
   let lan = false;
+  let boundAddress: { host: string; port: number } | null = null;
   const control = createControlApi({
     config,
     pairing: createPairing({ token }),
     lan: () => lan,
+    tailscaleUrl: () =>
+      boundAddress ? tailscaleUrl(boundAddress.host, boundAddress.port, os.networkInterfaces()) : null,
     listSpeakers: () => ttsFor(currentVoice()).listVoices(),
     // ★ `audioStore` を通さない。キューに無い文なので `lookup` が引けない
     synthesizePreview: (text) => ttsFor(currentVoice()).synthesize(text),
@@ -558,6 +562,7 @@ async function main(): Promise<void> {
   });
 
   const bound = wsServer.address();
+  boundAddress = bound;
   console.log(`[Server] listening on ws://${bound.host}:${bound.port}`);
   if (config.get("ttsEnabled")) {
     console.log(`[Server] audio: http://${bound.host}:${bound.port}/audio/ (engine: ${currentVoice().baseUrl})`);

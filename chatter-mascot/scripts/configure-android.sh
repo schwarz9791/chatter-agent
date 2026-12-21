@@ -7,11 +7,18 @@
 #   ./scripts/configure-android.sh ws://192.168.1.10:8570 --no-restart
 #   ./scripts/configure-android.sh --clear
 #
-# ★ 接続先を省略すると connection.serverUrl を空にしてトークンだけを書く。端末は LAN の
-#   `_chatter-agent._tcp`（mDNS）から Mac のサーバーを探して繋ぐ。見つかるのはサーバーが
-#   非ループバック（0.0.0.0 など）で待ち受けているときだけ。ルーターがマルチキャストを通さない、
-#   別のサブネット・VLAN といった環境では mDNS が届かないので、その場合は ws://<ip>:<port> を
-#   引数で指定すること。
+# ★ 接続先を省略すると connection.mode を lan、connection.serverUrl を空にして token だけを書く。
+#   端末は LAN の `_chatter-agent._tcp`（mDNS）から Mac のサーバーを探して繋ぐ。見つかるのは
+#   サーバーが非ループバック（0.0.0.0 など）で待ち受けているときだけ。ルーターがマルチキャストを
+#   通さない、別のサブネット・VLAN といった環境では mDNS が届かないので、その場合は
+#   ws://<ip>:<port> を引数で指定すること。
+#
+# ★ 接続先を渡すと connection.mode を custom、connection.serverUrl をその URL にして、
+#   connection.customToken と connection.token の両方へ Mac のトークンを書く。
+#   指定した接続先へは customToken だけが送られる（token は別の繋ぎ方に戻したときのために残す）。
+#
+# ★ どちらの場合も connection.tailscaleUrl を空にする（別の Mac のアドレスを残さない。
+#   次に繋がったときに端末が覚え直す）。
 #
 # ★ トークンは ${XDG_CONFIG_HOME:-$HOME/.config}/chatter-agent/server.token から読む。
 #   chatter-agent-server の起動時に生成される共有シークレットなので、無ければ先にサーバーを
@@ -111,9 +118,16 @@ else
   # ★ -replace は途中の辞書を作らないので、connection が無いときだけ先に作る
   #   （あれば -insert は失敗するので無視する）。plutil は .json を JSON のまま書き戻す
   plutil -insert connection -json '{}' "$LOCAL_SETTINGS" >/dev/null 2>&1 || true
-  # 接続先を省略したときは空文字（＝端末が探す）。値があれば明示の接続先
+  # 接続先を省略したときは lan で空文字（＝端末が探す）。値があれば custom の接続先
+  if [ -n "$SERVER_URL" ]; then
+    plutil -replace connection.mode -string custom "$LOCAL_SETTINGS"
+    plutil -replace connection.customToken -string "$TOKEN" "$LOCAL_SETTINGS"
+  else
+    plutil -replace connection.mode -string lan "$LOCAL_SETTINGS"
+  fi
   plutil -replace connection.serverUrl -string "$SERVER_URL" "$LOCAL_SETTINGS"
   plutil -replace connection.token -string "$TOKEN" "$LOCAL_SETTINGS"
+  plutil -replace connection.tailscaleUrl -string "" "$LOCAL_SETTINGS"
 fi
 
 "$ADB" shell mkdir -p "$REMOTE_DIR"

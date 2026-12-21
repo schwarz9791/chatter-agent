@@ -40,3 +40,4 @@ You need ChatterAgent on a Mac. Get it from the `agent-v*` releases on the [Rele
 3. Put the Mac and the device on the same Wi-Fi.
 4. Choose "Pair with Android…" in the ChatterAgent menu to show a 4-digit PIN.
 5. Enter the PIN on the device. On XR, open "Connection" in the settings panel and choose "Pair…". Without XR, a dialog asks for the PIN when the app can't reach the server.
+6. (XR) To use the device away from home, turn on Tailscale on both the Mac and the device. After the device has connected once on the same Wi-Fi, choose "Tailscale" under "Connect via" in the settings panel. To reach another server, choose "Custom address" and enter its URL with "Enter address…" (`wss://` unless the server is on your own network).

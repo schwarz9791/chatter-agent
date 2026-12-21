@@ -123,6 +123,7 @@ namespace ChatterMascot.Xr
 
         /// <summary>直近に <see cref="RebuildContext"/> で見た接続と共有の状態（<see cref="WatchConnection"/> が見る）。</summary>
         private string _lastServerAddress;
+        private string _lastTailscaleUrl;
         private bool _lastServerConnected;
         private bool _lastServerUnreachable;
         private ShareLink _lastShareLink;
@@ -288,6 +289,11 @@ namespace ChatterMascot.Xr
             _keyboard = TouchScreenKeyboard.Open("", TouchScreenKeyboardType.NumberPad, false, false, false, false, "PIN", 4);
         }
 
+        private void CloseUrlKeyboard()
+        {
+            if (_keyboard != null && _keyboardPurpose == KeyboardPurpose.Url) CloseKeyboard();
+        }
+
         private void CloseKeyboard()
         {
             if (_keyboard == null) return;
@@ -295,7 +301,13 @@ namespace ChatterMascot.Xr
             _keyboard = null;
         }
 
-        /// <summary>確定（Done）のときだけ使う。取り消しやフォーカス喪失は捨てる。</summary>
+        /// <summary>
+        /// 確定（Done）のときだけ使う。取り消しやフォーカス喪失は捨てる。
+        /// Android では、キーボードを引っ込めただけでも確定として届く。
+        ///
+        /// ★ <b>どう終わっても <see cref="CloseKeyboard"/> で終える。</b> キーボードが引っ込んだだけでは Android の文字入力は
+        ///   続いていて、パネルを閉じた後も入力欄が出直す。
+        /// </summary>
         private void WatchKeyboard()
         {
             if (_keyboard == null) return;
@@ -303,7 +315,7 @@ namespace ChatterMascot.Xr
             if (status == TouchScreenKeyboard.Status.Visible) return;
 
             var typed = status == TouchScreenKeyboard.Status.Done ? _keyboard.text : null;
-            _keyboard = null;
+            CloseKeyboard();
             if (status != TouchScreenKeyboard.Status.Done) return;
 
             if (_keyboardPurpose == KeyboardPurpose.Url)
@@ -362,6 +374,9 @@ namespace ChatterMascot.Xr
         private void ApplyConnection(MascotSettingsHost host, MascotSettings next)
         {
             host.Apply(next);
+
+            // ★ アドレスを入れる前は保存だけにして、今の接続を保つ
+            if (ConnectionTarget.AwaitingAddress(next)) return;
 
             var runner = ResolveRunner();
             if (runner == null) return;
@@ -462,7 +477,8 @@ namespace ChatterMascot.Xr
             if (!_panel.IsOpen) return;
 
             var runner = ResolveRunner();
-            if (CurrentServerAddress(runner) == _lastServerAddress
+            if (CurrentTailscaleUrl() == _lastTailscaleUrl
+                && CurrentServerAddress(runner) == _lastServerAddress
                 && CurrentServerConnected(runner) == _lastServerConnected
                 && CurrentServerUnreachable(runner) == _lastServerUnreachable
                 && CurrentShareLink() == _lastShareLink) return;
@@ -476,6 +492,9 @@ namespace ChatterMascot.Xr
             if (runner == null) return "";
             return runner.ServerDiscovering ? null : ServerUrl.ToDisplayAddress(runner.ServerUrl);
         }
+
+        /// <summary>★ <see cref="MascotSettingsHost.Apply"/> は <c>ChangedExternally</c> を起こさないので、ここで見る。</summary>
+        private static string CurrentTailscaleUrl() => MascotSettingsHost.Instance?.Current.TailscaleUrl ?? "";
 
         private static bool CurrentServerConnected(MascotRunner runner) => runner != null && runner.ServerConnected;
 
@@ -765,6 +784,7 @@ namespace ChatterMascot.Xr
             _context.ServerUnreachable = CurrentServerUnreachable(runner);
             _context.ShareLink = CurrentShareLink();
             _lastServerAddress = _context.ServerAddress;
+            _lastTailscaleUrl = CurrentTailscaleUrl();
             _lastServerConnected = _context.ServerConnected;
             _lastServerUnreachable = _context.ServerUnreachable;
             _lastShareLink = _context.ShareLink;
@@ -835,6 +855,8 @@ namespace ChatterMascot.Xr
 
                 case SettingKeys.PairingOpen:
                 case SettingKeys.PairingBack:
+                    // ★ ペアリング中にアドレスが変わると、受け取ったトークンが別の接続先のものとして保存される
+                    if (key == SettingKeys.PairingOpen) CloseUrlKeyboard();
                     _context.PairingOpen = key == SettingKeys.PairingOpen;
                     Refresh();
                     return;
@@ -849,7 +871,7 @@ namespace ChatterMascot.Xr
                     if (!SettingsMapping.IsKnownMode(value) || value == current.Mode) return;
 
                     // ★ 開いている URL のキーボードは、確定されても行き先が無くなる
-                    if (_keyboard != null && _keyboardPurpose == KeyboardPurpose.Url) CloseKeyboard();
+                    CloseUrlKeyboard();
                     Notice(SettingKeys.ConnectionUrl, null);
                     ApplyConnection(host, current.WithMode(value));
                     Debug.Log($"[Mascot] XR settings: connection mode changed to {value}");

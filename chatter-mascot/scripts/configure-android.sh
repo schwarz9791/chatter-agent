@@ -17,6 +17,9 @@
 #   connection.customToken と connection.token の両方へ Mac のトークンを書く。
 #   指定した接続先へは customToken だけが送られる（token は別の繋ぎ方に戻したときのために残す）。
 #
+# ★ どちらの場合も connection.tailscaleUrl を空にする（別の Mac のアドレスを残さない。
+#   次に繋がったときに端末が覚え直す）。
+#
 # ★ トークンは ${XDG_CONFIG_HOME:-$HOME/.config}/chatter-agent/server.token から読む。
 #   chatter-agent-server の起動時に生成される共有シークレットなので、無ければ先にサーバーを
 #   起動する。値は標準出力に出さない。
@@ -124,6 +127,7 @@ else
   fi
   plutil -replace connection.serverUrl -string "$SERVER_URL" "$LOCAL_SETTINGS"
   plutil -replace connection.token -string "$TOKEN" "$LOCAL_SETTINGS"
+  plutil -replace connection.tailscaleUrl -string "" "$LOCAL_SETTINGS"
 fi
 
 "$ADB" shell mkdir -p "$REMOTE_DIR"

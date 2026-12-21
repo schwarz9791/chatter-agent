@@ -26,6 +26,7 @@ namespace ChatterMascot.Xr
         /// ★ <b>送り先と保存先は繋ぎ方で決まる</b>（→ <see cref="ConnectionTarget"/>）。<c>custom</c> は指定した接続先へ送り
         ///   <c>customToken</c> に保存する。<c>tailscale</c> は覚えた Tailscale のアドレスへ送り、<c>lan</c> は探して送る
         ///   （どちらも <c>token</c> に保存する）。<c>lan</c> は <c>serverUrl</c> を見ない。
+        ///   <c>lan</c> でトークンが替わったときは、覚えていた Tailscale のアドレスを捨てる（別の Mac のものなので）。
         /// ★ <b>接続先（<c>serverUrl</c> など）は保存しない。</b> <c>lan</c> は次回の起動も探索で見つける。
         /// ★ await のたびに <paramref name="runner"/> / <paramref name="host"/> の破棄を見る。
         ///   破棄された後に進めない。
@@ -35,8 +36,6 @@ namespace ChatterMascot.Xr
             var settings = host.Current;
             var target = ConnectionTarget.Resolve(settings);
             var url = target.Url;
-            // ★ 接続先が空の custom は lan と同じに動く（→ ConnectionTarget）ので、保存先も token
-            var custom = !target.IsLan && settings.Mode == SettingsMapping.ModeCustom;
             if (target.IsLan)
             {
                 url = await runner.FindServerForPairingAsync(PairingDiscoverySeconds);
@@ -49,7 +48,7 @@ namespace ChatterMascot.Xr
             if (result.Kind != PairingKind.Paired) return result;
 
             // ★ トークンだけ保存する。値そのものはログに出さない
-            host.Apply(custom ? host.Current.WithCustomToken(result.Token) : host.Current.WithToken(result.Token));
+            host.Apply(ConnectionTarget.WithPairedToken(host.Current, result.Token));
             if (!runner.Reconnect(url, result.Token)) return PairingResult.Of(PairingKind.BadResponse);
             if (host.Current.AssetSync != SettingsMapping.AssetSyncOff) runner.TryStartAssetSync(requested: false);
 

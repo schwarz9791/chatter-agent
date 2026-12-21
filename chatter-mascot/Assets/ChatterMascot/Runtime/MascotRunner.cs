@@ -256,12 +256,19 @@ namespace ChatterMascot
         public string ServerToken { get; private set; } = "";
 
         /// <summary>
-        /// <c>connection.assetSync</c>（<c>"auto"</c> / <c>"off"</c>）。<see cref="ServerToken"/> と同じく
-        /// <c>Awake</c> で1回だけ読む。★ 接続先を <c>-serverUrl</c> で上書きしたかどうかとは無関係
+        /// <c>connection.assetSync</c>（<c>"auto"</c> / <c>"off"</c>）。<c>Awake</c> で読み、
+        /// 設定パネルで繋ぎ方を替えたとき（<see cref="ApplyConnection"/>）に読み直す。★ 接続先を <c>-serverUrl</c> で上書きしたかどうかとは無関係
         /// ——同期の可否は接続先そのものとは別の設定なので、<see cref="ResolveServerUrl"/> は
         /// 上書きの分岐に入る前にこれを読む。
         /// </summary>
         private string _assetSyncMode = SettingsMapping.DefaultAssetSync;
+
+        /// <summary>
+        /// 接続先が固定か（<c>custom</c> / <c>tailscale</c> の接続先、または <c>-serverUrl</c>）。
+        /// <c>lan</c>（探索か既定）なら <c>false</c>。繋がらないときの案内の選び方が変わる
+        /// （→ <see cref="UnreachableNotices.Decide"/>）。<see cref="Reconnect"/> では変えない。
+        /// </summary>
+        private bool _fixedTarget;
 
         /// <summary>
         /// <c>[SerializeField]</c> の接続先（<c>adb reverse</c> の経路）。<see cref="ResolveServerUrl"/> が
@@ -597,10 +604,12 @@ namespace ChatterMascot
                 Debug.Log("[Mascot] Token: not used because the launch argument overrides the server");
                 Debug.Log($"[Mascot] serverUrl: using launch argument (\"{overridden}\")");
                 serverUrl = overridden;
+                _fixedTarget = true;
                 return;
             }
 
             var target = ConnectionTarget.Resolve(fromFile);
+            _fixedTarget = !target.IsLan;
             ServerToken = target.Token;
             // ★ 値は出さない。401 の切り分けには「持っているか」だけで足りる
             Debug.Log($"[Mascot] Connection mode: {fromFile.Mode}");
@@ -994,7 +1003,10 @@ namespace ChatterMascot
             _connectedOnce = false;
             _switchedByUser = true;
 
+            _assetSyncMode = settings.AssetSync;
+
             var target = ConnectionTarget.Resolve(settings);
+            _fixedTarget = !target.IsLan;
             if (!target.IsLan) return Reconnect(target.Url, target.Token);
 
             if (ServerDiscovery.ShouldDiscover(Application.platform, "", target.Token))
@@ -1092,25 +1104,42 @@ namespace ChatterMascot
         public bool ConnectedOnce => _connectedOnce;
 
         /// <summary>
-        /// ★ トークンが無いと 401 と到達不能を見分けられないので、応答の有無でペアリングかアドレスの確認かを選ぶ。
+        /// ★ トークンが無いと 401 と到達不能を見分けられないので、固定の接続先では応答の有無で
+        ///   ペアリングかアドレスの確認かを選ぶ。LAN は調べずにペアリングを促す。
         ///   待つ間に接続先が替わった・繋がった・終了したなら、何も出さない。
         /// </summary>
         private async Task NotifyPairingOrAddressAsync(SpeechClient client, UnreachableNotice decided)
         {
-            var responds = await ServerProbe.RespondsAsync(ChatterMascot.Net.ServerUrl.ToHttpBase(ServerUrl), ProbeTimeoutMs);
-            Debug.Log("[Mascot] Address probe: " + (responds ? "a server answered" : "no answer"));
-            if (this == null || _shuttingDown || _client != client || ServerConnected) return;
+            var final = decided;
+            if (UnreachableNotices.NeedsProbe(decided, _fixedTarget))
+            {
+                var responds = await ServerProbe.RespondsAsync(ChatterMascot.Net.ServerUrl.ToHttpBase(ServerUrl), ProbeTimeoutMs);
+                Debug.Log("[Mascot] Address probe: " + (responds ? "a server answered" : "no answer"));
+                if (this == null || _shuttingDown || _client != client || ServerConnected) return;
+                final = UnreachableNotices.Refine(decided, responds);
+            }
+            ShowUnreachableNotice(final);
+        }
 
-            switch (UnreachableNotices.Refine(decided, responds))
+        private void ShowUnreachableNotice(UnreachableNotice notice)
+        {
+            var text = UiText.For(Application.systemLanguage);
+            switch (notice)
             {
                 case UnreachableNotice.PairingPrompt:
                     PairingPrompt();
                     break;
                 case UnreachableNotice.AddressUnreachable:
-                    DeviceToast.Show(UiText.For(Application.systemLanguage).AddressUnreachableToast);
+                    DeviceToast.Show(text.AddressUnreachableToast);
+                    break;
+                case UnreachableNotice.ServerDown:
+                    DeviceToast.Show(text.ServerUnreachableToast);
+                    break;
+                case UnreachableNotice.TargetDown:
+                    DeviceToast.Show(text.TargetUnreachableToast);
                     break;
                 default:
-                    DeviceToast.Show(UiText.For(Application.systemLanguage).PairingNeededToast);
+                    DeviceToast.Show(text.PairingNeededToast);
                     break;
             }
         }
@@ -1135,15 +1164,9 @@ namespace ChatterMascot
                 _warnedUnreachable = true;
                 Debug.LogWarning("[Mascot] Cannot connect to the server. Either the server is stopped, its address changed, " +
                                  "or the token is wrong (indistinguishable from 401 on Android)");
-                var decided = UnreachableNotices.Decide(ServerToken.Length > 0, _connectedOnce, PairingPrompt != null);
-                if (decided == UnreachableNotice.ServerDown)
-                {
-                    DeviceToast.Show(UiText.For(Application.systemLanguage).ServerUnreachableToast);
-                }
-                else
-                {
-                    _ = NotifyPairingOrAddressAsync(_client, decided);
-                }
+                var decided = UnreachableNotices.Decide(
+                    ServerToken.Length > 0, _connectedOnce, PairingPrompt != null, _fixedTarget);
+                _ = NotifyPairingOrAddressAsync(_client, decided);
             }
 
             // ack の間引き送出と、無受信 watchdog

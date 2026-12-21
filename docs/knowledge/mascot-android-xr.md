@@ -288,7 +288,9 @@ CHATTER_AGENT_PORT=8571 ./scripts/run-android.sh
 `token` を送ると、別のホストへ資格情報を渡すことになる（`-serverUrl` で `token` を使わないのと同じ理由）。
 `tailscale` は同じ Mac へ別の道で繋ぐだけなので `token` を共用する。接続先を替えたら `customToken` を空にする
 （設定パネルが前と違う URL を受け付けたとき）。`configure-android.sh ws://…` は `token` と `customToken` の両方へ
-書く（`custom` で使うのは `customToken` だけ。`token` は `lan` に戻したときのために残す）。
+書く（`custom` で使うのは `customToken` だけ。`token` は `lan` に戻したときのために残す）。`tailscaleUrl` は空にする
+（別の Mac のアドレスを残さない。次に繋がったときに端末が覚え直す）。`lan` でペアリングしてトークンが替わったときも同じ理由で捨てる
+（同じトークンなら同じ Mac なので残す）。
 
 ★★ **どちらも `Awake` で**、専用のストアを作らず**起動時に1回だけ**読む（探索のときだけ、
 接続先が決まるのが見つかった後になり、その時点で `BeginSession` が走る）。ファイルを
@@ -342,7 +344,7 @@ XR の設定パネルから `configure-android.sh` なしでトークンを受�
 
 - ★ **端末が叩くのは `POST /v1/pairing/claim` だけ。** 発行はループバック限定で、LAN の端末には見せない
 - ★ **保存するのはトークンだけで、接続先は書かない。** 書くと次回から mDNS を使わなくなり、
-  Mac のアドレスが変わったときに固定した古い先へ繋ぎ続ける。**保存先は繋ぎ方で変わる**——`custom` は
+  Mac のアドレスが変わったときに固定した古い先へ繋ぎ続ける。**保存先は繋ぎ方で変わる**——`custom`（接続先あり）は
   `customToken`、`lan` / `tailscale` は `token`。送り先も繋ぎ方で決まり（`custom` は `serverUrl`、`tailscale` は
   `tailscaleUrl`、`lan` は探索）、`lan` は `serverUrl` を見ない
 - ★ **探索で見つかったとき、セッションがもう始まっていれば `BeginSession` ではなく `Reconnect` で繋ぎ直す。**
@@ -359,8 +361,10 @@ XR の設定パネルから `configure-android.sh` なしでトークンを受�
 サーバーは `GET /v1/health` の応答に `"tailscale":"ws://100.x.y.z:8570"` を載せる（載らないこともある）。
 非ループバックからはトークンが要る（`Authorization: Bearer`。`Origin` は付けない）。
 
-- 呼ぶ時機は、繋ぎ方が `lan` か `tailscale` で `token` があり、サーバーに繋がった（`ServerConnected` が false → true）とき。
-  `custom` の接続先は Mac ではないので聞かない（`customToken` も渡さない）。見張るのは `TailscaleMemo`（Xr）。
+- 呼ぶ時機は、サーバーに繋がった（`ServerConnected` が false → true）とき。送っているトークンが Mac の `token` と
+  一致するときだけ聞く（繋ぎ方は問わない。`configure-android.sh ws://<Mac>` のように `custom` で Mac を指していても
+  覚えられ、別のホストの `customToken` とは一致しないので聞かない）。待っている間に接続先かトークンが替わったら結果を捨てる
+  （再ペアリング後に前の Mac のアドレスを書かない）。見張るのは `TailscaleMemo`（Xr）。
   `XrSettingsBridge.WatchConnection` はパネルを開いている間しか動かないので、別にしてある
 - 採るのは文字列で、`ws://` かつホストが `100.64.0.0/10` の IPv4 リテラルのときだけ（`TailscaleClient.Parse`。純粋関数）。
   それ以外・キーが無い・JSON が壊れている・取れなかったときは覚えている値を消さない。`settings.json` の
@@ -414,7 +418,7 @@ Android のログは `adb logcat -s Unity`。★★ **Android では 401 と「�
 | ペアリング: 端末に「PIN を出し直してください」 | 期限（5 分）切れ、失敗が 5 回に達して `locked`、または未発行 | ChatterAgent の「Android とペアリング…」で出し直す（窓を開き直すか「発行し直す」） |
 | ペアリング: 端末に「このサーバーはペアリングに対応していません」 | 古い server（`401` / `404`） | server を更新して再起動する |
 | ペアリング: 端末に「サーバーに繋がりません」「サーバーの応答を読めませんでした」 | server が止まっている・LAN の経路が通らない／想定外の応答 | server の起動状態と、同じネットワークか。ログに `[HTTP] Pairing failed: <端末の IP> (<status>)` が出ていれば届いている |
-| トークンが無いまま繋がらず、端末に「接続先に繋がりません」が出る | 接続先で何も応答しない（アドレス・ポートの誤り）。トークンが無いと Android では 401 と到達不能を見分けられないので、端末が `/v1/health` を1回だけトークン無しで叩き、応答があればペアリングの案内、無ければ接続先の案内に振り分ける。トーストは Android 12 以降で2行までしか出ないので、文言は2行に収めてある | ログの `[Mascot] Address probe:` の行。アドレスとポートを確かめる |
+| トークンが無いまま繋がらず、端末に「接続先に繋がりません」が出る（トークンがあるのに固定の接続先へ繋がらないときは「接続先に繋がりません / 繋ぎ方と、サーバーの起動状態を…」） | 接続先で何も応答しない（アドレス・ポートの誤り）。トークンが無いと Android では 401 と到達不能を見分けられないので、固定の接続先（`custom` / `tailscale` / `-serverUrl`）に限り端末が `/v1/health` を1回だけトークン無しで叩き、応答があればペアリングの案内、無ければ接続先の案内に振り分ける（`lan` は既定値のループバックへ倒れているだけのことがあるので、叩かずペアリングの案内を出す）。トーストは Android 12 以降で2行までしか出ないので、文言は2行に収めてある | ログの `[Mascot] Address probe:` の行。アドレスとポートを確かめる |
 
 #### ★★ close フレーム無しで切れた後、Android では `Abort` しないと再接続が止まる
 
@@ -1784,6 +1788,12 @@ OS が作るリピートをそのまま押下として送れるので、自前�
 
 ★ **PIN の入力欄が開いている間に打ったキーも、先に Activity の `dispatchKeyEvent` を通る**（入力欄には入る）。
 だから入力欄が開いている間は Mac へ送らない。
+
+★ **入力欄は、どう終わっても `TouchScreenKeyboard.active = false` で閉じる。** キーボードを引っ込めただけでも `status` は
+`Done` になる（確定のキーを押したのと見分けられない）が、GameActivity の文字入力（`InputConnection`）は続いている。ここで参照を
+捨てるだけにすると、パネルを閉じても終わらせる手段が無く、入力欄が何度も出直す。`active = false` は、キーボードがもう引っ込んでいても Android まで届く。
+終わったかどうかは `adb shell dumpsys input_method` の履歴に `ORIGIN_CLIENT_HIDE_SOFT_INPUT` があるかで見分ける
+（`ORIGIN_SERVER_HIDE_INPUT` だけなら、引っ込んだだけで続いている）。
 
 ★ **リピートは押し始めの判断に従わせる。** 押下ごとに決めると、押し始めを Unity に渡したキーのリピートが（入力欄が閉じた後などに）
 Mac へ新しい押下として入り、解放は届かない。逆も起きる。`getRepeatCount() > 0` は、押し始めに送ったキーだけ送り、それ以外は Android に渡す。

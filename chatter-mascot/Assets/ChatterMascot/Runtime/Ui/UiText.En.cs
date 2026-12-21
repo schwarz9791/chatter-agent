@@ -135,6 +135,8 @@ namespace ChatterMascot.Ui
             "Pair from \"Pair…\" in the settings panel\nThe PIN is under \"Pair with Android…\" in ChatterAgent.";
         public override string AddressUnreachableToast =>
             "Can't reach the address\nCheck the address and port.";
+        public override string TargetUnreachableToast =>
+            "Can't reach the server\nCheck \"Connect via\" and that the server is running.";
         public override string UpdateAvailableToast(string version) =>
             $"A new version {version} is available\nInstall the APK from the Release page with adb install -r.";
         public override string PairingDialogMessage =>

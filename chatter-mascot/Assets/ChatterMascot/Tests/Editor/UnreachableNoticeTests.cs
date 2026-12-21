@@ -11,17 +11,35 @@ namespace ChatterMascot.Tests
     [TestFixture]
     public sealed class UnreachableNoticeTests
     {
-        [TestCase(false, false, false, UnreachableNotice.PairingToast)]
-        [TestCase(false, false, true, UnreachableNotice.PairingPrompt)]
-        [TestCase(false, true, false, UnreachableNotice.ServerDown)]
-        [TestCase(false, true, true, UnreachableNotice.ServerDown)]
-        [TestCase(true, false, false, UnreachableNotice.ServerDown)]
-        [TestCase(true, false, true, UnreachableNotice.ServerDown)]
-        [TestCase(true, true, false, UnreachableNotice.ServerDown)]
-        [TestCase(true, true, true, UnreachableNotice.ServerDown)]
-        public void DecidePicksNotice(bool hasToken, bool connectedOnce, bool canPrompt, UnreachableNotice expected)
+        [TestCase(false, false, false, false, UnreachableNotice.PairingToast)]
+        [TestCase(false, false, true, false, UnreachableNotice.PairingPrompt)]
+        [TestCase(false, false, false, true, UnreachableNotice.PairingToast)]
+        [TestCase(false, false, true, true, UnreachableNotice.PairingPrompt)]
+        [TestCase(false, true, false, false, UnreachableNotice.ServerDown)]
+        [TestCase(false, true, true, false, UnreachableNotice.ServerDown)]
+        [TestCase(true, false, false, false, UnreachableNotice.ServerDown)]
+        [TestCase(true, false, true, false, UnreachableNotice.ServerDown)]
+        [TestCase(true, true, true, false, UnreachableNotice.ServerDown)]
+        [TestCase(false, true, false, true, UnreachableNotice.TargetDown)]
+        [TestCase(false, true, true, true, UnreachableNotice.TargetDown)]
+        [TestCase(true, false, false, true, UnreachableNotice.TargetDown)]
+        [TestCase(true, false, true, true, UnreachableNotice.TargetDown)]
+        [TestCase(true, true, true, true, UnreachableNotice.TargetDown)]
+        public void DecidePicksNotice(bool hasToken, bool connectedOnce, bool canPrompt, bool fixedTarget, UnreachableNotice expected)
         {
-            Assert.AreEqual(expected, UnreachableNotices.Decide(hasToken, connectedOnce, canPrompt));
+            Assert.AreEqual(expected, UnreachableNotices.Decide(hasToken, connectedOnce, canPrompt, fixedTarget));
+        }
+
+        [TestCase(UnreachableNotice.PairingToast, false, false)]
+        [TestCase(UnreachableNotice.PairingPrompt, false, false)]
+        [TestCase(UnreachableNotice.PairingToast, true, true)]
+        [TestCase(UnreachableNotice.PairingPrompt, true, true)]
+        [TestCase(UnreachableNotice.ServerDown, true, false)]
+        [TestCase(UnreachableNotice.TargetDown, true, false)]
+        [TestCase(UnreachableNotice.TargetDown, false, false)]
+        public void ProbeOnlyForPairingNoticesOfAFixedTarget(UnreachableNotice decided, bool fixedTarget, bool expected)
+        {
+            Assert.AreEqual(expected, UnreachableNotices.NeedsProbe(decided, fixedTarget));
         }
 
         [TestCase(UnreachableNotice.PairingToast, true, UnreachableNotice.PairingToast)]
@@ -43,7 +61,7 @@ namespace ChatterMascot.Tests
                 var toasts = new[]
                 {
                     text.PairingNeededToast, text.ServerUnreachableToast, text.ServerNotFoundToast,
-                    text.AddressUnreachableToast, text.UpdateAvailableToast("1.2.3"), text.XrScreenCertChanged,
+                    text.AddressUnreachableToast, text.TargetUnreachableToast, text.UpdateAvailableToast("1.2.3"), text.XrScreenCertChanged,
                     text.XrScreenApprove("123456"), text.XrMicOn, text.XrMicOff, text.XrMicPermissionDenied,
                     text.XrPairing, text.XrPairDone,
                 };

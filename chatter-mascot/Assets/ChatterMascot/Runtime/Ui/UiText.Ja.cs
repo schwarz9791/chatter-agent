@@ -135,6 +135,8 @@ namespace ChatterMascot.Ui
             "設定パネルの「ペアリング…」でペアリングしてください\nPIN は ChatterAgent の「Android とペアリング…」に出ます";
         public override string AddressUnreachableToast =>
             "接続先に繋がりません\nアドレスとポートを確かめてください";
+        public override string TargetUnreachableToast =>
+            "接続先に繋がりません\n繋ぎ方と、サーバーの起動状態を確かめてください";
         public override string UpdateAvailableToast(string version) =>
             $"新しい版 {version} があります\nRelease ページの APK を adb install -r で入れてください";
         public override string PairingDialogMessage =>

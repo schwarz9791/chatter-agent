@@ -485,14 +485,17 @@ namespace ChatterMascot.Xr
             ArrangeLayers();
         }
 
-        /// <summary>まとめて動かし終える。動かさずに離したときは false。</summary>
+        /// <summary>
+        /// まとめて動かし終える。動かさずに離した（押しただけ）なら true。
+        /// 始められなかったときは、動かそうとしたかが分からないので、押したことにしない。
+        /// </summary>
         internal bool EndDragAll()
         {
-            var moved = _groupDrag != null && _groupDrag.Moved;
-            if (moved) Debug.Log($"[Mascot] XR screen: moved all boards count={_groupBoards.Count}");
+            var pressed = _groupDrag != null && !_groupDrag.Moved;
+            if (!pressed) Debug.Log($"[Mascot] XR screen: dragged all boards count={_groupBoards.Count} started={_groupDrag != null}");
             _groupDrag = null;
             _groupBoards.Clear();
-            return moved;
+            return pressed;
         }
 
         /// <summary>

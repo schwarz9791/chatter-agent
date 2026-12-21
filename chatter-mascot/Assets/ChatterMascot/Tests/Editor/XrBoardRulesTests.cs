@@ -433,12 +433,33 @@ namespace ChatterMascot.Tests
         private static float ElevationOf(Vector3 position) => XrBoardRules.Elevation(position - Head);
 
         [Test]
-        public void GroupDoesNotMoveUntilTheThreshold()
+        public void GroupDoesNotMoveWithinTheDepthSlop()
         {
             var group = BeginGroup(Row);
-            Assert.That(group.TryMove(RayTo(Row[Held]), Head, BoardGroupDrag.MoveThreshold * 0.9f, out _), Is.False);
+            Assert.That(group.TryMove(RayTo(Row[Held]), Head, BoardGroupDrag.DepthSlop * 0.9f, out _), Is.False);
             Assert.That(group.Moved, Is.False);
-            Assert.That(group.TryMove(RayTo(Row[Held]), Head, BoardGroupDrag.MoveThreshold * 1.1f, out _), Is.True);
+            Assert.That(group.TryMove(RayTo(Row[Held]), Head, BoardGroupDrag.DepthSlop * 1.1f, out _), Is.True);
+            Assert.That(group.Moved, Is.True);
+        }
+
+        [TestCase(1f)]
+        [TestCase(4.5f)]
+        public void GroupDoesNotMoveWithinTheRaySlopAtAnyDistance(float distance)
+        {
+            var group = BeginGroup(new[] { Head + new Vector3(0f, 0f, distance) });
+            Assert.That(group.TryMove(RayTo(FromHead(XrBoardPinch.SlopDegrees * 0.9f, 0f)), Head, 0f, out _), Is.False);
+            Assert.That(group.Moved, Is.False);
+            Assert.That(group.TryMove(RayTo(FromHead(XrBoardPinch.SlopDegrees * 1.1f, 0f)), Head, 0f, out _), Is.True);
+            Assert.That(group.Moved, Is.True);
+        }
+
+        [Test]
+        public void GroupCountsAsMovedEvenWhenTheRayIsTooSteepToFollow()
+        {
+            // 板の下のボタンをつまみ、真下の方へ動かす
+            var positions = new[] { FromHead(0f, -45f) };
+            Assert.That(BoardGroupDrag.TryBegin(RayTo(FromHead(0f, -73f)), Head, positions, 0, out var group), Is.True);
+            Assert.That(group.TryMove(RayTo(FromHead(0f, -78f)), Head, 0f, out _), Is.False);
             Assert.That(group.Moved, Is.True);
         }
 

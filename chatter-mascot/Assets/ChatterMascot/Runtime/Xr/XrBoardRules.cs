@@ -154,6 +154,15 @@ namespace ChatterMascot.Xr
             return BoardPart.Edge;
         }
 
+        /// <summary>板の平面上の点が、板の中身から外へどれだけ出ているか（m）。中身の上なら 0。</summary>
+        public static float Overhang(Vector3 point, Vector3 center, Quaternion rotation, Vector2 size)
+        {
+            var local = Quaternion.Inverse(rotation) * (point - center);
+            return new Vector2(
+                Mathf.Max(Mathf.Abs(local.x) - size.x * 0.5f, 0f),
+                Mathf.Max(Mathf.Abs(local.y) - size.y * 0.5f, 0f)).magnitude;
+        }
+
         /// <summary>番号の角の向き。各成分は左・下が -1、右・上が +1。</summary>
         public static Vector2 CornerSign(int index) =>
             new Vector2((index & 1) == 0 ? -1f : 1f, (index & 2) == 0 ? -1f : 1f);
@@ -520,8 +529,11 @@ namespace ChatterMascot.Xr
     /// </summary>
     public sealed class BoardGroupDrag
     {
-        /// <summary>つまんだ板の行き先がこれだけ離れるまでは、動かしたとみなさない（m）。押しただけの手の揺れで動かさない。</summary>
-        public const float MoveThreshold = 0.05f;
+        /// <summary>
+        /// 奥行きの変化量（<see cref="XrGrabRules.DepthOffset"/>）がこれを超えるまでは、手の前後では動かしたとみなさない（m）。
+        /// 上下左右は、レイの角度（<see cref="XrBoardPinch.SlopDegrees"/>）で見る。どちらも、押しただけの手の揺れを許す遊び。
+        /// </summary>
+        public const float DepthSlop = 0.05f;
 
         private const float LimitTolerance = 1e-2f;
 
@@ -535,18 +547,18 @@ namespace ChatterMascot.Xr
         private readonly Vector3[] _offsets;
         private readonly float[] _maxElevations;
         private readonly Vector3 _heldOffset;
-        private readonly Vector3 _heldStart;
+        private readonly Vector3 _startDirection;
         private readonly (Vector3 position, Quaternion rotation)[] _poses;
 
         // 最後に全部の板が限界に収まった、つまんだ板の仰角（度）と距離
         private float _elevation;
         private float _distance;
 
-        private BoardGroupDrag(BoardDrag drag, Vector3 head, IReadOnlyList<Vector3> positions, int held)
+        private BoardGroupDrag(BoardDrag drag, Ray ray, Vector3 head, IReadOnlyList<Vector3> positions, int held)
         {
             _drag = drag;
-            _heldStart = positions[held];
-            var toHeld = _heldStart - head;
+            _startDirection = ray.direction;
+            var toHeld = positions[held] - head;
             _elevation = XrBoardRules.Elevation(toHeld);
             _distance = toHeld.magnitude;
 
@@ -564,7 +576,7 @@ namespace ChatterMascot.Xr
             _heldOffset = _offsets[held];
         }
 
-        /// <summary>一度でも動かしたか。false のまま離したら、押しただけとして扱う。</summary>
+        /// <summary>一度でも動かそうとしたか。false のまま離したら、押しただけとして扱う。</summary>
         public bool Moved { get; private set; }
 
         /// <param name="held">つまんだ板の <paramref name="positions"/> での番号。</param>
@@ -573,7 +585,7 @@ namespace ChatterMascot.Xr
         {
             group = null;
             if (!BoardDrag.TryBegin(ray, head, positions[held], out var drag)) return false;
-            group = new BoardGroupDrag(drag, head, positions, held);
+            group = new BoardGroupDrag(drag, ray, head, positions, held);
             return true;
         }
 
@@ -585,9 +597,10 @@ namespace ChatterMascot.Xr
             Ray ray, Vector3 head, float depthOffset, out (Vector3 position, Quaternion rotation)[] poses)
         {
             poses = _poses;
-            if (!_drag.TryMove(ray, head, depthOffset, out var target, out _)) return false;
-            Moved |= Vector3.Distance(target, _heldStart) >= MoveThreshold;
-            if (!Moved) return false;
+            // ★ 動かしたかは、板が動けるかより先に決める。レイの先が真下に近くて動かせない間も、動かそうとはしている
+            Moved |= Vector3.Angle(_startDirection, ray.direction) > XrBoardPinch.SlopDegrees ||
+                     Mathf.Abs(depthOffset) > DepthSlop;
+            if (!Moved || !_drag.TryMove(ray, head, depthOffset, out var target, out _)) return false;
 
             // 水平の向きは限界に関わらないので、上下や奥行きが止まっている間も付いてくる
             var toTarget = target - head;

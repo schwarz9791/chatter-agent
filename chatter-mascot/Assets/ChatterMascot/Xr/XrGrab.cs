@@ -15,7 +15,8 @@ namespace ChatterMascot.Xr
     /// 手でつまんで動かし、離したら平面へ置き直す。すぐ離したつまみはタップとして、歯車と歩行範囲を
     /// 出すだけにする。掴む対象はモデル本体・歩行範囲の円のハンドル（<see cref="XrWalk"/>）・
     /// Mac の画面の板（<see cref="XrScreenBoard"/>。映像ごとに 1 枚、集まりは <see cref="XrScreenLink"/>）のフチと角の3つ
-    /// （板の下のツールバーのボタンは掴まず、押すだけ）—— aim レイ・pinchValue のヒステリシス・
+    /// （板の下のツールバーのボタンは掴まず、押すだけ。「整列」だけは掴んで全部の板を動かせ、
+    /// 動かさずに離すと押したことになる）—— aim レイ・pinchValue のヒステリシス・
     /// 掴みの排他はここに一本化したまま、先に設定パネル・歯車、次にハンドル、最後にモデルと板の
     /// うち手前のものを見る。板の中身より奥の歯車とハンドルは見えないので飛ばす。
     /// 板の中身への操作（指す・つまむ・マウスのボタンとホイール）は、Mac の操作として板が送る。
@@ -644,25 +645,24 @@ namespace ChatterMascot.Xr
 
             // ★ 板が複数あれば、手前のものを 1 枚だけ見る（→ XrBoardPick）
             XrScreenBoard board = null;
-            var boardPart = BoardPart.None;
-            var boardDistance = 0f;
+            BoardHit boardHit = default;
             var transientHit = false;
             // ★ 見えている範囲は、選んだ板ではなく全部の板で決める。手前の板の帯を選んでも、
             //   奥の板の中身がその先を隠している
             var visibleReach = float.PositiveInfinity;
             if (_screens != null)
             {
+                var viewer = _origin.Camera.transform.position;
                 foreach (var candidate in _screens.Boards)
                 {
-                    var part = candidate.Pick(ray, out var distance);
+                    var hitOnBoard = candidate.Pick(ray);
                     // ★ 外周の帯は普段は見えない当たり判定なので、奥のものを隠さない
-                    if (XrBoardPick.HidesBehind(part)) visibleReach = Mathf.Min(visibleReach, distance);
+                    if (XrBoardPick.HidesBehind(hitOnBoard.Part)) visibleReach = Mathf.Min(visibleReach, hitOnBoard.Distance);
                     // ★ 一時的な板は距離に関わらずほかの板より手前に描かれるので、当たればほかの板より先に取る
-                    var hitsTransient = candidate.IsTransient && part != BoardPart.None;
-                    if (!hitsTransient && (transientHit || !XrBoardPick.IsFront(part, distance, boardPart, boardDistance))) continue;
+                    var hitsTransient = candidate.IsTransient && hitOnBoard.Part != BoardPart.None;
+                    if (!hitsTransient && (transientHit || !XrBoardPick.IsFront(viewer, hitOnBoard, boardHit))) continue;
                     board = candidate;
-                    boardPart = part;
-                    boardDistance = distance;
+                    boardHit = hitOnBoard;
                     transientHit = hitsTransient;
                 }
             }
@@ -698,12 +698,14 @@ namespace ChatterMascot.Xr
             var modelHit = collider != null && collider.Raycast(ray, out hit, visibleReach);
 
             // 板に隠れていないキャラに当たっていれば譲る（帯は手前にあっても譲る）。当たっていなければ床の行き先の指示より先に取る
-            if (boardPart != BoardPart.None && !modelHit)
+            if (boardHit.Part != BoardPart.None && !modelHit)
             {
                 aim.Target = AimTarget.Board;
-                aim.BoardPart = boardPart;
+                aim.BoardPart = boardHit.Part;
                 aim.Board = board;
-                aim.Point = ray.GetPoint(boardDistance);
+                // ★ 手前に描かれた板でも、指している所では奥の板の方が近いことがある。カーソルがその深度に隠れないよう、
+                //   近い方の面に出す
+                aim.Point = ray.GetPoint(Mathf.Min(boardHit.Distance, visibleReach));
                 return aim;
             }
 
@@ -1081,9 +1083,9 @@ namespace ChatterMascot.Xr
             {
                 if (_grabbedBoardPart == BoardPart.ToolbarArrange)
                 {
-                    var moved = _dragging && _screens.EndDragAll();
+                    var pressed = !_dragging || _screens.EndDragAll();
                     // ★ 追跡が外れたつまみは、押したことにしない
-                    if (!moved && !trackingLost) PressToolbar(_heldBoard, _grabbedBoardPart);
+                    if (pressed && !trackingLost) PressToolbar(_heldBoard, _grabbedBoardPart);
                 }
                 else
                 {

@@ -224,7 +224,13 @@ struct Encoder {
 unsafe impl Send for Encoder {}
 
 impl Encoder {
-    fn new(hub: &Arc<Hub>, stream: u32, width: u32, height: u32) -> Result<Self, String> {
+    fn new(
+        hub: &Arc<Hub>,
+        stream: u32,
+        width: u32,
+        height: u32,
+        view: wire::View,
+    ) -> Result<Self, String> {
         let refcon = Box::into_raw(Box::new(Refcon {
             hub: hub.clone(),
             stream,
@@ -254,7 +260,7 @@ impl Encoder {
             width: width as usize,
             height: height as usize,
         };
-        enc.configure()?;
+        enc.configure(view)?;
         Ok(enc)
     }
 
@@ -267,7 +273,22 @@ impl Encoder {
         }
     }
 
-    fn configure(&self) -> Result<(), String> {
+    /// 見え方に応じた平均ビットレートと想定フレームレート。動いているエンコーダーにも掛け直せる。
+    fn set_rates(&self, view: wire::View) -> Result<(), String> {
+        let (fps, bitrate) = view.rates();
+        unsafe {
+            self.set(
+                kVTCompressionPropertyKey_AverageBitRate,
+                &CFNumber::new_i32(bitrate),
+            )?;
+            self.set(
+                kVTCompressionPropertyKey_ExpectedFrameRate,
+                &CFNumber::new_i32(fps),
+            )
+        }
+    }
+
+    fn configure(&self, view: wire::View) -> Result<(), String> {
         unsafe {
             self.set(kVTCompressionPropertyKey_RealTime, CFBoolean::new(true))?;
             self.set(
@@ -278,14 +299,7 @@ impl Encoder {
                 kVTCompressionPropertyKey_ProfileLevel,
                 kVTProfileLevel_H264_Main_AutoLevel,
             )?;
-            self.set(
-                kVTCompressionPropertyKey_AverageBitRate,
-                &CFNumber::new_i32(wire::BITRATE),
-            )?;
-            self.set(
-                kVTCompressionPropertyKey_ExpectedFrameRate,
-                &CFNumber::new_i32(wire::FPS),
-            )?;
+            self.set_rates(view)?;
             self.set(
                 kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration,
                 &CFNumber::new_f64(wire::KEYFRAME_INTERVAL_SECS),
@@ -462,6 +476,8 @@ pub(crate) struct Inner {
     scale: AtomicU64,
     /// Mac のカーソルを映像に描くか。大きさの変更でも設定を作り直すので、ここに持つ。
     cursor: AtomicBool,
+    /// 端末が伝えた板の見え方。選び直し・大きさの変更を跨いで残る。
+    view: Mutex<wire::View>,
     /// 設定の読み取りから `updateConfiguration` の呼び出しまでを直列化する。
     /// 重なると古い大きさの設定が後から届き、映像が止まる。
     config_order: Mutex<()>,
@@ -495,6 +511,7 @@ impl Capture {
                 streaming: AtomicBool::new(false),
                 scale: AtomicU64::new(1f64.to_bits()),
                 cursor: AtomicBool::new(true),
+                view: Mutex::new(wire::View::default()),
                 config_order: Mutex::new(()),
                 crop: Mutex::new(None),
                 hold: AtomicBool::new(false),
@@ -573,9 +590,28 @@ impl Capture {
         self.inner.set_cursor(on);
     }
 
+    /// 板の見え方を替える。見える度合いが上がったら、中身の止まった窓でも新しい質で見られるよう最後の1枚を出し直す。
+    /// キーフレームは強いない（強いなくても質は戻り、量が少ない）。
+    pub(super) fn set_view(&self, view: wire::View) {
+        let previous = std::mem::replace(&mut *lock(&self.inner.view), view);
+        if previous == view {
+            return;
+        }
+        self.inner.apply_rates();
+        self.inner.update_stream(self.inner.generation(), false);
+        if view > previous {
+            self.resend_latest();
+        }
+    }
+
     /// 視聴者が付いたとき、フレームが来ない間でも最初のキーフレームを出す。
     pub fn request_keyframe(&self) {
         self.inner.force_key.store(true, Ordering::SeqCst);
+        self.resend_latest();
+    }
+
+    /// フレームが来ない間も今のレートの質で見せるため、最後の1枚をもう一度エンコードする。
+    fn resend_latest(&self) {
         let held = lock(&self.inner.latest)
             .as_ref()
             .map(|b| Unsync(b.0.clone()));
@@ -586,6 +622,20 @@ impl Capture {
 }
 
 impl Inner {
+    fn view(&self) -> wire::View {
+        *lock(&self.view)
+    }
+
+    /// 動いているエンコーダーへ今の段のレートを掛け直す。失敗しても共有は続ける。
+    fn apply_rates(&self) {
+        let view = self.view();
+        let result = lock(&self.encoder).as_ref().map(|e| e.set_rates(view));
+        if let Some(Err(e)) = result {
+            self.hub
+                .log(&format!("Failed to update encoder rates: {e}"));
+        }
+    }
+
     fn encode(&self, image: &CVImageBuffer) {
         let encoded = {
             let guard = lock(&self.encoder);
@@ -731,7 +781,13 @@ impl Inner {
             return;
         };
         let crop = *lock(&self.crop);
-        let config = stream_config(w, h, self.cursor.load(Ordering::SeqCst), crop.as_ref());
+        let config = stream_config(
+            w,
+            h,
+            self.cursor.load(Ordering::SeqCst),
+            self.view(),
+            crop.as_ref(),
+        );
         let inner = self.clone();
         let done = RcBlock::new(move |err: *mut NSError| {
             if let Some(e) = unsafe { err.as_ref() } {
@@ -763,7 +819,13 @@ impl Inner {
             return;
         };
         let crop = *lock(&self.crop);
-        let config = stream_config(w, h, self.cursor.load(Ordering::SeqCst), crop.as_ref());
+        let config = stream_config(
+            w,
+            h,
+            self.cursor.load(Ordering::SeqCst),
+            self.view(),
+            crop.as_ref(),
+        );
         let filter = lock(&self.objects)
             .filter
             .as_ref()
@@ -1128,7 +1190,7 @@ impl Inner {
         *encoder = None;
         self.hub.resized(self.stream(), w, h);
         *lock(&self.since_hello) = Some((Instant::now(), false));
-        match Encoder::new(&self.hub, self.stream(), w, h) {
+        match Encoder::new(&self.hub, self.stream(), w, h, self.view()) {
             Ok(enc) => *encoder = Some(enc),
             Err(e) => {
                 drop(encoder);
@@ -1150,14 +1212,15 @@ impl Inner {
     }
 
     fn start(self: &Arc<Self>, filter: &SCContentFilter, w: u32, h: u32) -> Result<u64, String> {
-        *lock(&self.encoder) = Some(Encoder::new(&self.hub, self.stream(), w, h)?);
+        let view = self.view();
+        *lock(&self.encoder) = Some(Encoder::new(&self.hub, self.stream(), w, h, view)?);
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let handler = Handler::new(self.clone(), generation);
         let queue = DispatchQueue::new("chatter-agent.screen", None);
         unsafe {
             let cursor = self.cursor.load(Ordering::SeqCst);
             let crop = *lock(&self.crop);
-            let config = stream_config(w, h, cursor, crop.as_ref());
+            let config = stream_config(w, h, cursor, view, crop.as_ref());
             let stream = SCStream::initWithFilter_configuration_delegate(
                 SCStream::alloc(),
                 filter,
@@ -1186,7 +1249,10 @@ impl Inner {
             o.handler = Some(Unsync(handler));
             drop(o);
             // 設定を作ってからストリームを置くまでの間に替わっていたら、反映し直す
-            if self.cursor.load(Ordering::SeqCst) != cursor {
+            if self.view() != view {
+                self.apply_rates();
+            }
+            if self.cursor.load(Ordering::SeqCst) != cursor || self.view() != view {
                 self.update_stream(generation, false);
             }
         }
@@ -1194,19 +1260,20 @@ impl Inner {
     }
 }
 
-/// 開始時・大きさの変更・カーソルの切り替えで同じ設定を使う。
+/// 開始時・大きさの変更・カーソルと見え方の切り替えで同じ設定を使う。
 /// `crop` があれば、ディスプレイの映像から窓の範囲だけを出力へ写す。
 fn stream_config(
     w: u32,
     h: u32,
     cursor: bool,
+    view: wire::View,
     crop: Option<&Placement>,
 ) -> Retained<SCStreamConfiguration> {
     unsafe {
         let config = SCStreamConfiguration::new();
         config.setWidth(w as usize);
         config.setHeight(h as usize);
-        config.setMinimumFrameInterval(CMTime::new(1, wire::FPS));
+        config.setMinimumFrameInterval(CMTime::new(1, view.rates().0));
         config.setPixelFormat(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
         config.setShowsCursor(cursor);
         config.setPreservesAspectRatio(true);

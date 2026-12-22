@@ -24,8 +24,6 @@ namespace ChatterMascot.Xr
     /// </summary>
     public sealed class XrScreenBoard
     {
-        private const float SurfacePollSeconds = 0.5f;
-
         /// <summary>光とハンドルが、指された・外れたに追いつく秒数。</summary>
         private const float GlowFadeSeconds = 0.15f;
 
@@ -191,6 +189,9 @@ namespace ChatterMascot.Xr
             rotation = _rotation;
             return _hasPose;
         }
+
+        /// <summary>最後に測った見え方。測る前は、見ている扱い。</summary>
+        internal BoardView View { get; private set; } = new BoardView(1f, false);
 
         /// <summary>板が出ているか。エディタでは常に false。</summary>
         public bool Shown
@@ -424,7 +425,6 @@ namespace ChatterMascot.Xr
 
         // Surface を受信側へ渡した後。受信側が手放す（wantsSurface）まで、取りに行かない
         private bool _attached;
-        private float _nextSurfaceAt;
 
         // 離して大きさを送ってから、次の hello が届くまで
         private bool _awaitingSize;
@@ -500,7 +500,6 @@ namespace ChatterMascot.Xr
 
             // 解像度が変わったときも、受信側が Surface を手放して求め直す（→ 下で板を作り直す）
             if (!XrScreenJava.Query<bool>("wantsSurface", Stream)) return;
-            if (Time.unscaledTime < _nextSurfaceAt) return;
 
             // 受信側が手放した Surface に属する板は、作り直す（姿勢は保たれる）
             // ★ 作るのは次の回にする。壊した板の重なり順はフレームの終わりまで空かず、同じフレームで作ると
@@ -516,11 +515,7 @@ namespace ChatterMascot.Xr
             if (_layer == null)
             {
                 // 作った直後は Surface がまだ無く、取りに行くとエラーログが出る
-                if (BuildBoard(width, height))
-                {
-                    _nextSurfaceAt = Time.unscaledTime + SurfacePollSeconds;
-                    _owner.ArrangeLayers();
-                }
+                if (BuildBoard(width, height)) _owner.ArrangeLayers();
                 return;
             }
 
@@ -535,15 +530,29 @@ namespace ChatterMascot.Xr
             if (!_hasLayerId) _hasLayerId = CompositionLayerManager.TryGetLayerId(_layer, out _layerId);
             if (!_hasLayerId) return;
 
-            // 取れるまで呼ぶとエラーログが出るので、間隔を空ける
             var surface = OpenXRLayerUtility.GetLayerAndroidSurfaceObject(_layerId);
-            if (surface == IntPtr.Zero)
-            {
-                _nextSurfaceAt = Time.unscaledTime + SurfacePollSeconds;
-                return;
-            }
+            if (surface == IntPtr.Zero) return;
             XrScreenJava.AttachSurface(Stream, surface, _videoWidth, _videoHeight);
             _attached = true;
+        }
+
+        // ホストへ知らせている見え方
+        private readonly BoardViewing _viewing = new BoardViewing();
+
+        /// <summary>姿勢の決まった板の見え方を測る。それ以外は前の値を保つ。</summary>
+        internal void MeasureView()
+        {
+            if (!Shown || !_hasPose) return;
+            var view = _owner.Measure(_position, _rotation, Size);
+            if (view.HasValue) View = view.Value;
+        }
+
+        /// <summary>見え方が変わっていればホストへ知らせる。</summary>
+        internal void UpdateViewing()
+        {
+            if (!_helloSeen || !_viewing.Update(Time.unscaledTime, View.Coverage)) return;
+            XrScreenJava.Send("boardView", Stream, (int)_viewing.Level);
+            Debug.Log($"[Mascot] XR screen: view stream={Stream} level={_viewing.Level} coverage={View.Coverage:F2}");
         }
 
         /// <summary>

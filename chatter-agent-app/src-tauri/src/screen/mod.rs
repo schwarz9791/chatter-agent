@@ -189,6 +189,9 @@ pub struct Hub {
     grace_seq: AtomicU64,
     /// ウインドウの位置・大きさを AX で書くものを直列にする。`share` より先に取る。
     sizing: Mutex<()>,
+    /// 視聴者を確かめてから見え方を書くまでを、視聴者が替わったときの見え方の初期化と前後させない。
+    /// ほかの鍵を持ったまま取らない。
+    views: Mutex<()>,
     /// 種別 16 を受けるたびに、その番号の分を進める。番号ごとに、最後の 1 つだけが適用される。
     sizing_seq: Mutex<HashMap<u32, u64>>,
     /// 現在の視聴者（世代）に最後に送った一覧のアプリ。
@@ -256,6 +259,7 @@ impl Screen {
             share_seq: AtomicU64::new(0),
             grace_seq: AtomicU64::new(0),
             sizing: Mutex::new(()),
+            views: Mutex::new(()),
             sizing_seq: Mutex::new(HashMap::new()),
             listed: Mutex::new((0, Default::default())),
             screen_control: AtomicBool::new(settings.screen_control),
@@ -819,6 +823,25 @@ impl Hub {
                 }
             }
         });
+    }
+
+    /// 端末が板の見え方を伝えた。
+    fn view_request(&self, generation: u64, body: &[u8]) {
+        let Some((stream, view)) = wire::parse_view(body) else {
+            return;
+        };
+        let _views = lock(&self.views);
+        if !self.is_viewer(generation) {
+            return;
+        }
+        // `Capture` の中で別の鍵を取るので、`shares` は放してから呼ぶ
+        let capture = lock(&self.shares)
+            .iter()
+            .find(|s| s.stream == stream)
+            .map(|s| s.capture.clone());
+        if let Some(capture) = capture {
+            capture.set_view(view);
+        }
     }
 
     /// 端末がウインドウの大きさを決めた。ウインドウの共有の間だけ受け、必ず hello を返す。
@@ -1790,7 +1813,17 @@ impl Hub {
         self.grace_seq.fetch_add(1, Ordering::SeqCst);
         self.control_end("viewer replaced");
         self.mic_stop();
-        // 前の相手が決めた大きさは、新しい相手に持ち越さない
+        // 前の相手が伝えた見え方と、決めた大きさは、新しい相手に持ち越さない
+        {
+            let _views = lock(&self.views);
+            let captures: Vec<Arc<Capture>> = lock(&self.shares)
+                .iter()
+                .map(|s| s.capture.clone())
+                .collect();
+            for capture in captures {
+                capture.set_view(wire::View::default());
+            }
+        }
         // 戻したときの `refit` が hello を送るので、その共有には続けて送らない
         let restored = self.restore_current();
         // 共有の最中に繋いだ相手には、共有ごとに今の映像の始まりを伝える
@@ -1822,6 +1855,7 @@ impl Hub {
                         wire::STOP_SHARE => hub.stop_share_request(generation, body),
                         wire::OPEN_APP => hub.open_app(generation, body),
                         wire::WINDOW_SIZE => hub.window_size_request(generation, body),
+                        wire::VIEW => hub.view_request(generation, body),
                         wire::DIM_SET => hub.dim_set_request(generation, body),
                         _ => {}
                     })

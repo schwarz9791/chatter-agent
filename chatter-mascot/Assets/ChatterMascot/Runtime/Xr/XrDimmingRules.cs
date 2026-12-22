@@ -109,8 +109,9 @@ namespace ChatterMascot.Xr
         {
             if (views.Count == 0) return looking;
             var allOut = true;
-            foreach (var view in views)
+            for (var i = 0; i < views.Count; i++)
             {
+                var view = views[i];
                 var above = view.Above;
                 if (view.Coverage >= (above ? InThresholdAbove : InThreshold)) return true;
                 if (view.Coverage > (above ? OutThresholdAbove : OutThreshold)) allOut = false;

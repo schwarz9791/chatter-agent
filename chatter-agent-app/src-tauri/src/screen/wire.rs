@@ -39,8 +39,10 @@ pub const MAX_INCOMING_BODY: usize = 64 * 1024;
 /// 種別 16 で受け付けるウインドウの大きさ（ポイント）の上限。
 pub const MAX_WINDOW_POINTS: (f64, f64) = (3200.0, 2130.0);
 
-/// 出力の画素数の上限。これを超える画面は縦横比を保って縮める。
+/// 出力の画素数の上限。これを超える画面は縦横比を保って縮める。ウインドウは `fit_window` がこれより広く取ることがある。
 pub const MAX_PIXELS: u64 = 1920 * 1200;
+/// 出力の一辺の上限。これを超えると、H.264 のエンコードがハードウェアから外れる。
+const MAX_SIDE: f64 = 4096.0;
 const FPS: i32 = 30;
 const BITRATE: i32 = 8_000_000;
 pub const KEYFRAME_INTERVAL_SECS: f64 = 10.0;
@@ -137,13 +139,25 @@ pub enum View {
 }
 
 impl View {
-    /// フレームレートと平均ビットレート。見えていない板も止めない（目を戻した瞬間に古い画を見せないため）。
-    pub fn rates(self) -> (i32, i32) {
+    /// フレームレート。見えていない板も止めない（目を戻した瞬間に古い画を見せないため）。
+    pub fn fps(self) -> i32 {
         match self {
-            View::Full => (FPS, BITRATE),
-            View::Edge => (FPS / 2, BITRATE / 2),
-            View::Hidden => (1, BITRATE / 8),
+            View::Full => FPS,
+            View::Edge => FPS / 2,
+            View::Hidden => 1,
         }
+    }
+
+    /// 平均ビットレート。`MAX_PIXELS` を超える映像は、動いたときに粗くならないよう増やす。
+    /// 大きい映像ほど 1 画素あたりに要る量は減るので、画素数の比より緩く増やす。
+    pub fn bitrate(self, pixels: u64) -> i32 {
+        let full = f64::from(BITRATE) * (pixels as f64 / MAX_PIXELS as f64).max(1.0).powf(0.75);
+        full as i32
+            / match self {
+                View::Full => 1,
+                View::Edge => 2,
+                View::Hidden => 8,
+            }
     }
 }
 
@@ -162,13 +176,26 @@ pub fn parse_view(body: &[u8]) -> Option<(u32, View)> {
 /// 拡大はせず、`MAX_PIXELS` 以下になるまで縦横比を保って縮める。寸法は 16 の倍数（切り下げ）で最小 16。
 /// ★ H.264 のマクロブロックに満たない寸法では、デコーダーが詰め物ごと出す。切り落としを効かせない受け手
 ///   （XR の板）は詰め物まで映し、右と下に緑の線が出る。縦横比が合わない分は、取得が黒い余白にする。
-pub fn fit_size(w: u32, h: u32) -> (u32, u32) {
+pub fn fit_size(w: f64, h: f64) -> (u32, u32) {
+    fit(w, h, MAX_PIXELS as f64)
+}
+
+/// 大きさ `w`×`h`（ポイント）のウインドウを、倍率 `scale` の画面から取るときの映像の大きさ。
+/// 広い板は一部だけが視界に入るので、全体の画素数で抑えると、見ている所の文字が潰れる。
+/// 1 ポイントあたり 1 画素を下回るまでは縮めない（種別 16 で頼める最大の大きさまで）。
+pub fn fit_window(w: f64, h: f64, scale: f64) -> (u32, u32) {
+    let points = (w * h).min(MAX_WINDOW_POINTS.0 * MAX_WINDOW_POINTS.1);
+    fit(w * scale, h * scale, points.max(MAX_PIXELS as f64))
+}
+
+fn fit(w: f64, h: f64, max_pixels: f64) -> (u32, u32) {
+    let (w, h) = (w.max(1.0), h.max(1.0));
+    let s = (max_pixels / (w * h))
+        .sqrt()
+        .min(MAX_SIDE / w)
+        .min(MAX_SIDE / h)
+        .min(1.0);
     let align = |v: f64| ((v as u32) & !15).max(16);
-    let (w, h) = (w as f64, h as f64);
-    if w * h <= MAX_PIXELS as f64 {
-        return (align(w), align(h));
-    }
-    let s = (MAX_PIXELS as f64 / (w * h)).sqrt();
     (align(w * s), align(h * s))
 }
 
@@ -515,32 +542,59 @@ mod tests {
 
     #[test]
     fn fit_size_never_upscales_and_keeps_limits() {
-        assert_eq!(fit_size(1280, 720), (1280, 720));
-        assert_eq!(fit_size(1281, 721), (1280, 720));
-        assert_eq!(fit_size(1800, 1068), (1792, 1056));
-        assert_eq!(fit_size(1, 1), (16, 16));
+        assert_eq!(fit_size(1280.0, 720.0), (1280, 720));
+        assert_eq!(fit_size(1281.0, 721.0), (1280, 720));
+        assert_eq!(fit_size(1800.0, 1068.0), (1792, 1056));
+        assert_eq!(fit_size(1.0, 1.0), (16, 16));
+        assert_eq!(fit_size(0.0, -1.0), (16, 16));
         for (w, h) in [
-            (3840, 4260),
-            (7680, 4320),
-            (5120, 1440),
-            (3456, 2234),
-            (100_000, 10),
+            (3840.0, 4260.0),
+            (7680.0, 4320.0),
+            (5120.0, 1440.0),
+            (3456.0, 2234.0),
+            (100_000.0, 10.0),
         ] {
             let (a, b) = fit_size(w, h);
             assert!(a as u64 * b as u64 <= MAX_PIXELS, "{w}x{h}");
             assert!(a % 16 == 0 && b % 16 == 0 && a >= 16 && b >= 16, "{w}x{h}");
-            let ratio = (w as f64 / h as f64) / (a as f64 / b as f64);
-            if w.min(h) > 1000 {
+            assert!(a <= 4096 && b <= 4096, "{w}x{h}");
+            let ratio = (w / h) / (a as f64 / b as f64);
+            if w.min(h) > 1000.0 {
                 assert!((0.98..1.02).contains(&ratio), "{w}x{h}");
             }
         }
     }
 
     #[test]
+    fn fit_window_keeps_a_pixel_per_point() {
+        // 上限に収まるウインドウは、倍率のとおりに取る
+        assert_eq!(fit_window(960.0, 600.0, 2.0), (1920, 1200));
+        // 2 倍で上限を超えたら、上限まで縮める
+        assert_eq!(fit_window(1280.0, 800.0, 2.0), (1920, 1200));
+        // 広いウインドウは、上限を超えても 1 ポイントあたり 1 画素を残す
+        assert_eq!(fit_window(3200.0, 1792.0, 1.0), (3200, 1792));
+        assert_eq!(fit_window(3200.0, 2128.0, 1.0), (3200, 2128));
+        assert_eq!(fit_window(2000.0, 1296.0, 2.0), (2000, 1296));
+        // 種別 16 で頼める大きさより広いものと、一辺が長すぎるものは縮める
+        let (a, b) = fit_window(3840.0, 2160.0, 1.0);
+        assert!(f64::from(a) * f64::from(b) <= MAX_WINDOW_POINTS.0 * MAX_WINDOW_POINTS.1);
+        assert_eq!(fit_window(5120.0, 1280.0, 1.0), (4096, 1024));
+    }
+
+    #[test]
+    fn bitrate_grows_only_above_the_pixel_limit() {
+        let full = |w: u64, h: u64| View::Full.bitrate(w * h);
+        assert_eq!(full(1280, 800), BITRATE);
+        assert_eq!(full(1920, 1200), BITRATE);
+        assert!(full(3200, 2128) > 2 * BITRATE && full(3200, 2128) < 3 * BITRATE);
+    }
+
+    #[test]
     fn less_visible_views_get_lower_rates() {
         assert_eq!(View::default(), View::Full);
         assert!(View::Hidden < View::Edge && View::Edge < View::Full);
-        let (hidden, edge, full) = (View::Hidden.rates(), View::Edge.rates(), View::Full.rates());
+        let rates = |v: View| (v.fps(), v.bitrate(MAX_PIXELS));
+        let (hidden, edge, full) = (rates(View::Hidden), rates(View::Edge), rates(View::Full));
         assert!(hidden.0 < edge.0 && edge.0 < full.0);
         assert!(hidden.1 < edge.1 && edge.1 < full.1);
         assert!(hidden.0 > 0);

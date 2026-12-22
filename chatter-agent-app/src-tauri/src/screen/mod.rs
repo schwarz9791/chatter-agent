@@ -852,7 +852,7 @@ impl Hub {
         if !self.is_viewer(generation) {
             return;
         }
-        // パネルは動かしたり大きさを変えたりしない。hello も返さない
+        // パネルの大きさは変えない。hello も返さない
         if lock(&self.shares)
             .iter()
             .any(|s| s.stream == stream && s.transient)
@@ -912,15 +912,24 @@ impl Hub {
                         };
                         share.original.get_or_insert(before);
                     }
-                    // 先に左上へ寄せる。画面の端のまま大きくすると、画面に収まるよう縮めるアプリがある
-                    let (w, h) = (w.round(), h.round());
-                    match sizing::top_left_of(before, &screens) {
-                        Some((x, y)) => ax::place(pid, id, Rect { x, y, w, h }),
+                    // 先に左上へ寄せる。画面の端のまま大きくすると、画面に収まるよう縮めるアプリがある。
+                    // 倍率の高い画面へ移すのは、文字の細かさが置かれた画面の倍率で描いた時点で決まるため
+                    match sizing::destination(before, (w, h), &screens) {
+                        Some(r) => {
+                            let shown = control::bounds(Target::Window { id, pid });
+                            ax::place(pid, id, r);
+                            // 映像の大きさは移った先の倍率で決まるので、移る前の位置で決めさせない
+                            if let Some(shown) = shown.filter(|_| r != before) {
+                                control::wait_until_moved(Target::Window { id, pid }, shown);
+                            }
+                            ax::size(pid, id).unwrap_or((r.w, r.h))
+                        }
                         None => {
+                            let (w, h) = (w.round(), h.round());
                             ax::set_size(pid, id, (w, h));
+                            ax::size(pid, id).unwrap_or((w, h))
                         }
                     }
-                    ax::size(pid, id).unwrap_or((w, h))
                 }
                 None => ax::size(pid, id)
                     .or_else(|| control::bounds(Target::Window { id, pid }).map(|r| (r.w, r.h)))
@@ -1998,9 +2007,16 @@ fn take_original(share: &mut Share) -> Option<(Target, Rect)> {
 }
 
 /// 戻せなくても（ウインドウが閉じられたなど）何もしない。
+/// 元の画面が外されていたら、今の位置のまま大きさだけ戻す。無い画面の座標を渡すと、端にほとんど隠れた位置へ置かれる。
+/// ★ 終了のときなどメインスレッドからも呼ばれるので、`sizing::screen_areas` は使わない。
 fn restore_frame(target: Target, rect: Rect) {
     if let Target::Window { id, pid } = target {
-        ax::place(pid, id, rect);
+        match crop::size_without_home(rect, control::bounds(target), &crop::displays()) {
+            Some(size) => {
+                ax::set_size(pid, id, size);
+            }
+            None => ax::place(pid, id, rect),
+        }
     }
 }
 

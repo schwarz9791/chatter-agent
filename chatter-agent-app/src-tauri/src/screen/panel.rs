@@ -9,8 +9,8 @@ use std::time::Duration;
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSRunningApplication;
 
-use super::control::Rect;
-use super::{ax, control, crop, windows, Hub, Origin, Refused, Share};
+use super::control::{Rect, Target};
+use super::{ax, control, crop, sizing, windows, Hub, Origin, Refused, Share};
 use crate::server::lock;
 
 const POLL: Duration = Duration::from_millis(250);
@@ -147,7 +147,31 @@ impl Hub {
         }
     }
 
+    /// パネルを、収まる画面のうち今より倍率の高いものへ移す。文字の細かさは、置かれた画面の倍率で描いた時点で決まる。
+    /// 出たときに 1 回だけ動かす。閉じても元へは戻さない（次に出る所は、パネルのアプリが決める）。
+    fn move_panel_to_denser_screen(&self, id: u32) {
+        let (Some(pid), Some((_, rect))) = (ax::focused_application(), control::layer_and_rect(id))
+        else {
+            return;
+        };
+        let Some(at) = sizing::denser_position(rect, &sizing::screen_areas(&self.app)) else {
+            return;
+        };
+        // 取得は、始めたときの位置から画面と倍率を決めるので、移ってから始める
+        let moved = ax::set_position(pid, id, at)
+            && control::wait_until_moved(Target::Window { id, pid }, rect);
+        self.log(&format!(
+            "Panel {} to the denser screen: window {id} ({}, {}) -> ({}, {})",
+            if moved { "moved" } else { "did not move" },
+            rect.x,
+            rect.y,
+            at.0,
+            at.1
+        ));
+    }
+
     fn start_panel(self: &Arc<Self>, id: u32) {
+        self.move_panel_to_denser_screen(id);
         let Some(content) = windows::shareable() else {
             self.log("Panel share was not started: cannot list shareable content");
             return;

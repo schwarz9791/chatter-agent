@@ -3,7 +3,6 @@
 //! 受け付けるかどうかは Mac 側だけで決め、端末には知らせない。純粋な部分（解析・座標・ボタンの差分）と、
 //! CGEvent を作って入れる薄い部分を分けてある。
 
-use std::collections::BTreeSet;
 use std::ffi::{c_void, CStr};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
@@ -800,6 +799,21 @@ fn double_click_interval() -> Duration {
     })
 }
 
+/// 動かしたウインドウの位置が変わるのを待つ間隔と回数。
+const MOVE_POLL: Duration = Duration::from_millis(20);
+const MOVE_CHECKS: usize = 10;
+
+/// 動かしたウインドウの `bounds` が、動かす前の `from` から変わるのを待つ。変わらなければ `false`。
+/// AX で動かしても、アプリが応えて `bounds` に出るまでに間がある。
+pub(super) fn wait_until_moved(window: Target, from: Rect) -> bool {
+    (0..MOVE_CHECKS).any(|i| {
+        if i > 0 {
+            thread::sleep(MOVE_POLL);
+        }
+        bounds(window).is_some_and(|r| r != from)
+    })
+}
+
 /// 今のグローバル座標。ウインドウは動くので、イベントのたびに引く。
 pub(super) fn bounds(target: Target) -> Option<Rect> {
     match target {
@@ -857,18 +871,18 @@ fn on_screen(info: &CFDictionary) -> bool {
 }
 
 /// ウインドウ `id` の状態と、同じ一覧から `pid` が持つ画面に出ているウインドウの `(ID, レイヤー)`、
-/// 画面に出ているかを問わず全ウインドウの持ち主のプロセス。後ろの 2 つは `pid` があるときだけ集める。
+/// 画面に出ているかを問わず全ウインドウの持ち主。後ろの 2 つは `pid` があるときだけ集める。
 /// ★ 最小化・隠したウインドウは `OptionIncludingWindow` では引けないので、全ウインドウの一覧から探す。
 pub(super) fn window_scan(
     id: u32,
     pid: Option<i32>,
-) -> (WindowState, Vec<(u32, i64)>, BTreeSet<i32>) {
+) -> (WindowState, Vec<(u32, i64)>, super::crop::Owners) {
     let Some(list) = CGWindowListCopyWindowInfo(CGWindowListOption::OptionAll, 0) else {
-        return (None, Vec::new(), BTreeSet::new());
+        return (None, Vec::new(), super::crop::Owners::new());
     };
     let mut state = None;
     let mut siblings = Vec::new();
-    let mut owners = BTreeSet::new();
+    let mut windows = Vec::new();
     for i in 0..list.count() {
         let Some(info) = (unsafe { (list.value_at_index(i) as *const CFDictionary).as_ref() })
         else {
@@ -884,7 +898,11 @@ pub(super) fn window_scan(
         };
         let owner = number(unsafe { kCGWindowOwnerPID });
         if pid.is_some() {
-            owners.extend(owner.and_then(|o| i32::try_from(o).ok()));
+            windows.extend(
+                owner
+                    .and_then(|o| i32::try_from(o).ok())
+                    .map(|o| (o, rect_of(info))),
+            );
         }
         if window == id as i64 {
             let on_screen = on_screen(info);
@@ -896,6 +914,7 @@ pub(super) fn window_scan(
             ));
         }
     }
+    let owners = super::crop::owners(state.and_then(|(rect, _)| rect), windows);
     (state, siblings, owners)
 }
 

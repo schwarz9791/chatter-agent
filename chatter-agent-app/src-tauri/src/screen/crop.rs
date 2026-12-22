@@ -1,10 +1,10 @@
 //! ウインドウの共有を、ディスプレイの映像から窓の範囲だけ切り出す形で取る。
 //! 窓単独のフィルターには、メニュー・ポップアップ・IME の候補窓のような別ウインドウが映らない。
-//! 持ち主のアプリと入力メソッドのプロセスだけを含むディスプレイのフィルターなら、
+//! 持ち主のアプリと、入力メソッドや窓の中身を受け持つ拡張のプロセスだけを含むディスプレイのフィルターなら、
 //! それらが映り、他のアプリの窓が重なっても共有する窓は隠れない。
 //! 判定は純粋な関数に分け、ScreenCaptureKit とプロセスの情報に触る部分を薄く保つ。
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Instant;
 
 use objc2::rc::Retained;
@@ -102,6 +102,38 @@ pub fn is_input_method(path: &str, home: &str) -> bool {
         || (!home.is_empty() && path.starts_with(&format!("{home}/Library/Input Methods/")))
 }
 
+/// 共有している窓の描画に加わりうる、別プロセスの種類。
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Helper {
+    InputMethod,
+    Extension,
+}
+
+fn helper_kind(path: &str, home: &str) -> Option<Helper> {
+    if is_input_method(path, home) {
+        Some(Helper::InputMethod)
+    } else if path.contains(".appex/") {
+        Some(Helper::Extension)
+    } else {
+        None
+    }
+}
+
+/// 画面に出ているかを問わずウインドウを持つプロセスと、共有している窓と同じ矩形のウインドウを持つか。
+pub type Owners = BTreeMap<i32, bool>;
+
+/// `windows` は全ウインドウの `(持ち主, 矩形)`。
+pub fn owners(
+    shared: Option<Rect>,
+    windows: impl IntoIterator<Item = (i32, Option<Rect>)>,
+) -> Owners {
+    let mut owners = Owners::new();
+    for (pid, rect) in windows {
+        *owners.entry(pid).or_default() |= shared.is_some() && rect == shared;
+    }
+    owners
+}
+
 /// 同じアプリの別ウインドウを映さないかと、その判定を覚えてよいか。
 /// 普通のウインドウだけを外し、シートやポップオーバーのような付属の窓は映す。
 /// `subroles` は AX の窓の一覧（AX が使えなければ `None`）。一覧に無い窓は、普通のウインドウではないか、
@@ -121,8 +153,8 @@ pub fn decide(subroles: Option<&HashMap<u32, String>>, id: u32, layer: i64) -> (
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Members {
     pub display: u32,
-    /// ウインドウを持つ入力メソッドのプロセス。
-    pub ime: BTreeSet<i32>,
+    /// 一緒に映す別プロセス。ウインドウを持つ入力メソッドと、共有している窓の中身を受け持つ拡張。
+    pub helpers: BTreeSet<i32>,
     /// 映さない、同じアプリの別の普通のウインドウ。
     pub except: BTreeSet<u32>,
 }
@@ -135,8 +167,8 @@ pub struct Tracker {
     pub members: Members,
     /// 窓ごとの判定。AX への問い合わせを繰り返さない。
     excepted: HashMap<u32, bool>,
-    /// プロセスごとの、入力メソッドの置き場にあるか。パスの問い合わせを繰り返さない。
-    input_method: HashMap<i32, bool>,
+    /// プロセスごとの種類。パスの問い合わせを繰り返さない。
+    kinds: HashMap<i32, Option<Helper>>,
     /// フィルターの作り直しに失敗したとき、次に試す時刻。それまでは条件が変わっていても試さない。
     pub retry: Option<Instant>,
 }
@@ -148,19 +180,19 @@ impl Tracker {
             pid,
             members: Members::default(),
             excepted: HashMap::new(),
-            input_method: HashMap::new(),
+            kinds: HashMap::new(),
             retry: None,
         }
     }
 
     /// 窓が今の位置にあるときの条件。映すディスプレイが無ければ `None`。
     /// `siblings` は、同じアプリのウインドウの `(ID, レイヤー)`。
-    /// `owners` は、画面に出ているかを問わず、ウインドウを持つプロセス。入力メソッドはここから選ぶ。
+    /// 一緒に映す別プロセスは `owners` から選ぶ。
     pub fn desired(
         &mut self,
         window: Rect,
         siblings: &[(u32, i64)],
-        owners: &BTreeSet<i32>,
+        owners: &Owners,
     ) -> Option<Members> {
         let display = best_display(window, &displays())?;
         let siblings: Vec<_> = siblings.iter().filter(|(id, _)| *id != self.id).collect();
@@ -191,24 +223,31 @@ impl Tracker {
         }
         Some(Members {
             display,
-            ime: self.input_method_pids(owners),
+            helpers: self.helper_pids(owners),
             except,
         })
     }
 
-    /// ウインドウを持つ入力メソッドのプロセス。パスを引くのは、初めて見るプロセスだけ。
-    fn input_method_pids(&mut self, owners: &BTreeSet<i32>) -> BTreeSet<i32> {
+    /// 一緒に映す別プロセス。パスを引くのは、初めて見るプロセスだけ。
+    /// 窓の中身を拡張に任せるアプリ（システム設定など）では、メニューも拡張のウインドウになる。
+    /// 今の中身を受け持つ拡張は、本体と同じ矩形のウインドウを持つので、それで選ぶ。
+    fn helper_pids(&mut self, owners: &Owners) -> BTreeSet<i32> {
         let home = std::env::var("HOME").unwrap_or_default();
-        self.input_method.retain(|pid, _| owners.contains(pid));
+        self.kinds.retain(|pid, _| owners.contains_key(pid));
         owners
             .iter()
-            .filter(|pid| {
-                *self
-                    .input_method
+            .filter(|(pid, same_rect)| {
+                let kind = *self
+                    .kinds
                     .entry(**pid)
-                    .or_insert_with(|| pid_path(**pid).is_some_and(|p| is_input_method(&p, &home)))
+                    .or_insert_with(|| pid_path(**pid).and_then(|p| helper_kind(&p, &home)));
+                match kind {
+                    Some(Helper::InputMethod) => true,
+                    Some(Helper::Extension) => **same_rect,
+                    None => false,
+                }
             })
-            .copied()
+            .map(|(pid, _)| *pid)
             .collect()
     }
 }
@@ -261,7 +300,7 @@ pub fn filter(
         let mut apps = vec![owner];
         apps.extend(content.applications().iter().filter(|a| {
             let p = a.processID();
-            p != pid && members.ime.contains(&p)
+            p != pid && members.helpers.contains(&p)
         }));
         let except: Vec<Retained<SCWindow>> = windows
             .iter()
@@ -299,10 +338,12 @@ pub fn build(
         })
         .map(|w| unsafe { (w.windowID(), w.windowLayer() as i64) })
         .collect();
-    let owners: BTreeSet<i32> = unsafe { content.windows() }
-        .iter()
-        .filter_map(|w| unsafe { w.owningApplication() }.map(|a| unsafe { a.processID() }))
-        .collect();
+    let owners = owners(
+        Some(frame),
+        unsafe { content.windows() }.iter().filter_map(|w| unsafe {
+            Some((w.owningApplication()?.processID(), Rect::from_cg(w.frame())))
+        }),
+    );
     let mut tracker = Tracker::new(id, pid);
     tracker.members = tracker.desired(frame, &siblings, &owners)?;
     let filter = filter(content, id, pid, &tracker.members)?;
@@ -451,6 +492,38 @@ mod tests {
             "/Users/me/Library/Input Methods/X.app/x",
             ""
         ));
+    }
+
+    #[test]
+    fn helpers_are_input_methods_and_the_extension_over_the_window() {
+        let ext = "/System/Library/ExtensionKit/Extensions/Sound.appex/Contents/MacOS/Sound";
+        assert_eq!(helper_kind(ext, ""), Some(Helper::Extension));
+        assert_eq!(helper_kind("/Applications/Slack.app/x", ""), None);
+
+        let shared = r(0.0, 39.0, 740.0, 840.0);
+        let owners = owners(
+            Some(shared),
+            [
+                (1, Some(shared)),                     // 本体
+                (2, Some(r(-12000.0, 0.0, 9.0, 9.0))), // 今のページの拡張（ほかの窓も持つ）
+                (2, Some(shared)),
+                (3, Some(r(0.0, 329.0, 740.0, 840.0))), // 前のページの拡張
+                (4, Some(shared)),                      // 同じ矩形の、関係の無いアプリ
+                (5, None),                              // 入力メソッド
+            ],
+        );
+        let mut tracker = Tracker::new(10, 1);
+        tracker.kinds = [
+            (1, None),
+            (2, Some(Helper::Extension)),
+            (3, Some(Helper::Extension)),
+            (4, None),
+            (5, Some(Helper::InputMethod)),
+        ]
+        .into();
+        assert_eq!(tracker.helper_pids(&owners), [2, 5].into());
+        // 矩形が引けないときは、どの拡張も選ばない
+        assert_eq!(super::owners(None, [(2, None)]), [(2, false)].into());
     }
 
     #[test]

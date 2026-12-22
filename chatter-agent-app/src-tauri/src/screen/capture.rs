@@ -1,7 +1,7 @@
 //! 画面の取得（ScreenCaptureKit）と H.264 エンコード（VideoToolbox）。
 //! ピッカーで選んだ内容の取得に、画面収録の権限は要らない。ウインドウをディスプレイから切り出して映すのは、権限があるときだけ。
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::{null_mut, NonNull};
@@ -925,7 +925,7 @@ impl Inner {
         let (size, scale, shared) = unsafe {
             let scale = filter.pointPixelScale() as f64;
             match &crop {
-                // 映っているのは窓のアプリだけ。入力メソッドのプロセスは数えない
+                // マイクの印は窓のアプリで見る。一緒に映す別プロセスは数えない
                 Some(c) => (
                     (c.placement.window.w, c.placement.window.h),
                     scale,
@@ -1099,14 +1099,14 @@ impl Inner {
         }
     }
 
-    /// 窓の位置の変化を取得の設定へ、フィルターの条件（ディスプレイ・入力メソッド・映さない窓）の変化をフィルターへ反映する。
+    /// 窓の位置の変化を取得の設定へ、フィルターの条件（ディスプレイ・一緒に映すプロセス・映さない窓）の変化をフィルターへ反映する。
     /// 失敗しても共有は続ける。
     fn follow_crop(
         self: &Arc<Self>,
         generation: u64,
         window: Rect,
         siblings: &[(u32, i64)],
-        owners: &BTreeSet<i32>,
+        owners: &crop::Owners,
     ) {
         let mut guard = lock(&self.tracker);
         let Some(tracker) = guard.as_mut() else {

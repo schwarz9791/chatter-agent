@@ -501,10 +501,15 @@ ChatterAgent は、設定を替えた後に `SCScreenshotManager` で同じフ�
 | 右クリックメニュー・`<select>` の候補（Ardia） | アプリ | 101 |
 | `<select>` の候補（Safari） | アプリ | 101 |
 | Raycast のパネル | Raycast | 8 |
+| ポップアップボタンの候補（システム設定） | ページを受け持つ拡張（`/System/Library/ExtensionKit/Extensions/*.appex`） | 101 |
 
   - Mozc の Renderer は、最初の変換で起動した。窓は複数出る（候補の一覧のほか、枠とモードの表示らしい小さい窓）
   - 入力メソッドのプロセス（Meltype・`MozcRenderer`）は `SCShareableContent.applications` に載り、窓も引けた
   - Raycast のパネルが出ても、`NSWorkspace.frontmostApplication` は変わらなかった
+  - システム設定の候補の持ち主は、本体ではなくページごとの拡張だった（2026-12-22、macOS 27.2。ディスプレイ・サウンド・キーボード・外観で確かめた）。
+    拡張は親プロセスも responsible プロセスも本体を指さないので、そこからは辿れない。表示中のページの拡張だけが、本体のウインドウとぴったり同じ矩形の
+    ウインドウを持っていた（本体が最前面でない間は、画面に出ていない扱いになる）。前に開いたページの拡張のウインドウは残るが、位置がずれる。
+    この拡張をフィルターに足すと候補が映り、足さないと映らなかった
   - Google 日本語入力も、候補を描くのは別のプロセス（`GoogleJapaneseInput.app/Contents/Resources/GoogleJapaneseInputRenderer.app`、`com.google.inputmethod.Japanese.Renderer`）。この Mac では Converter と Renderer が BTM に起動を拒まれ（`error 0xa1 - Service cannot be launched because of BTM policy`）、変換候補は確かめていない
 - 切り抜きに変えた前後の CPU（2026-12-15。macOS 27.2.1。同じ証明書で署名した、この変更の前と後のビルド。Orca・Slack・Ardia の 3 枚を共有し、Mac と端末を触らずに `top` を 5 秒おきに 12 回。前後を続けて測った）:
 

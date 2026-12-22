@@ -912,15 +912,19 @@ impl Hub {
                         };
                         share.original.get_or_insert(before);
                     }
-                    // 先に左上へ寄せる。画面の端のまま大きくすると、画面に収まるよう縮めるアプリがある
-                    let (w, h) = (w.round(), h.round());
-                    match sizing::top_left_of(before, &screens) {
-                        Some((x, y)) => ax::place(pid, id, Rect { x, y, w, h }),
+                    // 先に左上へ寄せる。画面の端のまま大きくすると、画面に収まるよう縮めるアプリがある。
+                    // 倍率の高い画面へ移すのは、文字の細かさが置かれた画面の倍率で描いた時点で決まるため
+                    match sizing::destination(before, (w, h), &screens) {
+                        Some(r) => {
+                            ax::place(pid, id, r);
+                            ax::size(pid, id).unwrap_or((r.w, r.h))
+                        }
                         None => {
+                            let (w, h) = (w.round(), h.round());
                             ax::set_size(pid, id, (w, h));
+                            ax::size(pid, id).unwrap_or((w, h))
                         }
                     }
-                    ax::size(pid, id).unwrap_or((w, h))
                 }
                 None => ax::size(pid, id)
                     .or_else(|| control::bounds(Target::Window { id, pid }).map(|r| (r.w, r.h)))

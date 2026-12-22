@@ -591,6 +591,7 @@ impl Capture {
     }
 
     /// 板の見え方を替える。見える度合いが上がったら、中身の止まった窓でも新しい質で見られるよう最後の1枚を出し直す。
+    /// キーフレームは強いない（強いなくても質は戻り、量が少ない）。
     pub(super) fn set_view(&self, view: wire::View) {
         let previous = std::mem::replace(&mut *lock(&self.inner.view), view);
         if previous == view {
@@ -599,13 +600,18 @@ impl Capture {
         self.inner.apply_rates();
         self.inner.update_stream(self.inner.generation(), false);
         if view > previous {
-            self.request_keyframe();
+            self.resend_latest();
         }
     }
 
     /// 視聴者が付いたとき、フレームが来ない間でも最初のキーフレームを出す。
     pub fn request_keyframe(&self) {
         self.inner.force_key.store(true, Ordering::SeqCst);
+        self.resend_latest();
+    }
+
+    /// フレームが来ない間も今のレートの質で見せるため、最後の1枚をもう一度エンコードする。
+    fn resend_latest(&self) {
         let held = lock(&self.inner.latest)
             .as_ref()
             .map(|b| Unsync(b.0.clone()));

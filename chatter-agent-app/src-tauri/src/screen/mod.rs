@@ -189,6 +189,9 @@ pub struct Hub {
     grace_seq: AtomicU64,
     /// ウインドウの位置・大きさを AX で書くものを直列にする。`share` より先に取る。
     sizing: Mutex<()>,
+    /// 視聴者を確かめてから見え方を書くまでを、視聴者が替わったときの見え方の初期化と前後させない。
+    /// ほかの鍵を持ったまま取らない。
+    views: Mutex<()>,
     /// 種別 16 を受けるたびに、その番号の分を進める。番号ごとに、最後の 1 つだけが適用される。
     sizing_seq: Mutex<HashMap<u32, u64>>,
     /// 現在の視聴者（世代）に最後に送った一覧のアプリ。
@@ -256,6 +259,7 @@ impl Screen {
             share_seq: AtomicU64::new(0),
             grace_seq: AtomicU64::new(0),
             sizing: Mutex::new(()),
+            views: Mutex::new(()),
             sizing_seq: Mutex::new(HashMap::new()),
             listed: Mutex::new((0, Default::default())),
             screen_control: AtomicBool::new(settings.screen_control),
@@ -826,6 +830,7 @@ impl Hub {
         let Some((stream, view)) = wire::parse_view(body) else {
             return;
         };
+        let _views = lock(&self.views);
         if !self.is_viewer(generation) {
             return;
         }
@@ -1809,12 +1814,15 @@ impl Hub {
         self.control_end("viewer replaced");
         self.mic_stop();
         // 前の相手が伝えた見え方と、決めた大きさは、新しい相手に持ち越さない
-        let captures: Vec<Arc<Capture>> = lock(&self.shares)
-            .iter()
-            .map(|s| s.capture.clone())
-            .collect();
-        for capture in captures {
-            capture.set_view(wire::View::default());
+        {
+            let _views = lock(&self.views);
+            let captures: Vec<Arc<Capture>> = lock(&self.shares)
+                .iter()
+                .map(|s| s.capture.clone())
+                .collect();
+            for capture in captures {
+                capture.set_view(wire::View::default());
+            }
         }
         // 戻したときの `refit` が hello を送るので、その共有には続けて送らない
         let restored = self.restore_current();

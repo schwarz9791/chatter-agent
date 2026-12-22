@@ -31,7 +31,7 @@ pub struct Geometry {
     pub dest: Rect,
 }
 
-fn intersect(a: Rect, b: Rect) -> Option<Rect> {
+pub fn intersect(a: Rect, b: Rect) -> Option<Rect> {
     let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
     let (x1, y1) = ((a.x + a.w).min(b.x + b.w), (a.y + a.h).min(b.y + b.h));
     (x1 > x0 && y1 > y0).then_some(Rect {
@@ -55,6 +55,27 @@ pub fn best_display(window: Rect, displays: &[(u32, Rect)]) -> Option<u32> {
         }
     }
     best.map(|(id, _)| id)
+}
+
+/// ウインドウの元の矩形 `original` が、今のどのディスプレイにも掛からないとき（置いていたディスプレイが外されたとき）に、
+/// 戻す大きさ。今ウインドウがある（`now`）ディスプレイの大きさまで。元の場所へ戻せるなら `None`。
+pub fn size_without_home(
+    original: Rect,
+    now: Option<Rect>,
+    displays: &[(u32, Rect)],
+) -> Option<(f64, f64)> {
+    let first = displays.first()?.1;
+    if displays
+        .iter()
+        .any(|(_, d)| intersect(original, *d).is_some())
+    {
+        return None;
+    }
+    let room = now
+        .and_then(|w| best_display(w, displays))
+        .and_then(|id| displays.iter().find(|(d, _)| *d == id))
+        .map_or(first, |(_, d)| *d);
+    Some((original.w.min(room.w), original.h.min(room.h)))
 }
 
 /// 窓がディスプレイをほぼ覆っているか。出入りの動きの間だけディスプレイ全体の大きさになるパネルがある。
@@ -260,7 +281,8 @@ pub struct Crop {
     pub visible: bool,
 }
 
-fn displays() -> Vec<(u32, Rect)> {
+/// 使えるディスプレイの番号と、グローバル座標（左上原点）の矩形。どのスレッドからも引ける。
+pub fn displays() -> Vec<(u32, Rect)> {
     let mut ids = [0u32; 16];
     let mut count = 0u32;
     // SAFETY: 配列の長さと出力の先は、渡した大きさと合っている。
@@ -457,6 +479,28 @@ mod tests {
         };
         let g = geometry(&p, (800, 800)).unwrap();
         assert_eq!(g.dest, r(0.0, 200.0, 800.0, 400.0));
+    }
+
+    #[test]
+    fn a_window_whose_display_is_gone_gets_only_its_size_back() {
+        let internal = (1, r(0.0, 0.0, 1800.0, 1169.0));
+        let external = (2, r(-1041.0, -2160.0, 3840.0, 2160.0));
+        let original = r(879.0, -2130.0, 1920.0, 2130.0);
+        let now = Some(r(0.0, 39.0, 1312.0, 840.0));
+        assert_eq!(
+            size_without_home(original, now, &[internal, external]),
+            None
+        );
+        assert_eq!(
+            size_without_home(original, now, &[internal]),
+            Some((1800.0, 1169.0))
+        );
+        // 今の位置が引けなければ先頭のディスプレイで見る。一覧が引けなければ、元の場所へ戻す
+        assert_eq!(
+            size_without_home(original, None, &[internal]),
+            Some((1800.0, 1169.0))
+        );
+        assert_eq!(size_without_home(original, now, &[]), None);
     }
 
     #[test]

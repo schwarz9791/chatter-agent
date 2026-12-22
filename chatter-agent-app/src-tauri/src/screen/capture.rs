@@ -1149,6 +1149,11 @@ impl Inner {
         let Some(display) = super::control::bounds(Target::Display(tracker.members.display)) else {
             return;
         };
+        // フィルターを移った先のディスプレイへ作り直せていない間は、設定を替えない。
+        // 切り出す範囲が無くなり、元のディスプレイの全体が映る
+        if crop::intersect(window, display).is_none() {
+            return;
+        }
         let placement = Placement { window, display };
         let moved = {
             let mut current = lock(&self.crop);

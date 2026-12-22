@@ -9,14 +9,11 @@ use std::time::Duration;
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSRunningApplication;
 
-use super::control::Rect;
+use super::control::{Rect, Target};
 use super::{ax, control, crop, sizing, windows, Hub, Origin, Refused, Share};
 use crate::server::lock;
 
 const POLL: Duration = Duration::from_millis(250);
-/// 移したパネルの位置が変わるのを待つ間隔と回数。
-const MOVE_POLL: Duration = Duration::from_millis(20);
-const MOVE_CHECKS: usize = 10;
 
 /// 今のキーのフォーカスの見え方。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -162,10 +159,7 @@ impl Hub {
         };
         // 取得は、始めたときの位置から画面と倍率を決めるので、移ってから始める
         let moved = ax::set_position(pid, id, at)
-            && (0..MOVE_CHECKS).any(|_| {
-                thread::sleep(MOVE_POLL);
-                control::layer_and_rect(id).is_some_and(|(_, r)| r != rect)
-            });
+            && control::wait_until_moved(Target::Window { id, pid }, rect);
         self.log(&format!(
             "Panel {} to the denser screen: window {id} ({}, {}) -> ({}, {})",
             if moved { "moved" } else { "did not move" },

@@ -799,6 +799,21 @@ fn double_click_interval() -> Duration {
     })
 }
 
+/// 動かしたウインドウの位置が変わるのを待つ間隔と回数。
+const MOVE_POLL: Duration = Duration::from_millis(20);
+const MOVE_CHECKS: usize = 10;
+
+/// 動かしたウインドウの `bounds` が、動かす前の `from` から変わるのを待つ。変わらなければ `false`。
+/// AX で動かしても、アプリが応えて `bounds` に出るまでに間がある。
+pub(super) fn wait_until_moved(window: Target, from: Rect) -> bool {
+    (0..MOVE_CHECKS).any(|i| {
+        if i > 0 {
+            thread::sleep(MOVE_POLL);
+        }
+        bounds(window).is_some_and(|r| r != from)
+    })
+}
+
 /// 今のグローバル座標。ウインドウは動くので、イベントのたびに引く。
 pub(super) fn bounds(target: Target) -> Option<Rect> {
     match target {

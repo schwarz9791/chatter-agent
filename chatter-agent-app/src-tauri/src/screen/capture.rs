@@ -275,7 +275,7 @@ impl Encoder {
 
     /// 見え方に応じた平均ビットレートと想定フレームレート。動いているエンコーダーにも掛け直せる。
     fn set_rates(&self, view: wire::View) -> Result<(), String> {
-        let (fps, bitrate) = view.rates();
+        let (fps, bitrate) = (view.fps(), view.bitrate((self.width * self.height) as u64));
         unsafe {
             self.set(
                 kVTCompressionPropertyKey_AverageBitRate,
@@ -888,8 +888,7 @@ impl Inner {
                 }
             }
         }
-        let scale = self.scale();
-        let fit = wire::fit_size((w * scale).max(0.0) as u32, (h * scale).max(0.0) as u32);
+        let fit = wire::fit_window(w, h, self.scale());
         if self.encoder_size().is_some_and(|c| c != fit) {
             self.resize(generation, fit.0, fit.1);
         } else {
@@ -943,17 +942,17 @@ impl Inner {
             }
         };
         self.scale.store(scale.to_bits(), Ordering::SeqCst);
-        let (w, h) = wire::fit_size(
-            (size.0 * scale).max(0.0) as u32,
-            (size.1 * scale).max(0.0) as u32,
-        );
+        let target = known.unwrap_or_else(|| Target::of(filter));
+        let (w, h) = match target {
+            Target::Window { .. } => wire::fit_window(size.0, size.1, scale),
+            _ => wire::fit_size(size.0 * scale, size.1 * scale),
+        };
         let is_crop = crop.is_some();
         *lock(&self.crop) = crop.as_ref().map(|c| c.placement);
         self.hold
             .store(crop.as_ref().is_some_and(|c| !c.visible), Ordering::SeqCst);
         *lock(&self.tracker) = crop.map(|c| c.tracker);
         let held = self.hold.load(Ordering::SeqCst);
-        let target = known.unwrap_or_else(|| Target::of(filter));
         let window = match target {
             Target::Window { id, pid } => Some(super::sizing::window_info(id, pid, size)),
             _ => None,
@@ -1058,8 +1057,7 @@ impl Inner {
                         continue;
                     }
                 }
-                let scale = inner.scale();
-                let seen = wire::fit_size((w * scale).max(0.0) as u32, (h * scale).max(0.0) as u32);
+                let seen = wire::fit_window(w, h, inner.scale());
                 let Some(current) = inner.encoder_size() else {
                     continue;
                 };
@@ -1282,7 +1280,7 @@ fn stream_config(
         let config = SCStreamConfiguration::new();
         config.setWidth(w as usize);
         config.setHeight(h as usize);
-        config.setMinimumFrameInterval(CMTime::new(1, view.rates().0));
+        config.setMinimumFrameInterval(CMTime::new(1, view.fps()));
         config.setPixelFormat(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
         config.setShowsCursor(cursor);
         config.setPreservesAspectRatio(true);

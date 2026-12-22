@@ -240,8 +240,11 @@ pub(super) fn set_size(pid: i32, id: u32, (w, h): (f64, f64)) -> bool {
 }
 
 /// ウインドウの左上の位置（グローバル座標、ポイント）を求める。
+/// 窓の一覧に載らないパネルは、フォーカスのある窓から引く。
 pub(super) fn set_position(pid: i32, id: u32, (x, y): (f64, f64)) -> bool {
-    let Some(window) = application(pid).and_then(|app| find(&app, id)) else {
+    let Some(window) = application(pid).and_then(|app| {
+        find(&app, id).or_else(|| copy(&app, c"AXFocusedWindow").filter(|w| id_of(w) == Some(id)))
+    }) else {
         return false;
     };
     let at = CGPoint { x, y };

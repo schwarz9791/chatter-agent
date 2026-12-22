@@ -33,14 +33,17 @@ fn snap(v: f64, scale: f64) -> f64 {
     (v * scale / PIXEL_STEP).round().max(1.0) * PIXEL_STEP / scale
 }
 
-/// 大きさ `size`（ポイント）にしたウインドウを置く先。`window`（グローバル座標、左上原点）の今ある画面を基準に、
-/// その大きさが収まる画面のうち倍率が最も高いものの、メニューバーの下の左上へ置く。
-/// 同じ倍率なら今ある画面、次に `NSScreen.screens` の順。どこにも収まらなければ今ある画面。
+/// 大きさ `size`（ポイント）のウインドウの、今ある画面と、置く先の画面。`window` はグローバル座標（左上原点）。
+/// 置く先は、その大きさが収まる画面のうち倍率が最も高いもの。同じ倍率なら今ある画面、次に `NSScreen.screens` の順。
+/// どこにも収まらなければ今ある画面。
 /// 今ある画面は、ウインドウの中心がある画面で、どこにも無ければ先頭（メニューバーのある画面）。
-/// 返す大きさは、行き先の倍率で `PIXEL_STEP` に丸めたもの。収まるかも、丸めた後の大きさで見る。
-pub(super) fn destination(window: Rect, size: (f64, f64), screens: &[ScreenArea]) -> Option<Rect> {
-    let primary = screens.first()?;
-    let top = primary.frame.y + primary.frame.h;
+/// 収まるかは、行き先の倍率で `PIXEL_STEP` に丸めた後の大きさで見る。
+fn choose(
+    window: Rect,
+    size: (f64, f64),
+    screens: &[ScreenArea],
+) -> Option<(&ScreenArea, &ScreenArea)> {
+    let top = top_of(screens)?;
     // グローバル座標（y が下向き）から Cocoa（y が上向き）へ
     let (cx, cy) = (window.x + window.w / 2.0, top - (window.y + window.h / 2.0));
     let current = screens
@@ -61,14 +64,44 @@ pub(super) fn destination(window: Rect, size: (f64, f64), screens: &[ScreenArea]
             best = Some(i);
         }
     }
-    let best = best.unwrap_or(current);
-    let area = &screens[best];
+    Some((&screens[current], &screens[best.unwrap_or(current)]))
+}
+
+/// グローバル座標の原点（主画面の上端）の、Cocoa での y。
+fn top_of(screens: &[ScreenArea]) -> Option<f64> {
+    screens.first().map(|s| s.frame.y + s.frame.h)
+}
+
+/// 大きさ `size`（ポイント）にしたウインドウを置く先。置く画面（`choose`）の、メニューバーの下の左上へ置く。
+/// 返す大きさは、行き先の倍率で `PIXEL_STEP` に丸めたもの。
+pub(super) fn destination(window: Rect, size: (f64, f64), screens: &[ScreenArea]) -> Option<Rect> {
+    let (_, area) = choose(window, size, screens)?;
     Some(Rect {
         x: area.visible.x,
-        y: top - (area.visible.y + area.visible.h),
+        y: top_of(screens)? - (area.visible.y + area.visible.h),
         w: snap(size.0, area.scale),
         h: snap(size.1, area.scale),
     })
+}
+
+/// 大きさを変えずに、今より倍率の高い画面へ移すときの左上の位置。移す先が無ければ `None`。
+/// 自分の出る位置を覚えるパネルがあるので、画面の中での相対の位置を保つ。
+pub(super) fn denser_position(window: Rect, screens: &[ScreenArea]) -> Option<(f64, f64)> {
+    let (from, to) = choose(window, (window.w, window.h), screens)?;
+    if to.scale <= from.scale {
+        return None;
+    }
+    let top = top_of(screens)?;
+    let left_top = |s: &ScreenArea| (s.visible.x, top - (s.visible.y + s.visible.h));
+    let ((fx, fy), (tx, ty)) = (left_top(from), left_top(to));
+    let carry = |at: f64, from_room: f64, to_room: f64| {
+        (at / from_room.max(1.0)).clamp(0.0, 1.0) * to_room.max(0.0)
+    };
+    let (w, h) = (window.w, window.h);
+    Some((
+        (tx + carry(window.x - fx, from.visible.w - w, to.visible.w - w)).round(),
+        (ty + carry(window.y - fy, from.visible.h - h, to.visible.h - h)).round(),
+    ))
 }
 
 fn rect_of(r: NSRect) -> Rect {
@@ -239,6 +272,24 @@ mod tests {
             ),
             Some(r(1440.0, -380.0 + 25.0, 5000.0, 5000.0))
         );
+    }
+
+    #[test]
+    fn a_panel_moves_only_to_a_denser_screen_and_keeps_its_relative_place() {
+        // 主画面の中央（余白の半分）にあるパネルは、2 倍の外部画面でも中央へ
+        let centered = r(520.0, 25.0 + 252.5, 400.0, 300.0);
+        assert_eq!(
+            denser_position(centered, &with_retina_external()),
+            Some((1440.0 + 760.0, (-380.0f64 + 25.0 + 377.5).round()))
+        );
+        // もう一番細かい画面にある・同じ倍率しか無い・収まらない
+        let external = r(1500.0, -300.0, 400.0, 300.0);
+        assert_eq!(denser_position(external, &with_retina_external()), None);
+        assert_eq!(denser_position(centered, &screens()), None);
+        assert_eq!(denser_position(centered, &screens()[..1]), None);
+        let mut small = with_retina_external();
+        small[1].visible = r(1440.0, 200.0, 300.0, 200.0);
+        assert_eq!(denser_position(centered, &small), None);
     }
 
     #[test]

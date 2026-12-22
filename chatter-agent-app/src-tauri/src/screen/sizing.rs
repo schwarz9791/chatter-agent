@@ -28,16 +28,31 @@ pub(super) struct ScreenArea {
 /// 映像の寸法（画素）が揃える単位。
 const PIXEL_STEP: f64 = 16.0;
 
-/// 映像の寸法が `PIXEL_STEP` の倍数になるよう、倍率 `scale` の画面でのウインドウの大きさ（ポイント）を丸める。
-fn snap(v: f64, scale: f64) -> f64 {
-    (v * scale / PIXEL_STEP).round().max(1.0) * PIXEL_STEP / scale
+/// 映像の寸法が `PIXEL_STEP` の倍数になるよう、画面 `area` に置くウインドウの大きさ（ポイント）を丸める。
+/// 収まっていた大きさを、丸めで画面からあふれさせない。
+fn snap(size: (f64, f64), area: &ScreenArea) -> (f64, f64) {
+    // `MAX_PIXELS` より広いと、映像は倍率に依らず 1 ポイントあたり 1 画素になる（`wire::fit_window`）
+    let step = if size.0 * size.1 > wire::MAX_PIXELS as f64 {
+        PIXEL_STEP
+    } else {
+        PIXEL_STEP / area.scale
+    };
+    let round = |v: f64, room: f64| {
+        let near = (v / step).round();
+        let steps = if near * step > room && v <= room {
+            (v / step).floor()
+        } else {
+            near
+        };
+        steps.max(1.0) * step
+    };
+    (round(size.0, area.visible.w), round(size.1, area.visible.h))
 }
 
 /// 大きさ `size`（ポイント）のウインドウの、今ある画面と、置く先の画面。`window` はグローバル座標（左上原点）。
 /// 置く先は、その大きさが収まる画面のうち倍率が最も高いもの。同じ倍率なら今ある画面、次に `NSScreen.screens` の順。
-/// どこにも収まらなければ今ある画面。
+/// どこにも収まらなければ、最も広く見える画面（はみ出した部分は映らないため）。
 /// 今ある画面は、ウインドウの中心がある画面で、どこにも無ければ先頭（メニューバーのある画面）。
-/// 収まるかは、行き先の倍率で `PIXEL_STEP` に丸めた後の大きさで見る。
 fn choose(
     window: Rect,
     size: (f64, f64),
@@ -53,18 +68,21 @@ fn choose(
             cx >= f.x && cx < f.x + f.w && cy >= f.y && cy < f.y + f.h
         })
         .unwrap_or(0);
-    let fits = |s: &ScreenArea| {
-        let (w, h) = (snap(size.0, s.scale), snap(size.1, s.scale));
-        w <= s.visible.w && h <= s.visible.h
+    let fits = |s: &ScreenArea| size.0 <= s.visible.w && size.1 <= s.visible.h;
+    let shown = |s: &ScreenArea| size.0.min(s.visible.w) * size.1.min(s.visible.h);
+    let better = |a: &ScreenArea, b: &ScreenArea| match (fits(a), fits(b)) {
+        (true, true) => a.scale > b.scale,
+        (false, false) => shown(a) > shown(b),
+        (a_fits, _) => a_fits,
     };
-    // 今の画面を先頭に並べ、倍率が厳密に高いときだけ置き換える。同点は先に見たものが残る
-    let mut best: Option<usize> = None;
-    for i in std::iter::once(current).chain(0..screens.len()) {
-        if fits(&screens[i]) && best.is_none_or(|b| screens[i].scale > screens[b].scale) {
-            best = Some(i);
+    // 今の画面から始め、厳密に良いときだけ置き換える。同点は先に見たものが残る
+    let mut best = current;
+    for i in 0..screens.len() {
+        if better(&screens[i], &screens[best]) {
+            best = i;
         }
     }
-    Some((&screens[current], &screens[best.unwrap_or(current)]))
+    Some((&screens[current], &screens[best]))
 }
 
 /// グローバル座標の原点（主画面の上端）の、Cocoa での y。
@@ -73,14 +91,15 @@ fn top_of(screens: &[ScreenArea]) -> Option<f64> {
 }
 
 /// 大きさ `size`（ポイント）にしたウインドウを置く先。置く画面（`choose`）の、メニューバーの下の左上へ置く。
-/// 返す大きさは、行き先の倍率で `PIXEL_STEP` に丸めたもの。
+/// 返す大きさは、行き先の画面で丸めたもの（`snap`）。
 pub(super) fn destination(window: Rect, size: (f64, f64), screens: &[ScreenArea]) -> Option<Rect> {
     let (_, area) = choose(window, size, screens)?;
+    let (w, h) = snap(size, area);
     Some(Rect {
         x: area.visible.x,
         y: top_of(screens)? - (area.visible.y + area.visible.h),
-        w: snap(size.0, area.scale),
-        h: snap(size.1, area.scale),
+        w,
+        h,
     })
 }
 
@@ -263,14 +282,32 @@ mod tests {
     }
 
     #[test]
-    fn a_size_that_fits_nowhere_stays_on_the_current_screen() {
+    fn a_size_that_fits_nowhere_goes_where_most_of_it_shows() {
         assert_eq!(
             destination(
                 r(1500.0, -300.0, 400.0, 300.0),
                 (5000.0, 5000.0),
                 &with_retina_external()
             ),
-            Some(r(1440.0, -380.0 + 25.0, 5000.0, 5000.0))
+            Some(r(1440.0, -380.0 + 25.0, 5008.0, 5008.0))
+        );
+        // 狭いが倍率の高い画面へ移った後に広げたら、広い画面へ戻る
+        let mut s = screens();
+        s[0].scale = 2.0;
+        assert_eq!(
+            destination(r(0.0, 25.0, 1200.0, 700.0), (2200.0, 1200.0), &s),
+            Some(r(1440.0, -380.0 + 25.0, 2208.0, 1200.0))
+        );
+    }
+
+    #[test]
+    fn rounding_does_not_push_a_fitting_size_off_the_screen() {
+        // 使える高さ 1055 に収まる 1048 は、四捨五入の 1056 ではなく 1040 にする
+        let mut s = screens();
+        s[0].scale = 2.0;
+        assert_eq!(
+            destination(r(0.0, 25.0, 1200.0, 700.0), (1900.0, 1048.0), &s),
+            Some(r(1440.0, -380.0 + 25.0, 1904.0, 1040.0))
         );
     }
 
@@ -294,11 +331,16 @@ mod tests {
 
     #[test]
     fn size_is_rounded_so_pixels_are_a_multiple_of_the_step() {
-        assert_eq!(snap(1097.0, 1.0), 1104.0);
-        assert_eq!(snap(1090.0, 1.0), 1088.0);
-        assert_eq!(snap(1097.0, 2.0), 1096.0);
-        assert_eq!(snap(1.0, 1.0), 16.0);
-        assert_eq!(snap(1.0, 2.0), 8.0);
-        assert_eq!(snap(0.0, 2.0), 8.0);
+        let area = |scale| ScreenArea {
+            frame: r(0.0, 0.0, 2560.0, 1440.0),
+            visible: r(0.0, 0.0, 2560.0, 1410.0),
+            scale,
+        };
+        assert_eq!(snap((1097.0, 1090.0), &area(1.0)), (1104.0, 1088.0));
+        assert_eq!(snap((1097.0, 1.0), &area(2.0)), (1096.0, 8.0));
+        assert_eq!(snap((1.0, 0.0), &area(1.0)), (16.0, 16.0));
+        // 広いウインドウの映像は 1 ポイントあたり 1 画素になるので、2 倍の画面でも縮みが残らない
+        let (w, h) = snap((2040.0, 1288.0), &area(2.0));
+        assert_eq!(wire::fit_window(w, h, 2.0), (w as u32, h as u32));
     }
 }

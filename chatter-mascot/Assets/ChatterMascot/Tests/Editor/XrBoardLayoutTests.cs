@@ -304,25 +304,116 @@ namespace ChatterMascot.Tests
         }
 
         [Test]
-        public void RowOfTwoAndThreeUseTheFirstSlots()
+        public void RowOfThreeUsesTheFirstSlots()
         {
             var four = XrBoardLayout.Row(Vector3.zero, Vector3.forward, FourSizes());
-            var two = XrBoardLayout.Row(Vector3.zero, Vector3.forward, FourSizes().GetRange(0, 2));
             var three = XrBoardLayout.Row(Vector3.zero, Vector3.forward, FourSizes().GetRange(0, 3));
 
-            Assert.That(two.Length, Is.EqualTo(2));
             Assert.That(three.Length, Is.EqualTo(3));
             for (var i = 0; i < 3; i++)
             {
                 Assert.That(Vector3.Distance(three[i].position, four[i].position), Is.LessThan(1e-4f));
             }
-            Assert.That(Vector3.Distance(two[1].position, four[1].position), Is.LessThan(1e-4f));
+        }
+
+        [Test]
+        public void RowOfTwoPutsTheSeamInFront()
+        {
+            var sizes = FourSizes().GetRange(0, 2);
+            var row = XrBoardLayout.Row(Vector3.zero, Vector3.forward, sizes);
+
+            var d = XrBoardRules.DefaultDistance;
+            var right = Mathf.Atan2(row[0].position.x, row[0].position.z) - Mathf.Atan(sizes[0].x * 0.5f / d);
+            var left = -Mathf.Atan2(row[1].position.x, row[1].position.z) - Mathf.Atan(sizes[1].x * 0.5f / d);
+            Assert.That(right, Is.GreaterThan(0f));
+            Assert.That(left, Is.EqualTo(right).Within(1e-4f));
+        }
+
+        [Test]
+        public void ArrangeOfTwoWithoutPairKeepsTheFirstBoard()
+        {
+            var center = Front(Size, yawDegrees: 30f);
+
+            var poses = XrBoardLayout.Arrange(Viewer, center.Position, FourSizes().GetRange(0, 2));
+
+            Assert.That(Vector3.Distance(poses[0].position, center.Position), Is.LessThan(1e-4f));
+        }
+
+        private static List<Vector2> FiveSizes()
+        {
+            var sizes = FourSizes();
+            sizes.Add(new Vector2(1.3f, 0.6f));
+            return sizes;
+        }
+
+        [Test]
+        public void RowOfFivePutsTwoOnTopAndKeepsTheBottomRow()
+        {
+            var three = XrBoardLayout.Row(Vector3.zero, Vector3.forward, FiveSizes().GetRange(0, 3));
+            var five = XrBoardLayout.Row(Vector3.zero, Vector3.forward, FiveSizes());
+
+            for (var i = 0; i < 3; i++) Assert.That(Vector3.Distance(five[i].position, three[i].position), Is.LessThan(1e-4f));
+            Assert.That(five[3].position.x, Is.LessThan(0f));
+            Assert.That(five[4].position.x, Is.GreaterThan(0f));
+            Assert.That(five[3].position.y, Is.GreaterThan(0f));
+            Assert.That(five[4].position.y, Is.GreaterThan(0f));
+        }
+
+        [TestCase(1f)]
+        [TestCase(1.5f)]
+        public void TopPairCornersStayOnTheirOwnSideOfTheFront(float scale)
+        {
+            var sizes = FiveSizes();
+            for (var i = 0; i < sizes.Count; i++) sizes[i] *= scale;
+
+            var row = XrBoardLayout.Row(Vector3.zero, Vector3.forward, sizes);
+
+            foreach (var (slot, side) in new[] { (3, -1f), (4, 1f) })
+            {
+                foreach (var x in new[] { -0.5f, 0.5f })
+                {
+                    foreach (var y in new[] { -0.5f, 0.5f })
+                    {
+                        var corner = row[slot].position + row[slot].rotation * new Vector3(sizes[slot].x * x, sizes[slot].y * y, 0f);
+                        Assert.That(corner.x * side, Is.GreaterThan(0f), $"slot {slot} corner {x},{y}");
+                    }
+                }
+            }
+        }
+
+        [TestCase(3, 4)]
+        [TestCase(4, 3)]
+        public void AroundFillsTheFreeTopCornerNextToTheOtherTopBoard(int taken, int free)
+        {
+            var sizes = FiveSizes();
+            var center = Front(sizes[0], distance: 2f);
+            var five = XrBoardLayout.Arrange(Viewer, center.Position, sizes);
+            var others = new List<BoardFootprint>();
+            foreach (var slot in new[] { 0, 1, 2, taken }) others.Add(At(five[slot], sizes[slot]));
+
+            var pose = XrBoardLayout.Around(Viewer, others[0], sizes[free], others);
+
+            Assert.That(Mathf.Sign(YawOf(pose.position)), Is.EqualTo(Mathf.Sign(YawOf(five[free].position))));
+            Assert.That(ElevationOf(pose.position), Is.GreaterThan(Mathf.Atan(sizes[0].y * 0.5f / 2f)));
+        }
+
+        [Test]
+        public void BothTopBoardsGoBelowTogether()
+        {
+            var sizes = new List<Vector2> { Size, Size, Size, new Vector2(0.6f, 0.2f), new Vector2(0.6f, 1.4f) };
+            // 低い方だけなら上限に収まり、高い方は越える仰角
+            var center = Viewer + Quaternion.Euler(-25f, 0f, 0f) * Vector3.forward * 1.5f;
+
+            var poses = XrBoardLayout.Arrange(Viewer, center, sizes);
+
+            Assert.That(poses[3].position.y, Is.LessThan(center.y));
+            Assert.That(poses[4].position.y, Is.LessThan(center.y));
         }
 
         [Test]
         public void RowReturnsOnlyUpToTheMaximum()
         {
-            var sizes = FourSizes();
+            var sizes = FiveSizes();
             sizes.Add(Size);
 
             Assert.That(XrBoardLayout.Row(Vector3.zero, Vector3.forward, sizes).Length, Is.EqualTo(XrBoardLayout.MaxBoards));

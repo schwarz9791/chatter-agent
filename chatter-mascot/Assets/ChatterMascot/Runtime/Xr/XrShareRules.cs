@@ -124,6 +124,50 @@ namespace ChatterMascot.Xr
             return result.ToArray();
         }
 
+        /// <summary>前回の共有の控え（<see cref="ParseLastShares"/> が読む形）。</summary>
+        public static string SerializeLastShares(IReadOnlyList<(long Id, string App)> shares)
+        {
+            var entries = new LastShareEntry[shares.Count];
+            for (var i = 0; i < entries.Length; i++) entries[i] = new LastShareEntry { id = shares[i].Id, app = shares[i].App };
+            return JsonUtility.ToJson(new LastShareFile { shares = entries });
+        }
+
+        /// <summary>壊れている・空のときは空。アプリ名が無い・ID が正でない項目は捨てる。</summary>
+        public static List<(long Id, string App)> ParseLastShares(string json)
+        {
+            var result = new List<(long Id, string App)>();
+            if (string.IsNullOrEmpty(json)) return result;
+            LastShareFile file;
+            try
+            {
+                file = JsonUtility.FromJson<LastShareFile>(json);
+            }
+            catch (ArgumentException)
+            {
+                return result;
+            }
+            if (file == null || file.shares == null) return result;
+            foreach (var entry in file.shares)
+            {
+                if (entry == null || entry.id <= 0 || string.IsNullOrEmpty(entry.app)) continue;
+                result.Add((entry.id, entry.app));
+            }
+            return result;
+        }
+
+        [Serializable]
+        private sealed class LastShareFile
+        {
+            public LastShareEntry[] shares;
+        }
+
+        [Serializable]
+        private sealed class LastShareEntry
+        {
+            public long id;
+            public string app;
+        }
+
         /// <summary>アプリを開く依頼の、その後の成り行き。</summary>
         public enum OpenOutcome
         {

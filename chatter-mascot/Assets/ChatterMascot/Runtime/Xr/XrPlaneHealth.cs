@@ -5,7 +5,7 @@ namespace ChatterMascot.Xr
     ///
     /// ★ 死んでいる＝面は届いているのに、大きさのある面が1枚も無い。面が0枚なのは単に何も見えていない
     ///   だけなので、死んでいるとはみなさない。ただし立て直した後は、届いていた面を捨てているので、
-    ///   0枚のままでも死んでいるとみなし続ける。
+    ///   大きさのある面が見えるまでは、<see cref="Reset"/> を挟んでも、0枚を死んでいるとみなし続ける。
     /// ★ 試行の回数を戻すのは、大きさのある面が見えたときと、<see cref="Reset"/> されたときだけなので、
     ///   試行が無限に繰り返されない（<see cref="Reset"/> は一時停止からの復帰で呼ばれ、それはユーザーの
     ///   操作でしか起きない）。
@@ -29,11 +29,15 @@ namespace ChatterMascot.Xr
         private double _lastAttemptAt = double.NegativeInfinity;
         private int _attempts;
         private bool _gaveUp;
+        private bool _rebuilt;
 
         /// <summary>これまでの試行回数（健全に戻ると 0）。</summary>
         public int Attempts => _attempts;
 
-        /// <summary>一時停止から戻ったときに呼ぶ。眠っている間の経過を数えないよう、状態を最初から数え直す。</summary>
+        /// <summary>
+        /// 一時停止から戻ったときに呼ぶ。眠っている間の経過を数えないよう、時間と回数を最初から数え直す。
+        /// ★ 立て直したこと（<c>_rebuilt</c>）は忘れない。忘れると、0枚のまま戻らない検知を見逃す。
+        /// </summary>
         public void Reset()
         {
             _deadSince = double.NaN;
@@ -52,9 +56,10 @@ namespace ChatterMascot.Xr
             {
                 _attempts = 0;
                 _gaveUp = false;
+                _rebuilt = false;
             }
 
-            if (sized > 0 || (total <= 0 && _attempts == 0))
+            if (sized > 0 || (total <= 0 && !_rebuilt))
             {
                 _deadSince = double.NaN;
                 return false;
@@ -67,6 +72,7 @@ namespace ChatterMascot.Xr
 
             _attempts++;
             _lastAttemptAt = now;
+            _rebuilt = true;
             return true;
         }
 

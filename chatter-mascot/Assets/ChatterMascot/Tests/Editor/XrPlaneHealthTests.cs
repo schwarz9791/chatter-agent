@@ -120,6 +120,32 @@ namespace ChatterMascot.Tests
         }
 
         [Test]
+        public void EmptyAfterRebuildIsStillDeadAcrossReset()
+        {
+            var health = new XrPlaneHealth();
+            health.ShouldRebuild(60, 0, 0);
+            Assert.That(health.ShouldRebuild(60, 0, Dead), Is.True);
+
+            health.Reset();
+            var now = Dead + 1;
+            Assert.That(health.ShouldRebuild(0, 0, now), Is.False);
+            now += Dead;
+            for (var i = 0; i < XrPlaneHealth.MaxAttempts; i++)
+            {
+                if (i > 0) now += Retry;
+                Assert.That(health.ShouldRebuild(0, 0, now), Is.True);
+            }
+
+            Assert.That(health.TakeGaveUp(now + Retry), Is.True);
+
+            // 健全に戻った後の0枚は、何も見えていないだけ
+            health.ShouldRebuild(1, 1, now + Retry);
+            health.Reset();
+            Assert.That(health.ShouldRebuild(0, 0, now + Retry), Is.False);
+            Assert.That(health.ShouldRebuild(0, 0, now + Retry + Dead * 10), Is.False);
+        }
+
+        [Test]
         public void GivesUpOnceAfterTheLastAttemptFails()
         {
             var health = new XrPlaneHealth();

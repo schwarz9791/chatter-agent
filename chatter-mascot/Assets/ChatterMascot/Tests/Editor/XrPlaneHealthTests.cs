@@ -101,21 +101,108 @@ namespace ChatterMascot.Tests
         }
 
         [Test]
-        public void EmptyInBetweenDoesNotResetAttempts()
+        public void EmptyAfterRebuildIsStillDead()
         {
             var health = new XrPlaneHealth();
             var now = 0.0;
             health.ShouldRebuild(60, 0, now);
             now += Dead;
-            for (var i = 0; i < XrPlaneHealth.MaxAttempts; i++)
+            Assert.That(health.ShouldRebuild(60, 0, now), Is.True);
+
+            for (var i = 1; i < XrPlaneHealth.MaxAttempts; i++)
             {
-                Assert.That(health.ShouldRebuild(60, 0, now), Is.True);
-                health.ShouldRebuild(0, 0, now + 1);
-                now += Retry + Dead;
-                health.ShouldRebuild(60, 0, now - Dead);
+                Assert.That(health.ShouldRebuild(0, 0, now + 1), Is.False);
+                now += Retry;
+                Assert.That(health.ShouldRebuild(0, 0, now), Is.True);
             }
 
-            Assert.That(health.ShouldRebuild(60, 0, now + Retry), Is.False);
+            Assert.That(health.ShouldRebuild(0, 0, now + Retry), Is.False);
+        }
+
+        [Test]
+        public void EmptyAfterRebuildIsStillDeadAcrossReset()
+        {
+            var health = new XrPlaneHealth();
+            health.ShouldRebuild(60, 0, 0);
+            Assert.That(health.ShouldRebuild(60, 0, Dead), Is.True);
+
+            health.Reset();
+            var now = Dead + 1;
+            Assert.That(health.ShouldRebuild(0, 0, now), Is.False);
+            now += Dead;
+            for (var i = 0; i < XrPlaneHealth.MaxAttempts; i++)
+            {
+                if (i > 0) now += Retry;
+                Assert.That(health.ShouldRebuild(0, 0, now), Is.True);
+            }
+
+            Assert.That(health.TakeGaveUp(now + Retry), Is.True);
+
+            // 健全に戻った後の0枚は、何も見えていないだけ
+            health.ShouldRebuild(1, 1, now + Retry);
+            health.Reset();
+            Assert.That(health.ShouldRebuild(0, 0, now + Retry), Is.False);
+            Assert.That(health.ShouldRebuild(0, 0, now + Retry + Dead * 10), Is.False);
+        }
+
+        [Test]
+        public void GivesUpOnceAfterTheLastAttemptFails()
+        {
+            var health = new XrPlaneHealth();
+            var now = GiveUp(health, 0);
+
+            Assert.That(health.TakeGaveUp(now + Retry), Is.False, "2回目は知らせない");
+
+            // 健全に戻った後にもう一度死んだら、あらためて知らせる
+            health.ShouldRebuild(60, 1, now + Retry);
+            GiveUp(health, now + Retry * 2);
+        }
+
+        [Test]
+        public void DoesNotGiveUpWhenTheLastAttemptWorks()
+        {
+            var health = new XrPlaneHealth();
+            var now = UseAllAttempts(health, 0);
+
+            health.ShouldRebuild(1, 1, now + 1);
+            Assert.That(health.TakeGaveUp(now + Retry), Is.False);
+        }
+
+        [Test]
+        public void ResetAllowsGivingUpAgain()
+        {
+            var health = new XrPlaneHealth();
+            var now = GiveUp(health, 0);
+
+            health.Reset();
+            Assert.That(health.TakeGaveUp(now + Retry), Is.False);
+            GiveUp(health, now + Retry);
+        }
+
+        /// <summary>上限まで立て直す。返り値は最後の試行の時刻。</summary>
+        private static double UseAllAttempts(XrPlaneHealth health, double now)
+        {
+            health.ShouldRebuild(60, 0, now);
+            now += Dead;
+            for (var i = 0; i < XrPlaneHealth.MaxAttempts; i++)
+            {
+                if (i > 0) now += Retry;
+                Assert.That(health.ShouldRebuild(60, 0, now), Is.True);
+                Assert.That(health.TakeGaveUp(now), Is.False);
+            }
+
+            return now;
+        }
+
+        /// <summary>上限まで立て直して諦めるところまで進める。返り値は諦めた時刻。</summary>
+        private static double GiveUp(XrPlaneHealth health, double now)
+        {
+            now = UseAllAttempts(health, now);
+            Assert.That(health.TakeGaveUp(now + Retry - 0.1), Is.False);
+            now += Retry;
+            Assert.That(health.ShouldRebuild(60, 0, now), Is.False);
+            Assert.That(health.TakeGaveUp(now), Is.True);
+            return now;
         }
     }
 }

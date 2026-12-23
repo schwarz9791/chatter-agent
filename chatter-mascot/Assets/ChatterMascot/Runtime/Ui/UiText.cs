@@ -160,5 +160,6 @@ namespace ChatterMascot.Ui
         public abstract string XrMicOn { get; }
         public abstract string XrMicOff { get; }
         public abstract string XrMicPermissionDenied { get; }
+        public abstract string XrPlanesLost { get; }
     }
 }

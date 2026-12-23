@@ -150,5 +150,6 @@ namespace ChatterMascot.Ui
         public override string XrMicOff => "マイクの転送を停止しました";
         public override string XrMicPermissionDenied =>
             "マイクの許可がオフのため、ホストに音声を転送できません\n端末の設定で許可してください";
+        public override string XrPlanesLost => "平面を検知できません\nアプリを再起動してください";
     }
 }

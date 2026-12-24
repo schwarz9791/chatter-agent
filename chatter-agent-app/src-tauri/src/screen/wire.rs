@@ -15,11 +15,11 @@ pub const LEAVE: u8 = 8;
 pub const KEY: u8 = 9;
 /// ChatterAgent → クライアント。映像ごとに、その共有が終わっても接続は残るときに送る（本文は `{"stream":N}`）。
 pub const VIDEO_END: u8 = 10;
-/// ChatterAgent → クライアント。共有できるウインドウの一覧（または許可が無いこと）。
+/// ChatterAgent → クライアント。共有できるウインドウとディスプレイの一覧（または許可が無いこと）。
 pub const WINDOWS: u8 = 11;
 /// クライアント → ChatterAgent。一覧を求める・求めるのをやめる。
 pub const LIST_REQUEST: u8 = 12;
-/// クライアント → ChatterAgent。指したウインドウの共有を始める。
+/// クライアント → ChatterAgent。指したウインドウかディスプレイの共有を始める。
 pub const SHARE_WINDOW: u8 = 13;
 /// クライアント → ChatterAgent。共有をやめる。本文が空なら全部、`{"stream":N}` ならその共有だけ。
 pub const STOP_SHARE: u8 = 14;

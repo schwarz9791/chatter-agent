@@ -459,6 +459,9 @@ namespace ChatterMascot.Xr
         // 最初の hello を受けたか
         private bool _helloSeen;
 
+        // 今の長辺を取ったディスプレイの、映像の大きさ。ディスプレイの共有でなければ null
+        private Vector2Int? _display;
+
         // 繋ぎ直しで番号ごとの表から戻った板。長辺はその表から来ている
         private readonly bool _reconnected;
 
@@ -591,12 +594,10 @@ namespace ChatterMascot.Xr
             _awaitingSize = false;
             _awaitingFrame = false;
             _window = info;
-            if (!_helloSeen)
-            {
-                _helloSeen = true;
-                if (!_reconnected && (info == null || !info.transient)) _owner.CountAppeared();
-                if (info == null && !_reconnected) _longSide = _owner.DisplayLongSide(VideoSize);
-            }
+            var first = !_helloSeen;
+            _helloSeen = true;
+            if (first && !_reconnected && (info == null || !info.transient)) _owner.CountAppeared();
+            FollowDisplay(keepLongSide: first && _reconnected);
             if (info != null && info.transient)
             {
                 // 板の姿勢は最初の 1 回だけ、視線の先に決め直す（引き継ぎ・記憶は使わない）
@@ -642,6 +643,19 @@ namespace ChatterMascot.Xr
             Apply();
         }
 
+        /// <summary>
+        /// 映しているディスプレイに長辺を合わせる。番号を変えずに別のディスプレイやウインドウへ替わることがあり、
+        /// 前のディスプレイの長辺は持ち込まない。新しい映像の大きさは板を作り直すときに決まるので、hello と作り直しの両方で見る。
+        /// </summary>
+        private void FollowDisplay(bool keepLongSide)
+        {
+            var display = IsDisplayShare ? VideoSize : (Vector2Int?)null;
+            if (display == _display) return;
+            if (_display.HasValue) _owner.RememberDisplay(_display.Value, _longSide);
+            if (!keepLongSide) _longSide = display.HasValue ? _owner.DisplayLongSide(display.Value) : XrBoardRules.DefaultLongSide;
+            _display = display;
+        }
+
         private bool BuildBoard(int width, int height)
         {
             if (width <= 0 || height <= 0) return false;
@@ -649,6 +663,7 @@ namespace ChatterMascot.Xr
             _videoHeight = height;
             _aspect = (float)height / width;
             if (_helloPending) ApplyHello();
+            FollowDisplay(keepLongSide: false);
             if (!_hasPose)
             {
                 var camera = _origin.Camera;

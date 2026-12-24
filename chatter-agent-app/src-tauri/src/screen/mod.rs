@@ -51,7 +51,7 @@ const MIC_POLL: Duration = Duration::from_secs(1);
 /// 待機中に、server の host / port の変化を拾い直す間隔。
 const STANDBY_POLL: Duration = Duration::from_secs(5);
 /// 視聴者が切れてから共有を続ける猶予。端末はアプリを離れたのか終了したのかを伝えられない。
-const VIEWER_GRACE: Duration = Duration::from_secs(180);
+const VIEWER_GRACE: Duration = Duration::from_secs(60);
 /// 詰まりをカーネルに隠さず、送信待ちの上限で受けるための小さな送信バッファ。
 const SEND_BUFFER: libc::c_int = 256 * 1024;
 
@@ -574,6 +574,8 @@ impl Hub {
         let streams: Vec<u32> = excluded.iter().map(|s| s.stream).collect();
         self.log(&format!("{reason}: streams {streams:?}"));
         self.finish_stop(excluded);
+        // 新しい共有の映像が始まるまで、端末は映像が無く、キーの解放を送ってこない
+        self.control_end("shares replaced");
     }
 
     /// 共有しているディスプレイの ID。

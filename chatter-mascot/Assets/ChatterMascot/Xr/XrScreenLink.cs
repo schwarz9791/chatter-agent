@@ -239,7 +239,7 @@ namespace ChatterMascot.Xr
             }
         }
 
-        /// <summary>ホストが送ったアプリとウインドウの一覧（JSON）。届いていなければ null。</summary>
+        /// <summary>ホストが送ったアプリ・ウインドウ・ディスプレイの一覧（JSON）。届いていなければ null。</summary>
         public string WindowList
         {
             get
@@ -296,6 +296,8 @@ namespace ChatterMascot.Xr
         /// <summary>映像の大きさが <paramref name="video"/> のディスプレイの共有の板が、最初に取る長辺。</summary>
         internal float DisplayLongSide(Vector2Int video) =>
             _displayLongSides.TryGetValue(video, out var longSide) ? longSide : XrBoardRules.DefaultDisplayLongSide(video);
+
+        internal void RememberDisplay(Vector2Int video, float longSide) => _displayLongSides[video] = longSide;
 
         /// <summary>保存した大きさ、ウインドウ ID で覚えたもの、ディスプレイの長辺を全部忘れる。</summary>
         public void ForgetSizes()
@@ -821,6 +823,10 @@ namespace ChatterMascot.Xr
             // 全部やめている途中では、残った板を動かさない
             if (closed && !_stoppedByPalm) CloseRanks();
 
+            // 終わりかけの板が残っている間に足すと、並びの正面を引き継げない。畳み終わってから足す
+            if (Array.Exists(streams, stream => !_boards.Exists(b => b.Stream == stream)) &&
+                _boards.Exists(b => XrScreenJava.Query<bool>("ending", b.Stream))) return;
+
             foreach (var stream in streams)
             {
                 if (!_boards.Exists(b => b.Stream == stream)) AddBoard(stream);
@@ -910,7 +916,7 @@ namespace ChatterMascot.Xr
             }
             else if (board.IsDisplayShare)
             {
-                _displayLongSides[board.VideoSize] = board.LongSide;
+                RememberDisplay(board.VideoSize, board.LongSide);
             }
         }
 

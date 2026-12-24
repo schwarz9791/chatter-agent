@@ -37,7 +37,7 @@ namespace ChatterMascot.Xr
         public bool shared;
     }
 
-    /// <summary>ホストが送るアプリとウインドウの一覧（種別 11 の本文。→ docs/protocol.md「共有するウインドウを選ぶ」）。</summary>
+    /// <summary>ホストが送るアプリ・ウインドウ・ディスプレイの一覧（種別 11 の本文。→ docs/protocol.md「共有するウインドウを選ぶ」）。</summary>
     [Serializable]
     public sealed class ShareWindowList
     {
@@ -55,7 +55,7 @@ namespace ChatterMascot.Xr
     }
 
     /// <summary>
-    /// 共有するウインドウを選ぶパネルの、描画に依存しない部分。<b>純粋関数。</b>
+    /// 共有するものを選ぶパネルの、描画に依存しない部分。<b>純粋関数。</b>
     /// 座標は、棚の左上を原点に右・下を正とするピクセル。
     /// </summary>
     public static class XrShareRules

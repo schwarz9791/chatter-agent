@@ -171,6 +171,12 @@ public final class ScreenReceiver {
         return out;
     }
 
+    // 映像の終わりを受けて、畳んでいる途中か畳み終えた番号か
+    public static boolean ending(int stream) {
+        Session.Stream st = stream(stream);
+        return st == null || st.closed;
+    }
+
     private static Session.Stream stream(int id) {
         Session s = current;
         return s == null ? null : s.streams.get(id);

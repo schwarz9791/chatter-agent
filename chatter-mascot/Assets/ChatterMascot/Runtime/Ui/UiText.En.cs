@@ -98,7 +98,8 @@ namespace ChatterMascot.Ui
         public override string XrShareOfflineNote => "Available while connected to the host.";
         public override string XrScreenScale => "Display Scale";
 
-        public override string XrShareHeading => "Choose an app to share";
+        public override string XrShareHeading => "Choose what to share";
+        public override string XrShareDisplay => "Display";
         public override string XrShareResume(int count) => count > 1 ? "Resume last shares (" + count + ")" : "Resume last shares";
         public override string XrShareBack => "Back";
         public override string XrShareLoading => "Loading…";

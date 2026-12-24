@@ -7,12 +7,12 @@ using UnityEngine.UI;
 namespace ChatterMascot.Xr
 {
     /// <summary>
-    /// 共有するアプリ・ウインドウを選ぶパネル。world-space <c>Canvas</c> + legacy uGUI で、
+    /// 共有するディスプレイ・アプリ・ウインドウを選ぶパネル。world-space <c>Canvas</c> + legacy uGUI で、
     /// アプリのアイコンを棚（Dock のような帯）に並べ、選ぶとそのウインドウ（複数ならウインドウの一覧）へ進む。
     ///
     /// ★ <b>入力は <c>EventSystem</c> を使わない。</b> レイとパネル平面の交点（<see cref="XrPanelPlacement"/>）を
     ///   パネルのピクセル座標で受け、棚は <see cref="XrShareRules.HitIndex"/>、行は矩形で自前に当てる。
-    /// ★ <b>ホストとの通信は持たない。</b> 状態は <see cref="Refresh"/> で受け、選択は <see cref="WindowChosen"/> で返す。
+    /// ★ <b>ホストとの通信は持たない。</b> 状態は <see cref="Refresh"/> で受け、選択は <see cref="WindowChosen"/> / <see cref="DisplayChosen"/> で返す。
     /// ★ 一覧が変わったときだけ組み直す。アイコンの Texture / Sprite は作り直すたびに破棄する。
     /// </summary>
     [DisallowMultipleComponent]
@@ -76,6 +76,9 @@ namespace ChatterMascot.Xr
         /// <summary>選んだウインドウの ID。この後に <see cref="Closed"/> が続く。</summary>
         public event Action<long> WindowChosen;
 
+        /// <summary>選んだディスプレイの ID。この後に <see cref="Closed"/> が続く。</summary>
+        public event Action<long> DisplayChosen;
+
         /// <summary>ウインドウの無いアプリを開くよう頼む（アプリの ID）。</summary>
         public event Action<string> AppOpenRequested;
 
@@ -99,6 +102,11 @@ namespace ChatterMascot.Xr
         private ShareLink _link;
         private int _version = -1;
         private ShareWindowList _list;
+
+        /// <summary>棚の並び（<see cref="XrShareRules.WithDisplays"/>）。一覧が無い・拒否なら null。</summary>
+        private ShareApp[] _apps;
+
+        private Sprite _displayIcon;
         private IReadOnlyList<(long Id, string App)> _lastShares = new (long, string)[0];
         private readonly List<Sprite> _icons = new List<Sprite>();
 
@@ -185,6 +193,7 @@ namespace ChatterMascot.Xr
             ClearHover();
             FreeIcons();
             _list = null;
+            _apps = null;
             _selectedApp = -1;
             _openName = null;
             gameObject.SetActive(false);
@@ -275,7 +284,7 @@ namespace ChatterMascot.Xr
 
         private void PressApp(int index)
         {
-            var app = _list.apps[index];
+            var app = _apps[index];
             if (app.windows.Length == 0)
             {
                 if (app.app.Length == 0) return;
@@ -290,7 +299,7 @@ namespace ChatterMascot.Xr
             // 1 つだけでも、もう板になっていれば選べないので、その行の一覧を見せる
             if (app.windows.Length == 1 && !app.windows[0].shared)
             {
-                Choose(app.windows[0].id);
+                Choose(app, app.windows[0].id);
                 return;
             }
 
@@ -305,9 +314,10 @@ namespace ChatterMascot.Xr
             Close();
         }
 
-        private void Choose(long id)
+        private void Choose(ShareApp app, long id)
         {
-            if (WindowChosen != null) WindowChosen(id);
+            var chosen = app.isDisplays ? DisplayChosen : WindowChosen;
+            if (chosen != null) chosen(id);
             Close();
         }
 
@@ -318,13 +328,14 @@ namespace ChatterMascot.Xr
             FreeIcons();
             _list = XrShareRules.Parse(json);
 
-            if (_list != null && !_list.denied)
+            _apps = _list != null && !_list.denied ? XrShareRules.WithDisplays(_list, _text.XrShareDisplay) : null;
+            if (_apps != null)
             {
-                foreach (var app in _list.apps) _icons.Add(DecodeIcon(app.icon));
+                foreach (var app in _apps) _icons.Add(DecodeIcon(app.icon));
             }
 
             // 選んでいたアプリが無くなった・入れ替わったら、アプリの一覧へ戻る
-            if (_selectedApp >= 0 && (_list == null || _selectedApp >= _list.apps.Length || _list.apps[_selectedApp].name != _selectedName))
+            if (_selectedApp >= 0 && (_apps == null || _selectedApp >= _apps.Length || _apps[_selectedApp].name != _selectedName))
                 _selectedApp = -1;
         }
 
@@ -375,6 +386,7 @@ namespace ChatterMascot.Xr
             gameObject.AddComponent<Image>().color = PanelColor;
 
             BuildRoundedSprite();
+            _displayIcon = Resources.Load<Sprite>("DisplayIcon");
             gameObject.SetActive(false);
         }
 
@@ -411,7 +423,7 @@ namespace ChatterMascot.Xr
             _rows.Clear();
             _cells.Clear();
 
-            var apps = _list != null && !_list.denied ? _list.apps : null;
+            var apps = _apps;
             var message = MessageFor(apps);
             var opening = message == null && _openName != null;
             if (opening) message = _openFailed ? _text.XrShareOpenFailed(_openName) : _text.XrShareOpening(_openName);
@@ -427,7 +439,8 @@ namespace ChatterMascot.Xr
             else if (windowsOf != null) y = BuildWindows(windowsOf, y);
             else
             {
-                if (_link != ShareLink.Sharing)
+                // ディスプレイの共有中は、元のウインドウの並びへ戻れるように出す
+                if (_link != ShareLink.Sharing || XrShareRules.SharingDisplay(_list))
                 {
                     var restorable = XrShareRules.Restorable(_lastShares, _list);
                     if (restorable.Length > 0) y = BuildRow(_text.XrShareResume(restorable.Length), y, RowColor, () => Resume(restorable));
@@ -501,9 +514,11 @@ namespace ChatterMascot.Xr
                 iconRect.SetParent(cell, false);
                 Anchor(iconRect, (CellWidthPixels - IconPixels) / 2f, IconTopPixels, IconPixels, IconPixels);
                 if (apps[i].windows.Length == 0 && apps[i].app.Length == 0) icon.color = DimColor;
-                if (_icons[i] != null)
+                // ★ Resources のスプライトは _icons に混ぜない（FreeIcons が Texture ごと破棄する）
+                var appIcon = apps[i].isDisplays ? _displayIcon : _icons[i];
+                if (appIcon != null)
                 {
-                    icon.sprite = _icons[i];
+                    icon.sprite = appIcon;
                     icon.preserveAspect = true;
                 }
                 else
@@ -526,7 +541,7 @@ namespace ChatterMascot.Xr
             {
                 var id = app.windows[i].id;
                 var label = XrShareRules.WindowLabel(app.name, app.windows[i].title, i);
-                y = BuildRow(label, y, RowColor, () => Choose(id), TextAnchor.MiddleLeft, !app.windows[i].shared);
+                y = BuildRow(label, y, RowColor, () => Choose(app, id), TextAnchor.MiddleLeft, !app.windows[i].shared);
             }
             return y;
         }

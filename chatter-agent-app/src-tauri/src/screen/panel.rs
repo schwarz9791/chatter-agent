@@ -182,7 +182,8 @@ impl Hub {
         };
         let capture = Arc::new(super::Capture::new(self.app.clone(), self.clone()));
         match self.install_share(&capture, Origin::Panel { window: id }) {
-            Ok(()) => {
+            Ok(excluded) => {
+                self.finish_excluded(excluded);
                 self.changed();
                 self.start_window(&capture, &window, &content);
                 let stream = lock(&self.shares)

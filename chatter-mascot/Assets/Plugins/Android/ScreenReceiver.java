@@ -171,6 +171,12 @@ public final class ScreenReceiver {
         return out;
     }
 
+    // 映像の終わりを受けて、畳んでいる途中か畳み終えた番号か
+    public static boolean ending(int stream) {
+        Session.Stream st = stream(stream);
+        return st == null || st.closed;
+    }
+
     private static Session.Stream stream(int id) {
         Session s = current;
         return s == null ? null : s.streams.get(id);
@@ -255,6 +261,11 @@ public final class ScreenReceiver {
     public static void shareWindow(long id) {
         Session s = current;
         if (s != null) s.enqueueCommand(KIND_SHARE, "{\"window\":" + id + "}");
+    }
+
+    public static void shareDisplay(long id) {
+        Session s = current;
+        if (s != null) s.enqueueCommand(KIND_SHARE, "{\"display\":" + id + "}");
     }
 
     // 並びの順に、まとめて 1 つの依頼で共有する

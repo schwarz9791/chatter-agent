@@ -100,8 +100,8 @@ namespace ChatterMascot.Xr
         // 自動の並びの正面の点（世界座標）。null なら手で動かした板があり、自動では並べ直さない
         private Vector3? _front;
 
-        // ウインドウでない共有（ディスプレイ）の板が最後に持っていた長辺。次のディスプレイの共有へ引き継ぐ。起動している間だけ保つ
-        private float _displayLongSide = XrBoardRules.DefaultLongSide;
+        // ディスプレイの共有の板が最後に持っていた長辺。hello はディスプレイを名乗らないので、映像の大きさで引く。起動している間だけ保つ
+        private readonly Dictionary<Vector2Int, float> _displayLongSides = new Dictionary<Vector2Int, float>();
 
         internal sealed class WindowMemory
         {
@@ -239,7 +239,7 @@ namespace ChatterMascot.Xr
             }
         }
 
-        /// <summary>ホストが送ったアプリとウインドウの一覧（JSON）。届いていなければ null。</summary>
+        /// <summary>ホストが送ったアプリ・ウインドウ・ディスプレイの一覧（JSON）。届いていなければ null。</summary>
         public string WindowList
         {
             get
@@ -280,12 +280,24 @@ namespace ChatterMascot.Xr
 #endif
         }
 
+        /// <summary>ディスプレイの共有を依頼する。ホストがウインドウの板を閉じるので、先に控える。</summary>
+        public void ShareDisplay(long id)
+        {
+            RememberShares();
+#if UNITY_ANDROID && !UNITY_EDITOR
+            XrScreenJava.Send("shareDisplay", id);
+#endif
+        }
+
         /// <summary>前回の共有の板のウインドウ ID とアプリ名。並びの順。毎フレーム呼んでよい。</summary>
         public IReadOnlyList<(long Id, string App)> LastShares =>
             _lastShares ??= XrShareRules.ParseLastShares(PlayerPrefs.GetString(LastSharesKey, ""));
 
-        /// <summary>ディスプレイの共有の板が最初に取る長辺。</summary>
-        internal float DisplayLongSide => _displayLongSide;
+        /// <summary>映像の大きさが <paramref name="video"/> のディスプレイの共有の板が、最初に取る長辺。</summary>
+        internal float DisplayLongSide(Vector2Int video) =>
+            _displayLongSides.TryGetValue(video, out var longSide) ? longSide : XrBoardRules.DefaultDisplayLongSide(video);
+
+        internal void RememberDisplay(Vector2Int video, float longSide) => _displayLongSides[video] = longSide;
 
         /// <summary>保存した大きさ、ウインドウ ID で覚えたもの、ディスプレイの長辺を全部忘れる。</summary>
         public void ForgetSizes()
@@ -295,36 +307,37 @@ namespace ChatterMascot.Xr
             PlayerPrefs.Save();
             _appSizes = null;
             _windowMemory.Clear();
-            _displayLongSide = XrBoardRules.DefaultLongSide;
+            _displayLongSides.Clear();
             _lastShares = new (long, string)[0];
         }
 
         /// <summary>出ている板のウインドウ ID を控えてから、共有を全部やめる。</summary>
         public void StopAllSharesRemembering()
         {
-            SaveLastShares(SharedWindows());
+            RememberShares();
             _stoppedByPalm = true;
             StopAllShares();
         }
 
-        private List<(long Id, string App)> SharedWindows()
+        /// <summary>出ている板のウインドウを前回の共有として控える。1 つも無ければ前の控えを保つ。</summary>
+        private void RememberShares()
         {
             var windows = new List<(long, string)>();
             foreach (var board in _boards)
             {
                 if (board.WindowId > 0 && !board.IsTransient) windows.Add((board.WindowId, board.WindowApp));
             }
-            return windows;
-        }
+            if (windows.Count == 0) return;
 
-        private void SaveLastShares(List<(long Id, string App)> shares)
-        {
-            _lastShares = shares;
-            PlayerPrefs.SetString(LastSharesKey, XrShareRules.SerializeLastShares(shares));
+            _lastShares = windows;
+            PlayerPrefs.SetString(LastSharesKey, XrShareRules.SerializeLastShares(windows));
             PlayerPrefs.Save();
         }
 
-        /// <summary>ウインドウをまとめて共有する依頼を 1 回送る。戻る板は、直前の姿勢を引き継がず今の正面に出る。</summary>
+        /// <summary>
+        /// ウインドウをまとめて共有する依頼を 1 回送る。戻る板は、畳んだ板の姿勢を引き継がず今の正面に出る。
+        /// ディスプレイの共有からの切り替えでは、閉じる板の並びの正面を引き継ぐ。
+        /// </summary>
         public void ResumeShares(long[] ids)
         {
             ForgetPlaces();
@@ -810,6 +823,10 @@ namespace ChatterMascot.Xr
             // 全部やめている途中では、残った板を動かさない
             if (closed && !_stoppedByPalm) CloseRanks();
 
+            // 終わりかけの板が残っている間に足すと、並びの正面を引き継げない。畳み終わってから足す
+            if (Array.Exists(streams, stream => !_boards.Exists(b => b.Stream == stream)) &&
+                _boards.Exists(b => XrScreenJava.Query<bool>("ending", b.Stream))) return;
+
             foreach (var stream in streams)
             {
                 if (!_boards.Exists(b => b.Stream == stream)) AddBoard(stream);
@@ -856,7 +873,7 @@ namespace ChatterMascot.Xr
             var position = saved ? savedBoard.Position : _rememberedPosition;
             var rotation = saved ? savedBoard.Rotation : _rememberedRotation;
             // ウインドウの板はほかの板の大きさを引き継がない（ウインドウごとの記憶を、板が hello を読んだときに引く）。
-            // ディスプレイの板は最初の hello で前のディスプレイの長辺を取る
+            // ディスプレイの板は最初の hello で、同じディスプレイの前の長辺を取る
             var longSide = saved ? savedBoard.LongSide : XrBoardRules.DefaultLongSide;
             var board = new XrScreenBoard(
                 stream, _origin, this, _nextOrder--, longSide,
@@ -899,18 +916,14 @@ namespace ChatterMascot.Xr
             }
             else if (board.IsDisplayShare)
             {
-                _displayLongSide = board.LongSide;
+                RememberDisplay(board.VideoSize, board.LongSide);
             }
         }
 
         private void RemoveAllBoards()
         {
             // アプリの終了では手のひらで止めないまま共有が終わるので、畳む前に控える
-            if (!_stoppedByPalm)
-            {
-                var windows = SharedWindows();
-                if (windows.Count > 0) SaveLastShares(windows);
-            }
+            if (!_stoppedByPalm) RememberShares();
             if (PlacedCount > 0) _savedOrder = _boards.FindAll(b => !b.IsTransient).ConvertAll(b => b.Stream);
             for (var i = _boards.Count - 1; i >= 0; i--) RemoveBoardAt(i, remember: true);
         }

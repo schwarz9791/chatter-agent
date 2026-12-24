@@ -17,6 +17,18 @@ namespace ChatterMascot.Tests
 
         private static Ray RayTo(Vector3 target) => new Ray(Head, (target - Head).normalized);
 
+        // ── DefaultDisplayLongSide ──────────────────────────────────
+
+        [TestCase(1872, 1216, 1.337f)]
+        [TestCase(3472, 1952, 2.48f)]
+        [TestCase(1952, 3472, 2.48f)]
+        [TestCase(8000, 100, XrBoardRules.MaxLongSide)]
+        [TestCase(0, 0, XrBoardRules.MinLongSide)]
+        public void DisplayBoardGrowsWithTheDisplay(int width, int height, float expected)
+        {
+            Assert.That(XrBoardRules.DefaultDisplayLongSide(new Vector2Int(width, height)), Is.EqualTo(expected).Within(0.001f));
+        }
+
         // ── InitialPose ──────────────────────────────────
 
         [Test]

@@ -15,11 +15,11 @@ pub const LEAVE: u8 = 8;
 pub const KEY: u8 = 9;
 /// ChatterAgent → クライアント。映像ごとに、その共有が終わっても接続は残るときに送る（本文は `{"stream":N}`）。
 pub const VIDEO_END: u8 = 10;
-/// ChatterAgent → クライアント。共有できるウインドウの一覧（または許可が無いこと）。
+/// ChatterAgent → クライアント。共有できるウインドウとディスプレイの一覧（または許可が無いこと）。
 pub const WINDOWS: u8 = 11;
 /// クライアント → ChatterAgent。一覧を求める・求めるのをやめる。
 pub const LIST_REQUEST: u8 = 12;
-/// クライアント → ChatterAgent。指したウインドウの共有を始める。
+/// クライアント → ChatterAgent。指したウインドウかディスプレイの共有を始める。
 pub const SHARE_WINDOW: u8 = 13;
 /// クライアント → ChatterAgent。共有をやめる。本文が空なら全部、`{"stream":N}` ならその共有だけ。
 pub const STOP_SHARE: u8 = 14;
@@ -39,7 +39,7 @@ pub const MAX_INCOMING_BODY: usize = 64 * 1024;
 /// 種別 16 で受け付けるウインドウの大きさ（ポイント）の上限。
 pub const MAX_WINDOW_POINTS: (f64, f64) = (3200.0, 2130.0);
 
-/// 出力の画素数の上限。これを超える画面は縦横比を保って縮める。ウインドウは `fit_window` がこれより広く取ることがある。
+/// これを超える映像は縦横比を保って縮める。ただし `fit_size` は、広いものをこれより広く取ることがある。
 pub const MAX_PIXELS: u64 = 1920 * 1200;
 /// 出力の一辺の上限。これを超えると、H.264 のエンコードがハードウェアから外れる。
 const MAX_SIDE: f64 = 4096.0;
@@ -173,24 +173,16 @@ pub fn parse_view(body: &[u8]) -> Option<(u32, View)> {
     Some((stream_of(&v)?, view))
 }
 
-/// 拡大はせず、`MAX_PIXELS` 以下になるまで縦横比を保って縮める。寸法は 16 の倍数（切り下げ）で最小 16。
+/// 大きさ `w`×`h`（ポイント）の内容を、倍率 `scale` の画面から取るときの映像の大きさ。
+/// 拡大はせず、縦横比を保って縮める。広い板は一部だけが視界に入るので、全体の画素数で抑えると、見ている所の
+/// 文字が潰れる。1 ポイントあたり 1 画素を下回るまでは縮めない（種別 16 で頼める最大の大きさまで）。
+/// 寸法は 16 の倍数（切り下げ）で最小 16。
 /// ★ H.264 のマクロブロックに満たない寸法では、デコーダーが詰め物ごと出す。切り落としを効かせない受け手
 ///   （XR の板）は詰め物まで映し、右と下に緑の線が出る。縦横比が合わない分は、取得が黒い余白にする。
-pub fn fit_size(w: f64, h: f64) -> (u32, u32) {
-    fit(w, h, MAX_PIXELS as f64)
-}
-
-/// 大きさ `w`×`h`（ポイント）のウインドウを、倍率 `scale` の画面から取るときの映像の大きさ。
-/// 広い板は一部だけが視界に入るので、全体の画素数で抑えると、見ている所の文字が潰れる。
-/// 1 ポイントあたり 1 画素を下回るまでは縮めない（種別 16 で頼める最大の大きさまで）。
-pub fn fit_window(w: f64, h: f64, scale: f64) -> (u32, u32) {
+pub fn fit_size(w: f64, h: f64, scale: f64) -> (u32, u32) {
     let points = (w * h).min(MAX_WINDOW_POINTS.0 * MAX_WINDOW_POINTS.1);
-    fit(w * scale, h * scale, points.max(MAX_PIXELS as f64))
-}
-
-fn fit(w: f64, h: f64, max_pixels: f64) -> (u32, u32) {
-    let (w, h) = (w.max(1.0), h.max(1.0));
-    let s = (max_pixels / (w * h))
+    let (w, h) = ((w * scale).max(1.0), (h * scale).max(1.0));
+    let s = (points.max(MAX_PIXELS as f64) / (w * h))
         .sqrt()
         .min(MAX_SIDE / w)
         .min(MAX_SIDE / h)
@@ -254,9 +246,16 @@ pub fn parse_stop_share(body: &[u8]) -> Option<StopShare> {
     stream_of(&v).map(StopShare::One)
 }
 
-/// 種別 13 の本文から共有するウインドウの ID を取り出す。`windows`（配列）があればそちらを採り、`window` は見ない。
+/// 種別 13 で端末が共有を求めた対象。
+#[derive(Debug, PartialEq)]
+pub enum ShareRequest {
+    Windows(Vec<u32>),
+    Display(u32),
+}
+
+/// 種別 13 の本文。キーは `windows`・`window`・`display` の順で、最初にあるものだけを見る。
 /// 型の違うもの・空の配列は本文ごと捨てる。
-pub fn parse_share_windows(body: &[u8]) -> Option<Vec<u32>> {
+pub fn parse_share(body: &[u8]) -> Option<ShareRequest> {
     let v: serde_json::Value = serde_json::from_slice(body).ok()?;
     let id = |v: &serde_json::Value| u32::try_from(v.as_u64()?).ok();
     if let Some(list) = v.get("windows") {
@@ -265,9 +264,12 @@ pub fn parse_share_windows(body: &[u8]) -> Option<Vec<u32>> {
             .iter()
             .map(id)
             .collect::<Option<Vec<_>>>()?;
-        return (!ids.is_empty()).then_some(ids);
+        return (!ids.is_empty()).then_some(ShareRequest::Windows(ids));
     }
-    Some(vec![id(v.get("window")?)?])
+    if let Some(window) = v.get("window") {
+        return Some(ShareRequest::Windows(vec![id(window)?]));
+    }
+    Some(ShareRequest::Display(id(v.get("display")?)?))
 }
 
 /// hello の `window`。ウインドウの共有のときだけ付く。
@@ -542,11 +544,11 @@ mod tests {
 
     #[test]
     fn fit_size_never_upscales_and_keeps_limits() {
-        assert_eq!(fit_size(1280.0, 720.0), (1280, 720));
-        assert_eq!(fit_size(1281.0, 721.0), (1280, 720));
-        assert_eq!(fit_size(1800.0, 1068.0), (1792, 1056));
-        assert_eq!(fit_size(1.0, 1.0), (16, 16));
-        assert_eq!(fit_size(0.0, -1.0), (16, 16));
+        assert_eq!(fit_size(1280.0, 720.0, 1.0), (1280, 720));
+        assert_eq!(fit_size(1281.0, 721.0, 1.0), (1280, 720));
+        assert_eq!(fit_size(1800.0, 1068.0, 1.0), (1792, 1056));
+        assert_eq!(fit_size(1.0, 1.0, 1.0), (16, 16));
+        assert_eq!(fit_size(0.0, -1.0, 1.0), (16, 16));
         for (w, h) in [
             (3840.0, 4260.0),
             (7680.0, 4320.0),
@@ -554,8 +556,11 @@ mod tests {
             (3456.0, 2234.0),
             (100_000.0, 10.0),
         ] {
-            let (a, b) = fit_size(w, h);
-            assert!(a as u64 * b as u64 <= MAX_PIXELS, "{w}x{h}");
+            let (a, b) = fit_size(w, h, 1.0);
+            assert!(
+                f64::from(a) * f64::from(b) <= MAX_WINDOW_POINTS.0 * MAX_WINDOW_POINTS.1,
+                "{w}x{h}"
+            );
             assert!(a % 16 == 0 && b % 16 == 0 && a >= 16 && b >= 16, "{w}x{h}");
             assert!(a <= 4096 && b <= 4096, "{w}x{h}");
             let ratio = (w / h) / (a as f64 / b as f64);
@@ -566,19 +571,19 @@ mod tests {
     }
 
     #[test]
-    fn fit_window_keeps_a_pixel_per_point() {
+    fn fit_size_keeps_a_pixel_per_point() {
         // 上限に収まるウインドウは、倍率のとおりに取る
-        assert_eq!(fit_window(960.0, 600.0, 2.0), (1920, 1200));
+        assert_eq!(fit_size(960.0, 600.0, 2.0), (1920, 1200));
         // 2 倍で上限を超えたら、上限まで縮める
-        assert_eq!(fit_window(1280.0, 800.0, 2.0), (1920, 1200));
+        assert_eq!(fit_size(1280.0, 800.0, 2.0), (1920, 1200));
         // 広いウインドウは、上限を超えても 1 ポイントあたり 1 画素を残す
-        assert_eq!(fit_window(3200.0, 1792.0, 1.0), (3200, 1792));
-        assert_eq!(fit_window(3200.0, 2128.0, 1.0), (3200, 2128));
-        assert_eq!(fit_window(2000.0, 1296.0, 2.0), (2000, 1296));
+        assert_eq!(fit_size(3200.0, 1792.0, 1.0), (3200, 1792));
+        assert_eq!(fit_size(3200.0, 2128.0, 1.0), (3200, 2128));
+        assert_eq!(fit_size(2000.0, 1296.0, 2.0), (2000, 1296));
         // 種別 16 で頼める大きさより広いものと、一辺が長すぎるものは縮める
-        let (a, b) = fit_window(3840.0, 2160.0, 1.0);
+        let (a, b) = fit_size(3840.0, 2160.0, 1.0);
         assert!(f64::from(a) * f64::from(b) <= MAX_WINDOW_POINTS.0 * MAX_WINDOW_POINTS.1);
-        assert_eq!(fit_window(5120.0, 1280.0, 1.0), (4096, 1024));
+        assert_eq!(fit_size(5120.0, 1280.0, 1.0), (4096, 1024));
     }
 
     #[test]
@@ -806,17 +811,21 @@ mod tests {
 
     #[test]
     fn share_windows_accepts_one_or_many() {
-        let p = |s: &str| parse_share_windows(s.as_bytes());
-        assert_eq!(p(r#"{"window":7}"#), Some(vec![7]));
-        assert_eq!(p(r#"{"windows":[3,1,2]}"#), Some(vec![3, 1, 2]));
+        use ShareRequest::Windows;
+        let p = |s: &str| parse_share(s.as_bytes());
+        assert_eq!(p(r#"{"window":7}"#), Some(Windows(vec![7])));
+        assert_eq!(p(r#"{"windows":[3,1,2]}"#), Some(Windows(vec![3, 1, 2])));
         // 両方あれば `windows` を採る
-        assert_eq!(p(r#"{"window":7,"windows":[1,2]}"#), Some(vec![1, 2]));
+        assert_eq!(
+            p(r#"{"window":7,"windows":[1,2]}"#),
+            Some(Windows(vec![1, 2]))
+        );
         assert_eq!(p(r#"{"window":7,"windows":[]}"#), None);
     }
 
     #[test]
     fn share_windows_rejects_wrong_types() {
-        let p = |s: &str| parse_share_windows(s.as_bytes());
+        let p = |s: &str| parse_share(s.as_bytes());
         assert_eq!(p(r#"{"windows":[]}"#), None);
         assert_eq!(p(r#"{"windows":5}"#), None);
         assert_eq!(p(r#"{"windows":[1,"2"]}"#), None);
@@ -827,6 +836,19 @@ mod tests {
         assert_eq!(p(r#"{"window":4294967296}"#), None);
         assert_eq!(p("{}"), None);
         assert_eq!(p("not json"), None);
+    }
+
+    #[test]
+    fn share_display_comes_after_the_window_keys() {
+        let p = |s: &str| parse_share(s.as_bytes());
+        assert_eq!(p(r#"{"display":5}"#), Some(ShareRequest::Display(5)));
+        assert_eq!(
+            p(r#"{"display":5,"window":7}"#),
+            Some(ShareRequest::Windows(vec![7]))
+        );
+        assert_eq!(p(r#"{"display":5,"windows":[]}"#), None);
+        assert_eq!(p(r#"{"display":5,"window":"7"}"#), None);
+        assert_eq!(p(r#"{"display":"5"}"#), None);
     }
 
     #[test]

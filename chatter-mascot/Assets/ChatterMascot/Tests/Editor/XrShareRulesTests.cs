@@ -55,6 +55,46 @@ namespace ChatterMascot.Tests
             Assert.That(list.apps[2].windows, Is.Empty);
         }
 
+        [Test]
+        public void ParsesDisplaysAndPutsThemFirst()
+        {
+            var list = XrShareRules.Parse(
+                "{\"apps\":[{\"name\":\"A\"}],\"displays\":[{\"id\":1,\"name\":\"LG\",\"shared\":true},{\"id\":2}]}");
+            var apps = XrShareRules.WithDisplays(list, "Display");
+
+            Assert.That(apps.Length, Is.EqualTo(2));
+            Assert.That(apps[0].isDisplays, Is.True);
+            Assert.That(apps[0].name, Is.EqualTo("Display"));
+            Assert.That(apps[0].windows[0].title, Is.EqualTo("LG"));
+            Assert.That(apps[0].windows[0].shared, Is.True);
+            Assert.That(apps[0].windows[1].id, Is.EqualTo(2L));
+            Assert.That(apps[0].windows[1].title, Is.EqualTo(""));
+            Assert.That(apps[0].windows[1].shared, Is.False);
+            Assert.That(apps[1].name, Is.EqualTo("A"));
+            Assert.That(apps[1].isDisplays, Is.False);
+            Assert.That(XrShareRules.SharingDisplay(list), Is.True);
+        }
+
+        [Test]
+        public void NoDisplaysFromAnOlderHost()
+        {
+            var list = XrShareRules.Parse("{\"apps\":[{\"name\":\"A\"}]}");
+
+            Assert.That(list.displays, Is.Empty);
+            Assert.That(XrShareRules.WithDisplays(list, "Display"), Is.SameAs(list.apps));
+            Assert.That(XrShareRules.SharingDisplay(list), Is.False);
+            Assert.That(XrShareRules.SharingDisplay(null), Is.False);
+        }
+
+        [Test]
+        public void RestorableIgnoresDisplays()
+        {
+            var list = XrShareRules.Parse("{\"displays\":[{\"id\":1,\"name\":\"LG\"}]}");
+            XrShareRules.WithDisplays(list, "A");
+
+            Assert.That(XrShareRules.Restorable(Snapshot("A", 1), list), Is.Empty);
+        }
+
         [TestCase(5, 5, 0f, XrShareRules.OpenOutcome.Waiting)]
         [TestCase(5, 5, 20f, XrShareRules.OpenOutcome.TimedOut)]
         [TestCase(5, 6, 1f, XrShareRules.OpenOutcome.Started)]

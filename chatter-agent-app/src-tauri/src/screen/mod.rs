@@ -38,7 +38,7 @@ use crate::{text, update_settings, ScreenAudio, ScreenPeer, Settings};
 use capture::Capture;
 use control::{Control, Rect, Target};
 use tls::{Decision, Reader, Writer};
-use wire::{Frame, FrameReader, Outgoing, SendQueue, StopShare};
+use wire::{Frame, FrameReader, Outgoing, SendQueue, ShareRequest, StopShare};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -51,7 +51,7 @@ const MIC_POLL: Duration = Duration::from_secs(1);
 /// 待機中に、server の host / port の変化を拾い直す間隔。
 const STANDBY_POLL: Duration = Duration::from_secs(5);
 /// 視聴者が切れてから共有を続ける猶予。端末はアプリを離れたのか終了したのかを伝えられない。
-const VIEWER_GRACE: Duration = Duration::from_secs(180);
+const VIEWER_GRACE: Duration = Duration::from_secs(60);
 /// 詰まりをカーネルに隠さず、送信待ちの上限で受けるための小さな送信バッファ。
 const SEND_BUFFER: libc::c_int = 256 * 1024;
 
@@ -98,6 +98,8 @@ enum Origin {
     Menu,
     /// 端末から。`seq` はその要求の番号、`window` は共有するウインドウ。
     Device { seq: u64, window: u32 },
+    /// 端末から選んだディスプレイ。`seq` はその要求の番号。
+    DeviceDisplay { seq: u64, display: u32 },
     /// macOS の共有の項目から足されたウインドウ。`parent` は知らせを受けた共有の番号で、
     /// それが消えていれば（全部やめた後など）置かない。
     Picker { window: u32, parent: u32 },
@@ -111,6 +113,42 @@ enum Refused {
     Superseded,
     Full,
     AlreadyShared,
+}
+
+/// 共有の種類。ウインドウの共有とディスプレイの共有は併存しない。
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Window,
+    Display,
+    /// ピッカーで対象を選んでいる最中や、対象が分からないもの。どちらとも併存する。
+    Undecided,
+}
+
+impl Kind {
+    fn of(window_id: Option<u32>, target: Target) -> Kind {
+        match target {
+            _ if window_id.is_some() => Kind::Window,
+            Target::Window { .. } => Kind::Window,
+            Target::Display(_) => Kind::Display,
+            Target::Unknown => Kind::Undecided,
+        }
+    }
+
+    fn excludes(self, other: Kind) -> bool {
+        matches!(
+            (self, other),
+            (Kind::Window, Kind::Display) | (Kind::Display, Kind::Window)
+        )
+    }
+}
+
+/// `kind` と併存できない共有を外して返す。
+fn take_excluded(shares: &mut Vec<Share>, kind: Kind) -> Vec<Share> {
+    let (excluded, kept) = std::mem::take(shares)
+        .into_iter()
+        .partition(|s| kind.excludes(s.kind()));
+    *shares = kept;
+    excluded
 }
 
 /// 取得とエンコード。映像の番号は共有ごとに 1 つで、共有が続く間（ピッカーの選び直しを含む）変わらない。
@@ -133,6 +171,10 @@ struct Share {
 }
 
 impl Share {
+    fn kind(&self) -> Kind {
+        Kind::of(self.window_id, self.target)
+    }
+
     /// パネルを一時的な板として出す拠り所になるか。ディスプレイの共有はパネルを映すので、窓の共有だけ。
     fn anchors_panel(&self) -> bool {
         !self.transient && matches!(self.target, Target::Window { .. })
@@ -140,7 +182,7 @@ impl Share {
 
     /// メニューから始めて、対象を選んでいる最中か。
     fn picking(&self) -> bool {
-        self.size.is_none() && self.window_id.is_none()
+        self.size.is_none() && self.window_id.is_none() && self.target == Target::Unknown
     }
 }
 
@@ -442,9 +484,11 @@ impl Hub {
     }
 
     /// 共有の記録を置く。端末からのときは、その後に別の要求が来ていたり、上限に達していたり、
-    /// 同じウインドウを既に共有していたりすれば置かない。判断は鍵の中で行う。
-    fn install_share(&self, capture: &Arc<Capture>, origin: Origin) -> Result<(), Refused> {
+    /// 同じウインドウやディスプレイを既に共有していたりすれば置かない。判断は鍵の中で行う。
+    /// 置いたときは、併存できない共有を外して返す。呼び出し側は、取得を始める前に `finish_excluded` へ渡す。
+    fn install_share(&self, capture: &Arc<Capture>, origin: Origin) -> Result<Vec<Share>, Refused> {
         let mut shares = lock(&self.shares);
+        let mut target = Target::Unknown;
         let window_id = match origin {
             Origin::Menu => {
                 if !shares.is_empty() {
@@ -457,6 +501,13 @@ impl Hub {
                     return Err(Refused::Superseded);
                 }
                 Some(window)
+            }
+            Origin::DeviceDisplay { seq, display } => {
+                if self.share_seq.load(Ordering::SeqCst) != seq {
+                    return Err(Refused::Superseded);
+                }
+                target = Target::Display(display);
+                None
             }
             Origin::Picker { window, parent } => {
                 if !shares.iter().any(|s| s.stream == parent) {
@@ -475,14 +526,22 @@ impl Hub {
             }
         };
         let transient = matches!(origin, Origin::Panel { .. });
-        if let Some(window) = window_id {
-            if !transient && shares.iter().filter(|s| !s.transient).count() >= MAX_SHARES {
-                return Err(Refused::Full);
-            }
-            if shares.iter().any(|s| s.window_id == Some(window)) {
-                return Err(Refused::AlreadyShared);
-            }
+        let kind = Kind::of(window_id, target);
+        // 上限は、併存できない共有を閉じた後に残る数で数える
+        let remaining = shares
+            .iter()
+            .filter(|s| !s.transient && !kind.excludes(s.kind()))
+            .count();
+        if !transient && remaining >= MAX_SHARES {
+            return Err(Refused::Full);
         }
+        if shares.iter().any(|s| {
+            (window_id.is_some() && s.window_id == window_id)
+                || (target != Target::Unknown && s.target == target)
+        }) {
+            return Err(Refused::AlreadyShared);
+        }
+        let excluded = take_excluded(&mut shares, kind);
         self.encode_failure_logged.store(false, Ordering::SeqCst);
         self.control_unknown_logged.store(false, Ordering::SeqCst);
         self.control_denied_logged.store(false, Ordering::SeqCst);
@@ -494,13 +553,40 @@ impl Hub {
             capture: capture.clone(),
             size: None,
             shared: mic::Shared::Display,
-            target: Target::Unknown,
+            target,
             window: None,
             original: None,
             held: None,
             transient,
         });
-        Ok(())
+        Ok(excluded)
+    }
+
+    /// 併存できずに外した共有を止める。★ どの鍵も持たずに呼ぶこと。
+    fn finish_excluded(self: &Arc<Self>, excluded: Vec<Share>) {
+        let Some(first) = excluded.first() else {
+            return;
+        };
+        let reason = match first.kind() {
+            Kind::Display => "Display shares closed because a window share started",
+            _ => "Window shares closed because a display share started",
+        };
+        let streams: Vec<u32> = excluded.iter().map(|s| s.stream).collect();
+        self.log(&format!("{reason}: streams {streams:?}"));
+        self.finish_stop(excluded);
+        // 新しい共有の映像が始まるまで、端末は映像が無く、キーの解放を送ってこない
+        self.control_end("shares replaced");
+    }
+
+    /// 共有しているディスプレイの ID。
+    fn shared_displays(&self) -> HashSet<u32> {
+        lock(&self.shares)
+            .iter()
+            .filter_map(|s| match s.target {
+                Target::Display(id) => Some(id),
+                _ => None,
+            })
+            .collect()
     }
 
     /// 共有しているウインドウの ID。
@@ -555,7 +641,13 @@ impl Hub {
     /// 送る一覧。許可が無ければ `denied`。取れなかったときは `None`。
     fn windows_body(&self) -> Option<(String, windows::Listed)> {
         if windows::permitted() {
-            return windows::snapshot_json(&self.shared_windows());
+            // 画面はメインスレッドで取るので、鍵を持たないうちに済ませる
+            let screens = sizing::screen_names(&self.app);
+            return windows::snapshot_json(
+                &self.shared_windows(),
+                screens,
+                &self.shared_displays(),
+            );
         }
         if !self.windows_denied_logged.swap(true, Ordering::SeqCst) {
             self.log("Window list was not sent: Screen Recording access is not allowed");
@@ -579,15 +671,22 @@ impl Hub {
         Some((windows::DENIED_JSON.into(), Default::default()))
     }
 
-    /// 端末が選んだウインドウの共有を、新しい番号で足す。複数あれば配列の順に足す。
-    fn share_window(self: &Arc<Self>, generation: u64, body: &[u8]) {
-        let Some(ids) = wire::parse_share_windows(body) else {
+    /// 端末が選んだウインドウやディスプレイの共有を、新しい番号で足す。ウインドウが複数あれば配列の順に足す。
+    fn share_request(self: &Arc<Self>, generation: u64, body: &[u8]) {
+        let Some(request) = wire::parse_share(body) else {
             return;
         };
         if !self.is_viewer(generation) {
             return;
         }
         let seq = self.share_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        match request {
+            ShareRequest::Windows(ids) => self.share_windows(generation, seq, ids),
+            ShareRequest::Display(id) => self.share_display(generation, seq, id),
+        }
+    }
+
+    fn share_windows(self: &Arc<Self>, generation: u64, seq: u64, ids: Vec<u32>) {
         let (ids, dropped) = {
             let listed = lock(&self.listed);
             let kept: Vec<u32> = if listed.0 == generation {
@@ -617,6 +716,63 @@ impl Hub {
                 hub.start_window_share(id, seq);
             }
         });
+    }
+
+    fn share_display(self: &Arc<Self>, generation: u64, seq: u64, id: u32) {
+        let listed = {
+            let listed = lock(&self.listed);
+            listed.0 == generation && listed.1.displays.contains(&id)
+        };
+        if !listed {
+            self.log("Display share requested by the device was ignored: the display is not in the last list sent");
+            return;
+        }
+        let hub = self.clone();
+        thread::spawn(move || hub.start_display_share(id, seq));
+    }
+
+    fn start_display_share(self: &Arc<Self>, id: u32, seq: u64) {
+        if !windows::permitted() {
+            self.log("Display share requested by the device was ignored: Screen Recording access is not allowed");
+            return;
+        }
+        let began = Instant::now();
+        let Some(content) = windows::shareable() else {
+            self.log(
+                "Display share requested by the device was ignored: cannot list shareable content",
+            );
+            return;
+        };
+        let listed = began.elapsed();
+        // 今ある共有を閉じる前に、取得の材料を揃える
+        let Some(filter) = windows::display_filter(&content, id) else {
+            self.log(
+                "Display share requested by the device was ignored: the display no longer exists",
+            );
+            return;
+        };
+        let capture = Arc::new(Capture::new(self.app.clone(), self.clone()));
+        match self.install_share(&capture, Origin::DeviceDisplay { seq, display: id }) {
+            Ok(excluded) => {
+                self.finish_excluded(excluded);
+                self.changed();
+                capture.start_with(&filter, Target::Display(id));
+                self.log(&format!(
+                    "Display share requested by the device started: display {id} (shareable content {} ms, total {} ms)",
+                    listed.as_millis(),
+                    began.elapsed().as_millis()
+                ));
+            }
+            Err(Refused::Superseded) => {}
+            Err(Refused::Full) => {
+                self.log(
+                    "Display share requested by the device was ignored: the share limit is reached",
+                );
+            }
+            Err(Refused::AlreadyShared) => {
+                self.log("Display share requested by the device was ignored: the display is already shared");
+            }
+        }
     }
 
     /// 端末が選んだアプリを開き、共有できるウインドウが出たらその共有を始める。
@@ -730,7 +886,8 @@ impl Hub {
         origin: Origin,
     ) -> Result<(), Refused> {
         let capture = Arc::new(Capture::new(self.app.clone(), self.clone()));
-        self.install_share(&capture, origin)?;
+        let excluded = self.install_share(&capture, origin)?;
+        self.finish_excluded(excluded);
         self.changed();
         let target = window_target(window);
         // 最小化されている間は映らない
@@ -1376,9 +1533,9 @@ impl Hub {
         window: Option<wire::WindowInfo>,
     ) -> bool {
         let stream;
-        {
+        let excluded = {
             let _sizing = lock(&self.sizing);
-            let old = {
+            let (old, excluded) = {
                 let mut guard = lock(&self.shares);
                 let Some(share) = guard.iter_mut().find(|s| s.capture.owns(owner)) else {
                     return false;
@@ -1403,13 +1560,17 @@ impl Hub {
                     }
                     w
                 });
-                old
+                let kind = share.kind();
+                (old, take_excluded(&mut guard, kind))
             };
             // 選び直しで対象が替わったら、前のウインドウを戻す
             if let Some((target, rect)) = old {
                 restore_frame(target, rect);
             }
-        }
+            excluded
+        };
+        // 前の番号の映像の終わりを、新しい hello より先に届ける
+        self.finish_excluded(excluded);
         if target == Target::Unknown && !self.control_unknown_logged.swap(true, Ordering::SeqCst) {
             self.log("Input from the device is unavailable: cannot identify the shared display or window");
         }
@@ -1860,7 +2021,7 @@ impl Hub {
                             hub.control_input(generation, kind, body)
                         }
                         wire::LIST_REQUEST => hub.windows_request(generation, body),
-                        wire::SHARE_WINDOW => hub.share_window(generation, body),
+                        wire::SHARE_WINDOW => hub.share_request(generation, body),
                         wire::STOP_SHARE => hub.stop_share_request(generation, body),
                         wire::OPEN_APP => hub.open_app(generation, body),
                         wire::WINDOW_SIZE => hub.window_size_request(generation, body),
@@ -2046,5 +2207,27 @@ pub fn audio_permission() -> Option<bool> {
         audio::Access::Allowed => Some(true),
         audio::Access::Denied => Some(false),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_window_and_display_shares_exclude_each_other() {
+        let window = Target::Window { id: 1, pid: 2 };
+        // 取得が始まる前のウインドウの共有は、番号だけを持つ
+        assert_eq!(Kind::of(Some(1), Target::Unknown), Kind::Window);
+        assert_eq!(Kind::of(None, window), Kind::Window);
+        assert_eq!(Kind::of(None, Target::Display(1)), Kind::Display);
+        assert_eq!(Kind::of(None, Target::Unknown), Kind::Undecided);
+        let all = [Kind::Window, Kind::Display, Kind::Undecided];
+        for a in all {
+            for b in all {
+                let expected = a != b && a != Kind::Undecided && b != Kind::Undecided;
+                assert_eq!(a.excludes(b), expected, "{a:?} {b:?}");
+            }
+        }
     }
 }

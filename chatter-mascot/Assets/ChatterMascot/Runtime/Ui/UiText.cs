@@ -120,6 +120,7 @@ namespace ChatterMascot.Ui
 
         // ── XR: 共有するウインドウを選ぶ ──────────────────────────────────
         public abstract string XrShareHeading { get; }
+        public abstract string XrShareDisplay { get; }
         public abstract string XrShareResume(int count);
         public abstract string XrShareBack { get; }
         public abstract string XrShareLoading { get; }

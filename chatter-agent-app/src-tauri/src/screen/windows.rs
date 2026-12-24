@@ -1,4 +1,4 @@
-//! 端末へ渡す「共有できるアプリとウインドウ」の一覧。
+//! 端末へ渡す「共有できるアプリ・ウインドウ・ディスプレイ」の一覧。
 //!
 //! 絞り込み・グループ化・JSON は純粋な関数に分け、ScreenCaptureKit と AppKit に触る部分を薄く保つ。
 
@@ -21,11 +21,12 @@ use objc2_core_foundation::{
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGPreflightScreenCaptureAccess;
-use objc2_foundation::{NSDictionary, NSError, NSObjectProtocol as _, NSString, NSURL};
+use objc2_foundation::{NSArray, NSDictionary, NSError, NSObjectProtocol as _, NSString, NSURL};
 use objc2_screen_capture_kit::{SCContentFilter, SCShareableContent, SCWindow};
 use serde_json::json;
 
 use super::capture::Unsync;
+use super::control::Rect;
 use crate::server::lock;
 
 /// 一覧の変化を見直す間隔。
@@ -88,6 +89,7 @@ pub struct Listed {
     /// アプリ ID と、開くときの URL。
     pub apps: HashMap<String, Option<String>>,
     pub windows: HashSet<u32>,
+    pub displays: HashSet<u32>,
 }
 
 const FINDER: &str = "com.apple.finder";
@@ -169,10 +171,34 @@ pub fn group(
     out
 }
 
-/// `shared` は、いま共有しているウインドウの ID。
+/// ディスプレイを左から（同じ位置なら上から）並べ、同じ名前のものは並び順の番号で区別する。
+/// 枠は Cocoa の座標（y が上向き）。
+pub fn label_displays(mut displays: Vec<(u32, String, Rect)>) -> Vec<(u32, String)> {
+    displays.sort_by(|(_, _, a), (_, _, b)| a.x.total_cmp(&b.x).then(b.y.total_cmp(&a.y)));
+    let mut total: HashMap<&str, usize> = HashMap::new();
+    for (_, name, _) in &displays {
+        *total.entry(name).or_default() += 1;
+    }
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    displays
+        .iter()
+        .map(|(id, name, _)| {
+            if total[name.as_str()] < 2 {
+                return (*id, name.clone());
+            }
+            let n = seen.entry(name).or_default();
+            *n += 1;
+            (*id, format!("{name} ({n})"))
+        })
+        .collect()
+}
+
+/// `shared` は、いま共有しているウインドウの ID。`shared_displays` はディスプレイの ID。
 pub fn list_json(
     groups: &[AppGroup],
     shared: &HashSet<u32>,
+    displays: &[(u32, String)],
+    shared_displays: &HashSet<u32>,
     icon: impl Fn(&str) -> String,
 ) -> String {
     let apps: Vec<_> = groups
@@ -186,7 +212,11 @@ pub fn list_json(
             })
         })
         .collect();
-    json!({ "apps": apps }).to_string()
+    let displays: Vec<_> = displays
+        .iter()
+        .map(|(id, name)| json!({"id": id, "name": name, "shared": shared_displays.contains(id)}))
+        .collect();
+    json!({ "apps": apps, "displays": displays }).to_string()
 }
 
 /// `com.apple.dock` の `persistent-apps` から、バンドル ID を持つものだけを並び順のまま取る。
@@ -246,6 +276,20 @@ pub fn find_window(content: &SCShareableContent, id: u32) -> Option<Retained<SCW
     unsafe { content.windows() }
         .iter()
         .find(|w| unsafe { w.windowID() } == id)
+}
+
+/// ディスプレイ全体（メニューバー・Dock・デスクトップを含む）のフィルター。ディスプレイが無ければ `None`。
+pub fn display_filter(content: &SCShareableContent, id: u32) -> Option<Retained<SCContentFilter>> {
+    let display = unsafe { content.displays() }
+        .iter()
+        .find(|d| unsafe { d.displayID() } == id)?;
+    Some(unsafe {
+        SCContentFilter::initWithDisplay_excludingWindows(
+            SCContentFilter::alloc(),
+            &display,
+            &NSArray::new(),
+        )
+    })
 }
 
 /// フィルターに含まれるウインドウ。`includedWindows` は macOS 15.2 以上で、無ければ空。
@@ -347,9 +391,24 @@ fn dock_entries() -> Vec<DockEntry> {
         .collect()
 }
 
-/// 許可があるときの一覧の JSON と、送った一覧のアプリ。取れなければ `None`。
-pub fn snapshot_json(shared: &HashSet<u32>) -> Option<(String, Listed)> {
+/// 許可があるときの一覧の JSON と、送った一覧のアプリとディスプレイ。取れなければ `None`。
+/// `screens` は `sizing::screen_names` の結果。
+pub fn snapshot_json(
+    shared: &HashSet<u32>,
+    screens: Vec<(u32, String, Rect)>,
+    shared_displays: &HashSet<u32>,
+) -> Option<(String, Listed)> {
     let content = shareable()?;
+    let capturable: HashSet<u32> = unsafe { content.displays() }
+        .iter()
+        .map(|d| unsafe { d.displayID() })
+        .collect();
+    let displays = label_displays(
+        screens
+            .into_iter()
+            .filter(|(id, _, _)| capturable.contains(id))
+            .collect(),
+    );
     autoreleasepool(|_| {
         let running = apps();
         let infos: Vec<AppInfo> = running
@@ -404,10 +463,11 @@ pub fn snapshot_json(shared: &HashSet<u32>) -> Option<(String, Listed)> {
                 image.and_then(|i| icon_png_base64(&i)).unwrap_or_default()
             });
         }
-        let json = list_json(&groups, shared, |key| {
+        let json = list_json(&groups, shared, &displays, shared_displays, |key| {
             cache.get(key).cloned().unwrap_or_default()
         });
         let listed = Listed {
+            displays: displays.iter().map(|(id, _)| *id).collect(),
             windows: groups
                 .iter()
                 .flat_map(|g| g.windows.iter().map(|(id, _)| *id))
@@ -671,8 +731,14 @@ mod tests {
             &HashSet::new(),
             0,
         );
-        let v: serde_json::Value =
-            serde_json::from_str(&list_json(&g, &HashSet::new(), |_| String::new())).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&list_json(
+            &g,
+            &HashSet::new(),
+            &[],
+            &HashSet::new(),
+            |_| String::new(),
+        ))
+        .unwrap();
         assert_eq!(
             v["apps"][1],
             serde_json::json!({"app":"a","name":"A","icon":"","windows":[{"id":7,"title":"","shared":false}]})
@@ -688,8 +754,14 @@ mod tests {
             &HashSet::new(),
             0,
         );
-        let v: serde_json::Value =
-            serde_json::from_str(&list_json(&g, &HashSet::from([8]), |_| String::new())).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&list_json(
+            &g,
+            &HashSet::from([8]),
+            &[],
+            &HashSet::new(),
+            |_| String::new(),
+        ))
+        .unwrap();
         let flags: Vec<_> = v["apps"][1]["windows"]
             .as_array()
             .unwrap()
@@ -720,5 +792,47 @@ mod tests {
     fn denied_is_valid_json() {
         let v: serde_json::Value = serde_json::from_str(DENIED_JSON).unwrap();
         assert_eq!(v["denied"], true);
+    }
+
+    #[test]
+    fn displays_are_ordered_and_only_duplicate_names_are_numbered() {
+        let at = |x, y| Rect {
+            x,
+            y,
+            w: 100.0,
+            h: 100.0,
+        };
+        let got = label_displays(vec![
+            (1, "LG".into(), at(100.0, 0.0)),
+            (2, "Built-in".into(), at(0.0, 0.0)),
+            (3, "LG".into(), at(100.0, 100.0)),
+        ]);
+        assert_eq!(
+            got,
+            [
+                (2, "Built-in".to_string()),
+                (3, "LG (1)".to_string()),
+                (1, "LG (2)".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn list_always_carries_displays() {
+        let parse = |displays: &[(u32, String)]| -> serde_json::Value {
+            serde_json::from_str(&list_json(
+                &[],
+                &HashSet::new(),
+                displays,
+                &HashSet::from([2]),
+                |_| String::new(),
+            ))
+            .unwrap()
+        };
+        assert_eq!(parse(&[])["displays"], json!([]));
+        assert_eq!(
+            parse(&[(2, "A".into())])["displays"],
+            json!([{"id": 2, "name": "A", "shared": true}])
+        );
     }
 }

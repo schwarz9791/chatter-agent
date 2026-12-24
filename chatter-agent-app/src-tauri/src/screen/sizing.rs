@@ -7,7 +7,7 @@ use std::time::Duration;
 use objc2::rc::autoreleasepool;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSRunningApplication, NSScreen};
-use objc2_foundation::NSRect;
+use objc2_foundation::{NSNumber, NSRect, NSString};
 use tauri::AppHandle;
 
 use super::control::{Rect, Target};
@@ -31,7 +31,7 @@ const PIXEL_STEP: f64 = 16.0;
 /// 映像の寸法が `PIXEL_STEP` の倍数になるよう、画面 `area` に置くウインドウの大きさ（ポイント）を丸める。
 /// 収まっていた大きさを、丸めで画面からあふれさせない。
 fn snap(size: (f64, f64), area: &ScreenArea) -> (f64, f64) {
-    // `MAX_PIXELS` より広いと、映像は倍率に依らず 1 ポイントあたり 1 画素になる（`wire::fit_window`）
+    // `MAX_PIXELS` より広いと、映像は倍率に依らず 1 ポイントあたり 1 画素になる（`wire::fit_size`）
     let step = if size.0 * size.1 > wire::MAX_PIXELS as f64 {
         PIXEL_STEP
     } else {
@@ -132,31 +132,51 @@ fn rect_of(r: NSRect) -> Rect {
     }
 }
 
-/// 今の画面の一覧。AppKit の画面はメインスレッドからしか引けないので、そこで取って待つ。
+/// AppKit の画面はメインスレッドからしか引けないので、そこで取って待つ。引けなければ空。
 /// ★ 呼び側が、メインスレッドが待ちうる鍵を持っていないこと。
-pub(super) fn screen_areas(app: &AppHandle) -> Vec<ScreenArea> {
+fn on_screens<T: Send + 'static>(app: &AppHandle, read: fn(&NSScreen) -> Option<T>) -> Vec<T> {
     let (tx, rx) = mpsc::channel();
     let queued = app.run_on_main_thread(move || {
-        let areas = MainThreadMarker::new()
+        let found = MainThreadMarker::new()
             .map(|mtm| {
                 autoreleasepool(|_| {
                     NSScreen::screens(mtm)
                         .iter()
-                        .map(|s| ScreenArea {
-                            frame: rect_of(s.frame()),
-                            visible: rect_of(s.visibleFrame()),
-                            scale: s.backingScaleFactor(),
-                        })
+                        .filter_map(|s| read(&s))
                         .collect()
                 })
             })
             .unwrap_or_default();
-        let _ = tx.send(areas);
+        let _ = tx.send(found);
     });
     if queued.is_err() {
         return Vec::new();
     }
     rx.recv_timeout(SCREEN_TIMEOUT).unwrap_or_default()
+}
+
+/// 今の画面の一覧。★ 鍵の条件は `on_screens` と同じ。
+pub(super) fn screen_areas(app: &AppHandle) -> Vec<ScreenArea> {
+    on_screens(app, |s| {
+        Some(ScreenArea {
+            frame: rect_of(s.frame()),
+            visible: rect_of(s.visibleFrame()),
+            scale: s.backingScaleFactor(),
+        })
+    })
+}
+
+/// 画面の `(displayID, 名前, 枠)`。枠は Cocoa の座標。★ 鍵の条件は `on_screens` と同じ。
+pub(super) fn screen_names(app: &AppHandle) -> Vec<(u32, String, Rect)> {
+    on_screens(app, |s| {
+        let id = s
+            .deviceDescription()
+            .objectForKey(&NSString::from_str("NSScreenNumber"))?
+            .downcast::<NSNumber>()
+            .ok()?
+            .as_u32();
+        Some((id, s.localizedName().to_string(), rect_of(s.frame())))
+    })
 }
 
 fn app_name(pid: i32) -> String {
@@ -341,6 +361,6 @@ mod tests {
         assert_eq!(snap((1.0, 0.0), &area(1.0)), (16.0, 16.0));
         // 広いウインドウの映像は 1 ポイントあたり 1 画素になるので、2 倍の画面でも縮みが残らない
         let (w, h) = snap((2040.0, 1288.0), &area(2.0));
-        assert_eq!(wire::fit_window(w, h, 2.0), (w as u32, h as u32));
+        assert_eq!(wire::fit_size(w, h, 2.0), (w as u32, h as u32));
     }
 }

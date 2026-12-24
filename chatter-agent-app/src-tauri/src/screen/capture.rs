@@ -888,7 +888,7 @@ impl Inner {
                 }
             }
         }
-        let fit = wire::fit_window(w, h, self.scale());
+        let fit = wire::fit_size(w, h, self.scale());
         if self.encoder_size().is_some_and(|c| c != fit) {
             self.resize(generation, fit.0, fit.1);
         } else {
@@ -943,10 +943,7 @@ impl Inner {
         };
         self.scale.store(scale.to_bits(), Ordering::SeqCst);
         let target = known.unwrap_or_else(|| Target::of(filter));
-        let (w, h) = match target {
-            Target::Window { .. } => wire::fit_window(size.0, size.1, scale),
-            _ => wire::fit_size(size.0 * scale, size.1 * scale),
-        };
+        let (w, h) = wire::fit_size(size.0, size.1, scale);
         let is_crop = crop.is_some();
         *lock(&self.crop) = crop.as_ref().map(|c| c.placement);
         self.hold
@@ -1057,7 +1054,7 @@ impl Inner {
                         continue;
                     }
                 }
-                let seen = wire::fit_window(w, h, inner.scale());
+                let seen = wire::fit_size(w, h, inner.scale());
                 let Some(current) = inner.encoder_size() else {
                     continue;
                 };

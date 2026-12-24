@@ -58,6 +58,9 @@ namespace ChatterMascot.Xr
         /// <summary>板の長辺の既定（m）。</summary>
         public const float DefaultLongSide = 1.2f;
 
+        /// <summary>ディスプレイの板の長辺の既定（m）。同じ大きさではウインドウの板より文字が小さく映るので、広く取る。</summary>
+        public const float DefaultDisplayLongSide = 1.6f;
+
         /// <summary>最初に置くときの、視点から板の中心までの距離（m）。</summary>
         public const float DefaultDistance = 2f;
 

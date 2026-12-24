@@ -22,6 +22,19 @@ namespace ChatterMascot.Xr
         /// <summary>開くためのバンドル ID。空なら開けない。</summary>
         public string app;
         public ShareWindow[] windows;
+
+        /// <summary>ディスプレイのまとまり。<see cref="windows"/> はディスプレイを指す。</summary>
+        [NonSerialized] public bool isDisplays;
+    }
+
+    [Serializable]
+    public sealed class ShareDisplay
+    {
+        public long id;
+        public string name;
+
+        /// <summary>もう板になっている。選べない。</summary>
+        public bool shared;
     }
 
     /// <summary>ホストが送るアプリとウインドウの一覧（種別 11 の本文。→ docs/protocol.md「共有するウインドウを選ぶ」）。</summary>
@@ -30,6 +43,7 @@ namespace ChatterMascot.Xr
     {
         public bool denied;
         public ShareApp[] apps;
+        public ShareDisplay[] displays;
     }
 
     /// <summary>ホストとの繋がりの、共有パネルから見た区別。</summary>
@@ -90,7 +104,34 @@ namespace ChatterMascot.Xr
                 apps.Add(app);
             }
             list.apps = apps.ToArray();
+            list.displays = Array.FindAll(list.displays ?? new ShareDisplay[0], d => d != null);
+            foreach (var display in list.displays) display.name = display.name ?? "";
             return list;
+        }
+
+        /// <summary>
+        /// 棚に並べる並び。ディスプレイがあれば、まとめて 1 つのアプリ <paramref name="name"/> にして先頭に付ける。
+        /// </summary>
+        public static ShareApp[] WithDisplays(ShareWindowList list, string name)
+        {
+            if (list.displays.Length == 0) return list.apps;
+
+            var apps = new ShareApp[list.apps.Length + 1];
+            apps[0] = new ShareApp
+            {
+                name = name,
+                icon = "",
+                app = "",
+                windows = Array.ConvertAll(list.displays, d => new ShareWindow { id = d.id, title = d.name, shared = d.shared }),
+                isDisplays = true,
+            };
+            list.apps.CopyTo(apps, 1);
+            return apps;
+        }
+
+        public static bool SharingDisplay(ShareWindowList list)
+        {
+            return list != null && Array.Exists(list.displays, d => d.shared);
         }
 
         /// <summary>

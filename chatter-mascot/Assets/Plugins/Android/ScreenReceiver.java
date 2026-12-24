@@ -257,6 +257,11 @@ public final class ScreenReceiver {
         if (s != null) s.enqueueCommand(KIND_SHARE, "{\"window\":" + id + "}");
     }
 
+    public static void shareDisplay(long id) {
+        Session s = current;
+        if (s != null) s.enqueueCommand(KIND_SHARE, "{\"display\":" + id + "}");
+    }
+
     // 並びの順に、まとめて 1 つの依頼で共有する
     public static void shareWindows(long[] ids) {
         Session s = current;

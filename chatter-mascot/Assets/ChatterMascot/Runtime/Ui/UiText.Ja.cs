@@ -98,7 +98,8 @@ namespace ChatterMascot.Ui
         public override string XrShareOfflineNote => "ホストと接続すると共有できます";
         public override string XrScreenScale => "表示の倍率";
 
-        public override string XrShareHeading => "共有するアプリを選ぶ";
+        public override string XrShareHeading => "共有するものを選ぶ";
+        public override string XrShareDisplay => "画面全体";
         public override string XrShareResume(int count) => count > 1 ? "前回の共有を再開（" + count + "）" : "前回の共有を再開";
         public override string XrShareBack => "戻る";
         public override string XrShareLoading => "読み込み中…";

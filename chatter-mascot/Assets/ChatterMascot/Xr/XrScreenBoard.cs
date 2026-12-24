@@ -192,6 +192,13 @@ namespace ChatterMascot.Xr
             false;
 #endif
 
+        internal Vector2Int VideoSize =>
+#if UNITY_ANDROID && !UNITY_EDITOR
+            new Vector2Int(_videoWidth, _videoHeight);
+#else
+            default;
+#endif
+
         /// <summary>姿勢が決まっているときだけ true。</summary>
         public bool TryGetPose(out Vector3 position, out Quaternion rotation)
         {
@@ -588,7 +595,7 @@ namespace ChatterMascot.Xr
             {
                 _helloSeen = true;
                 if (!_reconnected && (info == null || !info.transient)) _owner.CountAppeared();
-                if (info == null && !_reconnected) _longSide = _owner.DisplayLongSide;
+                if (info == null && !_reconnected) _longSide = _owner.DisplayLongSide(VideoSize);
             }
             if (info != null && info.transient)
             {

@@ -154,6 +154,7 @@ namespace ChatterMascot.Xr
             shareGo.SetActive(false);
             _sharePanel = shareGo.AddComponent<XrSharePanel>();
             _sharePanel.WindowChosen += _screens.ShareWindow;
+            _sharePanel.DisplayChosen += _screens.ShareDisplay;
             _sharePanel.AppOpenRequested += _screens.OpenApp;
             _sharePanel.ResumeRequested += _screens.ResumeShares;
             _sharePanel.Closed += OnSharePanelClosed;

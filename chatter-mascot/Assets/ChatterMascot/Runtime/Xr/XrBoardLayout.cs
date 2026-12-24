@@ -85,28 +85,35 @@ namespace ChatterMascot.Xr
             var (_, facing) = XrBoardRules.InitialPose(viewer, viewerForward);
             var forward = facing * Vector3.forward;
             var yaw = Mathf.Atan2(forward.x, forward.z);
-            return Fill(viewer, yaw, 0f, XrBoardRules.DefaultDistance, sizes, pair: true);
+            return Fill(viewer, yaw, 0f, XrBoardRules.DefaultDistance, sizes);
         }
 
         /// <summary>
         /// 中心の板（枠 0）の位置を基準に、全部の板を並べ直した姿勢。基準は <see cref="Around"/> と同じ
         /// （見ている人から見た水平の角度・仰角・距離）で、枠 0 は中心の板のその場に残り、ほかの枠は同じ距離で周りに並ぶ。
-        /// <paramref name="pair"/> で 2 枚のときは、中心の点を境目にして左右に分ける。
+        /// 2 枚のときは、中心の点を境目にして左右に分ける（枠 0 をその場に残すなら、中心に <see cref="SeamOf"/> を渡す）。
         /// 入力は並びの順の板の大きさで、出力はその先頭から <see cref="MaxBoards"/> 枚までの姿勢（同じ並び）。
         /// </summary>
         public static (Vector3 position, Quaternion rotation)[] Arrange(
-            Vector3 viewer, Vector3 centerPosition, IReadOnlyList<Vector2> sizes, bool pair = false)
+            Vector3 viewer, Vector3 centerPosition, IReadOnlyList<Vector2> sizes)
         {
             if (sizes.Count == 0) return new (Vector3, Quaternion)[0];
             var (yaw, elevation, distance) = ReferenceOf(viewer, centerPosition);
-            return Fill(viewer, yaw, elevation, distance, sizes, pair);
+            return Fill(viewer, yaw, elevation, distance, sizes);
+        }
+
+        /// <summary>2 枚の並びで、枠 0 の板が <paramref name="position"/> に来る境目の点。</summary>
+        public static Vector3 SeamOf(Vector3 viewer, Vector3 position, Vector2 size)
+        {
+            var (yaw, elevation, distance) = ReferenceOf(viewer, position);
+            return viewer + DirectionOf(yaw - FromSeam(distance, elevation, size * 0.5f), elevation) * distance;
         }
 
         private static (Vector3 position, Quaternion rotation)[] Fill(
-            Vector3 viewer, float yaw, float elevation, float distance, IReadOnlyList<Vector2> sizes, bool pair)
+            Vector3 viewer, float yaw, float elevation, float distance, IReadOnlyList<Vector2> sizes)
         {
             var result = new (Vector3, Quaternion)[Mathf.Min(sizes.Count, MaxBoards)];
-            for (var i = 0; i < result.Length; i++) result[i] = Slot(viewer, yaw, elevation, distance, i, sizes, pair);
+            for (var i = 0; i < result.Length; i++) result[i] = Slot(viewer, yaw, elevation, distance, i, sizes);
             return result;
         }
 
@@ -120,7 +127,7 @@ namespace ChatterMascot.Xr
         /// <summary>
         /// 枠 <paramref name="slot"/> の姿勢。枠 0 が中心（水平の角度 <paramref name="yaw"/>・仰角 <paramref name="elevation"/>）、
         /// 枠 1 がその左隣、枠 2 が右隣。上の段は、5 枚未満なら枠 3 が中央の真上、5 枚以上なら枠 3 が左上・枠 4 が右上で境目が中央の上。
-        /// <paramref name="pair"/> で 2 枚のときは、境目が <paramref name="yaw"/> になるよう枠 0 を右、枠 1 を左に置く。
+        /// 2 枚のときは、境目が <paramref name="yaw"/> になるよう枠 0 を右、枠 1 を左に置く。
         /// どの板も見ている人から <paramref name="distance"/> の距離で、こちらを向く。
         /// <paramref name="sizes"/> は枠の順の板の大きさ。自分の枠と、並びに関わる枠の分だけ読む（無い枠は 0 として扱う）。
         /// 上の段は、枠 0〜2 の板の上端の仰角の最大に、隙間とツールバーの張り出しと自分の高さの半分を足した仰角に置く。
@@ -128,14 +135,14 @@ namespace ChatterMascot.Xr
         /// 横の角度は、中心の仰角で縮んだ水平の距離で出す。
         /// </summary>
         public static (Vector3 position, Quaternion rotation) Slot(
-            Vector3 viewer, float yaw, float elevation, float distance, int slot, IReadOnlyList<Vector2> sizes, bool pair = false)
+            Vector3 viewer, float yaw, float elevation, float distance, int slot, IReadOnlyList<Vector2> sizes)
         {
             // 横は中心の仰角で縮んだ水平の円の上に並ぶので、水平の距離で角度を出す
             var flat = Mathf.Max(distance * Mathf.Cos(elevation), Epsilon);
             var gap = Mathf.Atan(BoardGap / flat);
             var side = Mathf.Atan(HalfOf(sizes, 0).x / flat);
             var own = Mathf.Atan(HalfOf(sizes, slot).x / flat);
-            if (pair && sizes.Count == 2)
+            if (sizes.Count == 2)
             {
                 var fromSeam = FromSeam(distance, elevation, HalfOf(sizes, slot));
                 yaw += slot == 0 ? fromSeam : -fromSeam;
@@ -160,9 +167,12 @@ namespace ChatterMascot.Xr
                 }
             }
 
-            var direction = Quaternion.Euler(-elevation * Mathf.Rad2Deg, yaw * Mathf.Rad2Deg, 0f) * Vector3.forward;
+            var direction = DirectionOf(yaw, elevation);
             return (viewer + direction * distance, Quaternion.LookRotation(direction, Vector3.up));
         }
+
+        private static Vector3 DirectionOf(float yaw, float elevation) =>
+            Quaternion.Euler(-elevation * Mathf.Rad2Deg, yaw * Mathf.Rad2Deg, 0f) * Vector3.forward;
 
         /// <summary>
         /// 左右に並ぶ 2 枚の境目から、板の中心までの水平の角度。

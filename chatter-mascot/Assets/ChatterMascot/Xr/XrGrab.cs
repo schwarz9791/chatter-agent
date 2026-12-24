@@ -977,6 +977,7 @@ namespace ChatterMascot.Xr
             if (!board.TryPointUv(ray, out _boardUv)) return;
 
             board.Operate();
+            board.HoldBody();
             _heldBoard = board;
             _grabbedHand = hand;
             _grabbed = Grabbed.BoardBody;
@@ -1013,6 +1014,7 @@ namespace ChatterMascot.Xr
                 return;
             }
 
+            board.HoldBody();
             // ★ 板の平面と交わらないフレームは最後の位置を保つ
             if (board.TryPointUv(ray, out var uv)) _boardUv = uv;
 

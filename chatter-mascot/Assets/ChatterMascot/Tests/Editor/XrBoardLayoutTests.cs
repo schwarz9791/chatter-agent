@@ -329,14 +329,20 @@ namespace ChatterMascot.Tests
             Assert.That(left, Is.EqualTo(right).Within(1e-4f));
         }
 
-        [Test]
-        public void ArrangeOfTwoWithoutPairKeepsTheFirstBoard()
+        [TestCase(0.4f)]
+        [TestCase(1.4f)]
+        [TestCase(2.6f)]
+        public void SeamKeepsTheFirstOfTwoInPlaceAndCentersItOnceAThirdComes(float height)
         {
-            var center = Front(Size, yawDegrees: 30f);
+            var first = Front(Size, distance: 2f, yawDegrees: 30f, height: height);
 
-            var poses = XrBoardLayout.Arrange(Viewer, center.Position, FourSizes().GetRange(0, 2));
+            var seam = XrBoardLayout.SeamOf(Viewer, first.Position, FourSizes()[0]);
+            var two = XrBoardLayout.Arrange(Viewer, seam, FourSizes().GetRange(0, 2));
+            var three = XrBoardLayout.Arrange(Viewer, seam, FourSizes().GetRange(0, 3));
 
-            Assert.That(Vector3.Distance(poses[0].position, center.Position), Is.LessThan(1e-4f));
+            Assert.That(Vector3.Distance(two[0].position, first.Position), Is.LessThan(1e-4f));
+            Assert.That(YawOf(two[1].position), Is.LessThan(YawOf(seam)));
+            Assert.That(Vector3.Distance(three[0].position, seam), Is.LessThan(1e-4f));
         }
 
         private static List<Vector2> FiveSizes()

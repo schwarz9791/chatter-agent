@@ -3,7 +3,7 @@
 #
 #   ./scripts/build.sh                                        # 本番シーン
 #   ./scripts/build.sh Assets/Scenes/TransparencyProbe.unity Build/TransparencyProbe.app
-#   CHATTER_MASCOT_RELEASE=1 ./scripts/build.sh               # release。HEAD に mascot-v<版> タグと CHATTER_AGENT_UPDATER_KEY が要る → Build/ChatterMascot-macOS.zip と .sig
+#   CHATTER_MASCOT_RELEASE=1 ./scripts/build.sh               # release。HEAD に mascot-v<版> タグと CHATTER_AGENT_UPDATER_KEY が要る → Build/ChatterMascot-macOS.dmg と、更新用の .zip・.zip.sig
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/unity.sh"
 
@@ -35,6 +35,8 @@ restore_audio_manager() {
 RELEASE="${CHATTER_MASCOT_RELEASE:-}"
 # 版は require_release_tag が通したときだけ BuildScript に渡す（環境に残っていても手元ビルドに配る版を入れない）
 unset CHATTER_MASCOT_RELEASE_TAG
+# dmg は手で入れる人向け、zip は ChatterAgent が更新で取りに来る。
+dmg="$PROJECT_PATH/Build/ChatterMascot-macOS.dmg"
 zip="$PROJECT_PATH/Build/ChatterMascot-macOS.zip"
 if [[ -n "$RELEASE" ]]; then
   require_release_tag
@@ -68,8 +70,8 @@ if [[ -n "$RELEASE" ]]; then
     exit 1
   fi
 
-  # 失敗したときに前回の zip と署名が残っていると、それを配ってしまう
-  /bin/rm -f "$zip" "$zip.sig"
+  # 失敗したときに前回の配布物が残っていると、それを配ってしまう
+  /bin/rm -f "$dmg" "$zip" "$zip.sig"
 fi
 
 # release は ProjectSettings.asset に入れた版を残さないため、git から戻す（作業ツリーがきれいなことは確かめ済み）。
@@ -110,9 +112,10 @@ if [[ -n "$RELEASE" ]]; then
   fi
 
   # ★ 拡張属性を zip に入れない（--norsrc）。AppleDouble の ._* がバンドルの中に入ると、
-  #   ditto 以外で展開したときに封印が壊れる。chatter-agent-app/scripts/build-release.sh と同じ。
+  #   ditto 以外で展開したときに封印が壊れる。chatter-agent-app/scripts/make-dmg.sh も同じ。
   ditto -c -k --norsrc --keepParent "$app" "$zip"
   # ChatterAgent が更新を検証する署名。
   TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$key_pass" "$tauri_bin" signer sign -f "$CHATTER_AGENT_UPDATER_KEY" "$zip"
-  echo "[Build] version=$version → Build/ChatterMascot-macOS.zip Build/ChatterMascot-macOS.zip.sig"
+  "$PROJECT_PATH/../chatter-agent-app/scripts/make-dmg.sh" "$app" "$dmg"
+  echo "[Build] version=$version → Build/ChatterMascot-macOS.dmg Build/ChatterMascot-macOS.zip Build/ChatterMascot-macOS.zip.sig"
 fi

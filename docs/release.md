@@ -104,7 +104,7 @@ CHATTER_MASCOT_KEYSTORE=<keystore の絶対パス> ./scripts/build-android.sh
 #   → Build/ChatterMascot.apk
 adb install -r Build/ChatterMascot.apk   # 端末で確かめる（手元ビルドが入っているなら先に下の注記）
 CHATTER_AGENT_UPDATER_KEY=<updater の秘密鍵の絶対パス> CHATTER_MASCOT_RELEASE=1 ./scripts/build.sh
-#   → [Build] version=0.2.0 → Build/ChatterMascot-macOS.zip と .zip.sig が出る（版は .app から読んでタグと比べてある）
+#   → [Build] version=0.2.0 → Build/ChatterMascot-macOS.dmg と、更新用の .zip・.zip.sig が出る（版は .app から読んでタグと比べてある）
 git push origin mascot-v0.2.0        # 確かめてから
 ```
 
@@ -130,7 +130,7 @@ git status                           # 未追跡ファイルも含めて空で�
 git tag agent-v0.2.0                 # まだ push しない
 cd chatter-agent-app && npm ci
 CHATTER_AGENT_UPDATER_KEY=<updater の秘密鍵の絶対パス> npm run build:release
-#   → build/ChatterAgent.zip、更新用の build/ChatterAgent.app.tar.gz と build/latest.json
+#   → build/ChatterAgent.dmg、更新用の build/ChatterAgent.app.tar.gz と build/latest.json
 git push origin agent-v0.2.0         # 版を確かめてから（下）
 ```
 
@@ -155,10 +155,10 @@ git push origin agent-v0.2.0         # 版を確かめてから（下）
 cd "$(git rev-parse --show-toplevel)"   # 上の節で chatter-mascot/ や chatter-agent-app/ に居るので戻る
 gh release create mascot-v0.2.0 --draft --verify-tag --title "ChatterMascot 0.2.0" \
   --notes-file .github/release-notes/mascot.md \
-  chatter-mascot/Build/ChatterMascot.apk chatter-mascot/Build/ChatterMascot-macOS.zip \
-  chatter-mascot/Build/ChatterMascot-macOS.zip.sig
+  chatter-mascot/Build/ChatterMascot.apk chatter-mascot/Build/ChatterMascot-macOS.dmg \
+  chatter-mascot/Build/ChatterMascot-macOS.zip chatter-mascot/Build/ChatterMascot-macOS.zip.sig
 gh release create agent-v0.2.0 --draft --verify-tag --title "ChatterAgent 0.2.0" \
-  --notes-file .github/release-notes/agent.md chatter-agent-app/build/ChatterAgent.zip \
+  --notes-file .github/release-notes/agent.md chatter-agent-app/build/ChatterAgent.dmg \
   chatter-agent-app/build/ChatterAgent.app.tar.gz chatter-agent-app/build/latest.json
 ```
 
@@ -169,7 +169,7 @@ gh release create agent-v0.2.0 --draft --verify-tag --title "ChatterAgent 0.2.0"
   更新確認（`update.rs`）も Android のマスコットの更新の案内（`ReleaseCheck.cs`）も、Releases の一覧からタグの接頭辞ごとに
   最大の版を取り、`releases/latest` を見ない
 - ★ **ChatterAgent とマスコットの macOS 版は publish の前に、別の Mac（無ければ同じ Mac の別ユーザー）でブラウザから
-  draft の zip をダウンロードして**（quarantine が付く経路で）、ノートの開き方で開けることを確かめる。マスコットは
+  draft の dmg をダウンロードして**（quarantine が付く経路で）、ノートの開き方で開けることを確かめる。マスコットは
   開いたあと、ChatterAgent から表示できることも確かめる。確かめたら publish
   （→ [`knowledge/agent.md`](./knowledge/agent.md)「配った zip は Gatekeeper の「このまま開く」で開ける」）
 - core は `ChatterAgent.app` に同梱される（`Contents/MacOS/chatter-agent`）ので、別に添付しない

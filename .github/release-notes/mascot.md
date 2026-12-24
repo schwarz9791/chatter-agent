@@ -20,8 +20,8 @@ To check the version, look at the end of the settings panel on XR, or the `[Masc
 
 ## Install (macOS)
 
-1. Download `ChatterMascot-macOS.zip` and unzip it.
-2. Move `ChatterMascot.app` to `/Applications`. ChatterAgent looks there, and in `~/Applications`.
+1. Download `ChatterMascot-macOS.dmg` and open it. (`ChatterMascot-macOS.zip` is for updates through ChatterAgent. You don't need to download it.)
+2. Drag `ChatterMascot.app` to Applications. ChatterAgent looks there, and in `~/Applications`.
 3. The app is ad-hoc signed and not notarized, so Gatekeeper blocks it the first time it opens. Do one of the following:
    - Run `xattr -dr com.apple.quarantine /Applications/ChatterMascot.app`
    - Double-click it (or choose "Show Mascot" in the ChatterAgent menu), then go to System Settings → Privacy & Security and click "Open Anyway". Click "Open Anyway" again in the dialog that follows, then authenticate with Touch ID or an administrator password

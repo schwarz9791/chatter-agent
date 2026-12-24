@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 配る ChatterAgent（build/ChatterAgent.zip）をビルドする（#191）。
+# 配る ChatterAgent（build/ChatterAgent.dmg）をビルドする（#191）。
 #
 #   HEAD に agent-v<MAJOR>.<MINOR>.<PATCH> タグを付けてから、npm run build:release
 #
@@ -93,7 +93,7 @@ npm --prefix ../core run build:bin
 APPLE_SIGNING_IDENTITY="$signing_cert" npm run tauri -- build --config src-tauri/tauri.bundle.conf.json --config "{\"version\":\"$version\"}"
 
 bundle=src-tauri/target/release/bundle/macos
-rm -rf build/ChatterAgent.app build/ChatterAgent.zip build/ChatterAgent.app.tar.gz build/ChatterAgent.app.tar.gz.sig build/latest.json
+rm -rf build/ChatterAgent.app build/ChatterAgent.dmg build/ChatterAgent.app.tar.gz build/ChatterAgent.app.tar.gz.sig build/latest.json
 mkdir -p build
 cp -R "$bundle/ChatterAgent.app" build/
 # 別の署名で配ると、利用者の許可が黙って外れる。codesign は16進を小文字で出す。
@@ -103,8 +103,7 @@ if ! grep -qiF "certificate leaf = H\"$signing_cert\"" <<<"$dr"; then
   echo "build/ChatterAgent.app is not signed with the pinned certificate $signing_cert. Do not distribute it (docs/release.md)" >&2
   exit 1
 fi
-# 拡張属性は zip に入れない。入れると AppleDouble（._*）がバンドルの中に並び、ditto 以外で展開すると署名の封が壊れる。
-ditto -c -k --norsrc --keepParent build/ChatterAgent.app build/ChatterAgent.zip
+./scripts/make-dmg.sh build/ChatterAgent.app build/ChatterAgent.dmg
 
 # 更新の配布物。ChatterAgent は Releases の API でこの名前のアセットを引く。
 # ビルドの後で自分で固めて署名する。鍵とパスワードはこの署名のコマンドにしか渡さない。
@@ -125,4 +124,4 @@ const latest = {
 };
 process.stdout.write(JSON.stringify(latest, null, 2) + "\n");
 ' > build/latest.json
-echo "[Build] version=$version → build/ChatterAgent.zip build/ChatterAgent.app.tar.gz build/latest.json"
+echo "[Build] version=$version → build/ChatterAgent.dmg build/ChatterAgent.app.tar.gz build/latest.json"

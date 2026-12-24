@@ -295,7 +295,7 @@ namespace ChatterMascot.Xr
 
         /// <summary>映像の大きさが <paramref name="video"/> のディスプレイの共有の板が、最初に取る長辺。</summary>
         internal float DisplayLongSide(Vector2Int video) =>
-            _displayLongSides.TryGetValue(video, out var longSide) ? longSide : XrBoardRules.DefaultDisplayLongSide;
+            _displayLongSides.TryGetValue(video, out var longSide) ? longSide : XrBoardRules.DefaultDisplayLongSide(video);
 
         /// <summary>保存した大きさ、ウインドウ ID で覚えたもの、ディスプレイの長辺を全部忘れる。</summary>
         public void ForgetSizes()

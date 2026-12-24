@@ -58,8 +58,13 @@ namespace ChatterMascot.Xr
         /// <summary>板の長辺の既定（m）。</summary>
         public const float DefaultLongSide = 1.2f;
 
-        /// <summary>ディスプレイの板の長辺の既定（m）。同じ大きさではウインドウの板より文字が小さく映るので、広く取る。</summary>
-        public const float DefaultDisplayLongSide = 1.6f;
+        private const float DisplayPixelsPerMeter = 1400f;
+
+        /// <summary>映像の大きさが <paramref name="video"/> のディスプレイの板の、既定の長辺（m）。広いディスプレイでも文字が小さくなりすぎないよう、広さに比例させる。</summary>
+        public static float DefaultDisplayLongSide(Vector2Int video)
+        {
+            return Mathf.Clamp(Mathf.Max(video.x, video.y) / DisplayPixelsPerMeter, MinLongSide, MaxLongSide);
+        }
 
         /// <summary>最初に置くときの、視点から板の中心までの距離（m）。</summary>
         public const float DefaultDistance = 2f;

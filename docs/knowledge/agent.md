@@ -231,7 +231,7 @@ frame を測ると **x が負**（画面の左外）で `screen` も取れない
 
 ## 配った zip は Gatekeeper の「このまま開く」で開ける
 
-公証していないので、ブラウザでダウンロードした zip（quarantine が付く）から出した `.app` は
+公証していないので、ブラウザでダウンロードした dmg や zip（quarantine が付く）から出した `.app` は
 Gatekeeper に止められる。マスコットの macOS 版も同じ。開き方は Release ノート（`.github/release-notes/agent.md` /
 `mascot.md`）に書いてある。
 
@@ -255,6 +255,12 @@ Gatekeeper に止められる。マスコットの macOS 版も同じ。開き�
   `/Applications` へドラッグした）: 上と同じ流れで開けた。★ **Finder で移したコピーは AppTranslocation を通らず、
   `/Applications` から直接動いた。** 上との違いは、置き方（Finder か `ditto` か）と quarantine の付け方
   （ブラウザか手か）の2つで、どちらが効いたかは切り分けていない
+- 2026-12-24（macOS 27.2.1。ビルドした Mac の別ユーザー。`agent-v0.5.0` と `mascot-v0.5.0` の draft から dmg をブラウザで
+  ダウンロード）: ★ **dmg を開くときは警告が出ない。止められるのは、Applications へドラッグした `.app` を開くときだけ**で、
+  通し方は zip と同じ。dmg は署名していない
+- ★ **「両方とも残す」で入れたマスコットは、ChatterAgent からは起動されない。** ChatterAgent は `ChatterMascot.app` という名前で
+  探すので、「ChatterMascot 2.app」ではなく前からある方を起こす（2026-12-24、上と同じ環境）。前の版を残して確かめるときは、
+  前の版の名前を変え、新しい方を `ChatterMascot.app` にする
 - ★ **管理者の認証が要る。** 一般ユーザーは管理者の名前とパスワードを入れる
 - ★ **ビルドした Mac でも確かめられる。** 止めるかどうかは quarantine と署名で決まり、どの Mac でビルドしたかは
   関係しない。ブラウザでダウンロードし直したものは、ビルドした Mac でも止められた。開発用のビルドや設定が

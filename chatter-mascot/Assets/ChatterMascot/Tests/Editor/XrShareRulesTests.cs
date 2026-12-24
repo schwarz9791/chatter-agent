@@ -158,6 +158,26 @@ namespace ChatterMascot.Tests
         }
 
         [Test]
+        public void LastSharesSurviveARoundTrip()
+        {
+            var shares = new (long, string)[] { (4294967297L, "Safari"), (2, "メモ") };
+
+            Assert.That(XrShareRules.ParseLastShares(XrShareRules.SerializeLastShares(shares)), Is.EqualTo(shares));
+        }
+
+        [Test]
+        public void BrokenLastSharesAreDropped()
+        {
+            foreach (var json in new[] { null, "", "{", "null", "{}", "{\"shares\":null}" })
+            {
+                Assert.That(XrShareRules.ParseLastShares(json), Is.Empty, json);
+            }
+            Assert.That(
+                XrShareRules.ParseLastShares("{\"shares\":[{\"app\":\"A\"},{\"id\":-1,\"app\":\"A\"},{\"id\":2},{\"id\":3,\"app\":\"A\"}]}"),
+                Is.EqualTo(new (long, string)[] { (3, "A") }));
+        }
+
+        [Test]
         public void RestorableKeepsTheSnapshotOrderAndDropsGoneAndSharedWindows()
         {
             var list = ListOf((1, false), (2, true), (3, false), (5, false));

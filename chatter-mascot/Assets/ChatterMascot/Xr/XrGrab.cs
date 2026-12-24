@@ -209,7 +209,11 @@ namespace ChatterMascot.Xr
             {
                 // ★ 掴んでいた対象に応じて外す。歩行範囲のハンドルを外し損ねると、
                 //   「掴んでいる間は円を消さない」判定が真のまま残ってしまう。板は歩行に関わらない
-                if (_grabbed == Grabbed.Board) _heldBoard?.EndDrag();
+                if (_grabbed == Grabbed.Board)
+                {
+                    _heldBoard?.EndDrag();
+                    CancelDragAll();
+                }
                 else if (_grabbed == Grabbed.SettingsSlider) _settings?.EndDrag();
                 else if (_grabbed == Grabbed.BoardBody) CancelBoardBody();
                 else if (_grabbed == Grabbed.WalkHandle) _walk?.ReleaseHandle();
@@ -883,6 +887,7 @@ namespace ChatterMascot.Xr
                 if (_heldBoard == null || !_heldBoard.Shown)
                 {
                     // 共有が止まって板が消えた。掴み続けても動かすものが無い
+                    CancelDragAll();
                     _grabbedHand = null;
                     _dragging = false;
                     return;
@@ -972,6 +977,7 @@ namespace ChatterMascot.Xr
             if (!board.TryPointUv(ray, out _boardUv)) return;
 
             board.Operate();
+            board.HoldBody();
             _heldBoard = board;
             _grabbedHand = hand;
             _grabbed = Grabbed.BoardBody;
@@ -990,6 +996,12 @@ namespace ChatterMascot.Xr
             Debug.Log($"[Mascot] XR grab: started a screen operation hand={hand.Name}");
         }
 
+        /// <summary>まとめて動かしている途中でつまみが外れた。残すと、板を足しても並べ直さなくなる。</summary>
+        private void CancelDragAll()
+        {
+            if (_dragging && _grabbedBoardPart == BoardPart.ToolbarArrange) _screens?.EndDragAll();
+        }
+
         private void UpdateBoardBody(Ray ray)
         {
             var hand = _grabbedHand;
@@ -1002,6 +1014,7 @@ namespace ChatterMascot.Xr
                 return;
             }
 
+            board.HoldBody();
             // ★ 板の平面と交わらないフレームは最後の位置を保つ
             if (board.TryPointUv(ray, out var uv)) _boardUv = uv;
 

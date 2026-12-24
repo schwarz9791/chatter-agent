@@ -56,7 +56,7 @@ const VIEWER_GRACE: Duration = Duration::from_secs(180);
 const SEND_BUFFER: libc::c_int = 256 * 1024;
 
 /// 同時に持てる共有の数（一時的な共有を除く）。上限に達していると、端末からの共有の開始は何もしない。
-const MAX_SHARES: usize = 4;
+const MAX_SHARES: usize = 5;
 
 /// メニューに映す状態。
 pub struct View {

@@ -55,7 +55,8 @@ namespace ChatterMascot.Xr
         private BoardGroupDrag _groupDrag;
         private readonly XrKeyTarget _keyTarget = new XrKeyTarget();
 
-        // 板が 1 枚も無くなったとき、最後の板の姿勢を覚えて、次に出す板へ引き継ぐ。起動している間だけ保つ
+        // 板が 1 枚も無くなったとき、並びの正面（手で動かした板があれば最後の板）の姿勢を覚えて、次に出す板へ引き継ぐ。
+        // 起動している間だけ保つ
         private bool _hasRememberedPose;
         private Vector3 _rememberedPosition;
         private Quaternion _rememberedRotation;
@@ -81,7 +82,7 @@ namespace ChatterMascot.Xr
             }
         }
 
-        // ウインドウ ID ごとの姿勢・長辺・大きさ。起動している間だけ保つ。ChatterAgent を起動し直しても ID は変わらないので、接続ごとには捨てない。
+        // ウインドウ ID ごとの長辺・大きさ。起動している間だけ保つ。ChatterAgent を起動し直しても ID は変わらないので、接続ごとには捨てない。
         // ID は Mac を起動し直すと振り直されるので、アプリ名が同じときだけ使う。共有が終わった板も、接続ごと畳んだ板も書き込む
         private readonly Dictionary<long, WindowMemory> _windowMemory = new Dictionary<long, WindowMemory>();
 
@@ -89,21 +90,22 @@ namespace ChatterMascot.Xr
         private const string AppSizesKey = "chatterMascot.xrAppWindowSizes";
         private Dictionary<string, Vector2Int> _appSizes;
 
-        // 手のひらで全部やめたときに出ていた板のウインドウ ID とアプリ名（並びの順）
-        private IReadOnlyList<(long Id, string App)> _lastShares = new (long, string)[0];
+        // 前回の共有の板のウインドウ ID とアプリ名（並びの順）。アプリを終了しても残す。null は未読み込み
+        private const string LastSharesKey = "chatterMascot.xrLastShares";
+        private IReadOnlyList<(long Id, string App)> _lastShares;
+
+        // 手のひらで全部やめた後は、板が減っていく途中の状態で控えを上書きしない
+        private bool _stoppedByPalm;
+
+        // 自動の並びの正面の点（世界座標）。null なら手で動かした板があり、自動では並べ直さない
+        private Vector3? _front;
 
         // ウインドウでない共有（ディスプレイ）の板が最後に持っていた長辺。次のディスプレイの共有へ引き継ぐ。起動している間だけ保つ
         private float _displayLongSide = XrBoardRules.DefaultLongSide;
 
-        // 再開を頼んだウインドウ。板が出たときに、覚えた姿勢で置く
-        private readonly HashSet<long> _pendingRestore = new HashSet<long>();
-
         internal sealed class WindowMemory
         {
             public string App = "";
-            public bool HasPose;
-            public Vector3 Position;
-            public Quaternion Rotation;
             public float LongSide;
 
             /// <summary>大きさを変えられるウインドウの大きさ（ポイント）。無ければ 0。</summary>
@@ -273,14 +275,14 @@ namespace ChatterMascot.Xr
 
         public void ShareWindow(long id)
         {
-            _pendingRestore.Remove(id);
 #if UNITY_ANDROID && !UNITY_EDITOR
             XrScreenJava.Send("shareWindow", id);
 #endif
         }
 
-        /// <summary>手のひらで全部やめたときに出ていた板のウインドウ ID とアプリ名。並びの順。</summary>
-        public IReadOnlyList<(long Id, string App)> LastShares => _lastShares;
+        /// <summary>前回の共有の板のウインドウ ID とアプリ名。並びの順。毎フレーム呼んでよい。</summary>
+        public IReadOnlyList<(long Id, string App)> LastShares =>
+            _lastShares ??= XrShareRules.ParseLastShares(PlayerPrefs.GetString(LastSharesKey, ""));
 
         /// <summary>ディスプレイの共有の板が最初に取る長辺。</summary>
         internal float DisplayLongSide => _displayLongSide;
@@ -289,43 +291,59 @@ namespace ChatterMascot.Xr
         public void ForgetSizes()
         {
             PlayerPrefs.DeleteKey(AppSizesKey);
+            PlayerPrefs.DeleteKey(LastSharesKey);
             PlayerPrefs.Save();
             _appSizes = null;
             _windowMemory.Clear();
             _displayLongSide = XrBoardRules.DefaultLongSide;
             _lastShares = new (long, string)[0];
-            _pendingRestore.Clear();
         }
 
         /// <summary>出ている板のウインドウ ID を控えてから、共有を全部やめる。</summary>
         public void StopAllSharesRemembering()
         {
-            var ids = new List<(long, string)>();
-            foreach (var board in _boards)
-            {
-                if (board.WindowId > 0 && !board.IsTransient) ids.Add((board.WindowId, board.WindowApp));
-            }
-            _lastShares = ids;
-            _pendingRestore.Clear();
+            SaveLastShares(SharedWindows());
+            _stoppedByPalm = true;
             StopAllShares();
         }
 
-        /// <summary>ウインドウをまとめて共有する依頼を 1 回送る。板が出たら、覚えた姿勢で置く。</summary>
+        private List<(long Id, string App)> SharedWindows()
+        {
+            var windows = new List<(long, string)>();
+            foreach (var board in _boards)
+            {
+                if (board.WindowId > 0 && !board.IsTransient) windows.Add((board.WindowId, board.WindowApp));
+            }
+            return windows;
+        }
+
+        private void SaveLastShares(List<(long Id, string App)> shares)
+        {
+            _lastShares = shares;
+            PlayerPrefs.SetString(LastSharesKey, XrShareRules.SerializeLastShares(shares));
+            PlayerPrefs.Save();
+        }
+
+        /// <summary>ウインドウをまとめて共有する依頼を 1 回送る。戻る板は、直前の姿勢を引き継がず今の正面に出る。</summary>
         public void ResumeShares(long[] ids)
         {
-            _pendingRestore.Clear();
-            foreach (var id in ids) _pendingRestore.Add(id);
+            ForgetPlaces();
 #if UNITY_ANDROID && !UNITY_EDITOR
             XrScreenJava.Send("shareWindows", ids);
 #endif
         }
 
+        /// <summary>畳んだ板の姿勢と並びの順を忘れる。次に出す板は今の正面に出る。</summary>
+        private void ForgetPlaces()
+        {
+            _hasRememberedPose = false;
+            _savedBoards.Clear();
+            _savedOrder.Clear();
+        }
+
         /// <summary>ID で覚えたもの。アプリ名が違うときは、別のウインドウに当たっているので無いものとする。</summary>
         internal bool TryRecall(ShareWindowInfo info, out WindowMemory memory) =>
             _windowMemory.TryGetValue(info.id, out memory) && memory.App == info.app;
-
-        /// <summary>再開を頼んだウインドウなら true（1 回だけ）。</summary>
-        internal bool ConsumeRestore(long id) => _pendingRestore.Remove(id);
 
         /// <summary>覚えた大きさ → アプリで保存した大きさ（通常のウインドウだけ）→ 板の長辺のままウインドウの縦横比、の順に決める。</summary>
         internal Vector2Int ChooseWindowPoints(ShareWindowInfo info, float longSide)
@@ -402,23 +420,18 @@ namespace ChatterMascot.Xr
             {
                 if (!board.IsTransient && !shown.Contains(board)) board.ForgetPose();
             }
-            if (PlacedCount == 0)
-            {
-                _hasRememberedPose = false;
-                foreach (var memory in _windowMemory.Values) memory.HasPose = false;
-                _savedBoards.Clear();
-                _savedOrder.Clear();
-            }
+            if (PlacedCount == 0) ForgetPlaces();
 
             var camera = _origin.Camera;
             if (shown.Count == 0 || camera == null) return;
 
+            _front = XrBoardRules.InitialPose(camera.transform.position, camera.transform.forward).position;
             var sizes = new List<Vector2>(shown.Count);
             foreach (var board in shown) sizes.Add(board.BoardSize);
             var poses = XrBoardLayout.Row(camera.transform.position, camera.transform.forward, sizes);
 
             // 並べる枠を超えた板は動かさない
-            for (var i = 0; i < poses.Length; i++) shown[i].PlaceAt(poses[i].position, poses[i].rotation);
+            for (var i = 0; i < poses.Length; i++) shown[i].PlaceAt(poses[i].position, poses[i].rotation, "position reset");
             ArrangeLayers();
 #endif
         }
@@ -441,17 +454,25 @@ namespace ChatterMascot.Xr
             board.TryGetPose(out var centerPosition, out _);
             var sizes = new List<Vector2>(shown.Count);
             foreach (var b in shown) sizes.Add(b.BoardSize);
-            var poses = XrBoardLayout.Arrange(viewer, centerPosition, sizes);
+            // 2 枚の並びの中心は境目。押した板の位置を中心にすると、次に足した板から並びが横へずれる
+            _front = shown.Count == 2 ? XrBoardLayout.SeamOf(viewer, centerPosition, sizes[0]) : centerPosition;
+            var poses = XrBoardLayout.Arrange(viewer, _front.Value, sizes);
 
-            var offset = centerPosition - viewer;
-            var flat = new Vector2(offset.x, offset.z).magnitude;
-            Debug.Log($"[Mascot] XR arrange: stream={board.Stream} distance={offset.magnitude:F2} elevation={Mathf.Atan2(offset.y, flat) * Mathf.Rad2Deg:F1}");
+            LogArrange($"stream={board.Stream}", _front.Value - viewer);
 
             // 並べる枠を超えた板は動かさない
-            for (var i = 0; i < poses.Length; i++) shown[i].PlaceAt(poses[i].position, poses[i].rotation);
+            for (var i = 0; i < poses.Length; i++) shown[i].PlaceAt(poses[i].position, poses[i].rotation, "arranged");
             ArrangeLayers();
 #endif
         }
+
+#if UNITY_ANDROID && !UNITY_EDITOR
+        private static void LogArrange(string what, Vector3 offset)
+        {
+            var flat = new Vector2(offset.x, offset.z).magnitude;
+            Debug.Log($"[Mascot] XR arrange: {what} distance={offset.magnitude:F2} elevation={Mathf.Atan2(offset.y, flat) * Mathf.Rad2Deg:F1} yaw={Mathf.Atan2(offset.x, offset.z) * Mathf.Rad2Deg:F1}");
+        }
+#endif
 
         /// <summary>まとめて動かし始める。基準は、次の <see cref="DragAll"/> で取る。</summary>
         internal void BeginDragAll() => _groupDrag = null;
@@ -477,11 +498,14 @@ namespace ChatterMascot.Xr
                     positions.Add(position);
                 }
                 var index = _groupBoards.IndexOf(held);
+                // 並びを保って動かすので、自動の並びの正面の点も一緒に運ぶ（末尾に置く）
+                if (_front.HasValue) positions.Add(_front.Value);
                 if (index >= 0) BoardGroupDrag.TryBegin(ray, head, positions, index, out _groupDrag);
                 return;
             }
             if (!_groupDrag.TryMove(ray, head, depthOffset, out var poses)) return;
-            for (var i = 0; i < poses.Length; i++) _groupBoards[i].MoveTo(poses[i].position, poses[i].rotation);
+            for (var i = 0; i < _groupBoards.Count; i++) _groupBoards[i].MoveTo(poses[i].position, poses[i].rotation);
+            if (_front.HasValue && poses.Length > _groupBoards.Count) _front = poses[_groupBoards.Count].position;
             ArrangeLayers();
         }
 
@@ -498,27 +522,58 @@ namespace ChatterMascot.Xr
             return pressed;
         }
 
+        /// <summary>自動の並びのままで、並びに入る板をどれもつまんでいないか。</summary>
+        private bool AutoArranged => _front.HasValue && _groupDrag == null && !_boards.Exists(b => !b.IsTransient && b.Held);
+
+        /// <summary>板を手で動かした。次に並べ直す操作まで、板を足しても閉じても、ほかの板は動かさない。</summary>
+        internal void NoteMoved() => _front = null;
+
         /// <summary>
-        /// 新しい板の置き場所。先頭（中心）の板の周りの空いている枠（<see cref="XrBoardLayout.Around"/>）。
-        /// 先頭が自分・姿勢がまだ決まっていない・視点が無いときは false。
+        /// 新しい板の置き場所。ほかに姿勢の決まった板が無ければ視線の正面。手で動かした板が無ければ、
+        /// 全部の板を並びの順に枚数どおりの並びへ置き直し、あれば中心の板の周りの空いている枠（<see cref="XrBoardLayout.Around"/>）。
+        /// 視点が無いときは false。
         /// </summary>
-        internal bool TryPlaceAround(XrScreenBoard self, Vector2 size, out Vector3 position, out Quaternion rotation)
+        internal bool TryPlaceNew(XrScreenBoard self, Vector2 size, out Vector3 position, out Quaternion rotation)
         {
             position = default;
             rotation = default;
             var camera = _origin != null ? _origin.Camera : null;
-            var center = _boards.Find(b => !b.IsTransient);
-            if (camera == null || center == null) return false;
-            if (center == self || !center.TryGetPose(out var centerPosition, out var centerRotation)) return false;
+            if (camera == null) return false;
+            var viewer = camera.transform.position;
 
-            var others = new List<BoardFootprint>(_boards.Count);
-            foreach (var board in _boards)
+            // 並びの順の、姿勢の決まった板と自分。作り直しの間で出ていない板も数える
+            var row = _boards.FindAll(b => b == self || (!b.IsTransient && b.TryGetPose(out _, out _)));
+            if (row.TrueForAll(b => b == self))
             {
-                if (board == self || board.IsTransient || !board.TryGetPose(out var otherPosition, out var otherRotation)) continue;
+                (position, rotation) = XrBoardRules.InitialPose(viewer, camera.transform.forward);
+                _front = position;
+                return true;
+            }
+
+#if UNITY_ANDROID && !UNITY_EDITOR
+            var index = row.IndexOf(self);
+            if (AutoArranged && index < XrBoardLayout.MaxBoards)
+            {
+                var sizes = row.ConvertAll(b => b == self ? size : b.BoardSize);
+                var poses = XrBoardLayout.Arrange(viewer, _front.Value, sizes);
+                for (var i = 0; i < poses.Length; i++)
+                {
+                    if (i != index) row[i].PlaceAt(poses[i].position, poses[i].rotation, "auto arranged");
+                }
+                (position, rotation) = poses[index];
+                LogArrange($"boards={poses.Length}", _front.Value - viewer);
+                return true;
+            }
+#endif
+
+            var others = new List<BoardFootprint>(row.Count);
+            foreach (var board in row)
+            {
+                if (board == self) continue;
+                board.TryGetPose(out var otherPosition, out var otherRotation);
                 others.Add(new BoardFootprint(otherPosition, otherRotation, board.BoardSize));
             }
-            (position, rotation) = XrBoardLayout.Around(
-                camera.transform.position, new BoardFootprint(centerPosition, centerRotation, center.BoardSize), size, others);
+            (position, rotation) = XrBoardLayout.Around(viewer, others[0], size, others);
             return true;
         }
 
@@ -745,11 +800,15 @@ namespace ChatterMascot.Xr
         // 受信側にある番号の板を作り、無くなった番号の板を畳む
         private void SyncBoards(int[] streams)
         {
+            var closed = false;
             for (var i = _boards.Count - 1; i >= 0; i--)
             {
                 if (Array.IndexOf(streams, _boards[i].Stream) >= 0) continue;
+                closed |= !_boards[i].IsTransient;
                 RemoveBoardAt(i);
             }
+            // 全部やめている途中では、残った板を動かさない
+            if (closed && !_stoppedByPalm) CloseRanks();
 
             foreach (var stream in streams)
             {
@@ -772,12 +831,28 @@ namespace ChatterMascot.Xr
             }
         }
 
+        /// <summary>板が減ったので、手で動かした板が無ければ、残りを枚数どおりの並びへ置き直す。</summary>
+        private void CloseRanks()
+        {
+            var camera = _origin != null ? _origin.Camera : null;
+            var row = _boards.FindAll(b => !b.IsTransient && b.TryGetPose(out _, out _));
+            if (camera == null || row.Count == 0 || !AutoArranged) return;
+            var viewer = camera.transform.position;
+            var poses = XrBoardLayout.Arrange(viewer, _front.Value, row.ConvertAll(b => b.BoardSize));
+            for (var i = 0; i < poses.Length; i++) row[i].PlaceAt(poses[i].position, poses[i].rotation, "auto arranged");
+            LogArrange($"boards={poses.Length} after close", _front.Value - viewer);
+            ArrangeLayers();
+        }
+
         private void AddBoard(int stream)
         {
             // 番号ごとに覚えた姿勢を最優先で使う。無ければ、出ている板が無いときだけ直前の板の姿勢を引き継ぐ
             var saved = _savedBoards.TryGetValue(stream, out var savedBoard);
             _savedBoards.Remove(stream);
             var inherit = saved || (PlacedCount == 0 && _hasRememberedPose);
+            // 引き継いだ姿勢の板が、自動の並びの中心になる
+            if (!saved && inherit) _front = _rememberedPosition;
+            _stoppedByPalm = false;
             var position = saved ? savedBoard.Position : _rememberedPosition;
             var rotation = saved ? savedBoard.Rotation : _rememberedRotation;
             // ウインドウの板はほかの板の大きさを引き継がない（ウインドウごとの記憶を、板が hello を読んだときに引く）。
@@ -807,16 +882,20 @@ namespace ChatterMascot.Xr
         {
             if (board.TryGetPose(out var position, out var rotation))
             {
+                if (remember) _savedBoards[board.Stream] = new SavedBoard(position, rotation, board.LongSide);
+                // 自動の並びでは、最後に残った板ではなく並びの正面を引き継ぐ。
+                // 板の位置を引き継ぐと、共有し直すたびに並びが横へずれていく
+                var camera = _origin != null ? _origin.Camera : null;
+                if (_front.HasValue && camera != null)
+                    (position, rotation) = XrBoardLayout.Arrange(camera.transform.position, _front.Value, new[] { board.BoardSize })[0];
                 _rememberedPosition = position;
                 _rememberedRotation = rotation;
                 _hasRememberedPose = true;
-                if (remember) _savedBoards[board.Stream] = new SavedBoard(position, rotation, board.LongSide);
             }
             if (board.WindowId > 0)
             {
                 var memory = Memory(board.WindowId, board.WindowApp);
                 memory.LongSide = board.LongSide;
-                memory.HasPose = board.TryGetPose(out memory.Position, out memory.Rotation);
             }
             else if (board.IsDisplayShare)
             {
@@ -826,6 +905,12 @@ namespace ChatterMascot.Xr
 
         private void RemoveAllBoards()
         {
+            // アプリの終了では手のひらで止めないまま共有が終わるので、畳む前に控える
+            if (!_stoppedByPalm)
+            {
+                var windows = SharedWindows();
+                if (windows.Count > 0) SaveLastShares(windows);
+            }
             if (PlacedCount > 0) _savedOrder = _boards.FindAll(b => !b.IsTransient).ConvertAll(b => b.Stream);
             for (var i = _boards.Count - 1; i >= 0; i--) RemoveBoardAt(i, remember: true);
         }

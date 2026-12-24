@@ -22,7 +22,7 @@ namespace ChatterMascot.Xr
     public static class XrBoardLayout
     {
         /// <summary>同時に出せる板の数。ホストの上限と同じ。</summary>
-        public const int MaxBoards = 4;
+        public const int MaxBoards = 5;
 
         /// <summary>板どうしの隙間（m）。並べた直後の帯が隣の板の中身に掛からないよう、帯の幅にそろえる。</summary>
         public const float BoardGap = XrBoardRules.BandWidth;
@@ -73,6 +73,7 @@ namespace ChatterMascot.Xr
         /// 全部の板を、視線の正面を中心に、見ている人から同じ距離で並べ直した姿勢。
         /// 入力は並びの順の板の大きさで、出力はその先頭から <see cref="MaxBoards"/> 枚までの姿勢（同じ並び）。
         /// 正面の基準と目の高さは <see cref="XrBoardRules.InitialPose"/> と同じ。枠の置き方は <see cref="Slot"/>。
+        /// 2 枚のときは境目が正面に来る。
         /// </summary>
         public static (Vector3 position, Quaternion rotation)[] Row(
             Vector3 viewer, Vector3 viewerForward, IReadOnlyList<Vector2> sizes)
@@ -90,6 +91,7 @@ namespace ChatterMascot.Xr
         /// <summary>
         /// 中心の板（枠 0）の位置を基準に、全部の板を並べ直した姿勢。基準は <see cref="Around"/> と同じ
         /// （見ている人から見た水平の角度・仰角・距離）で、枠 0 は中心の板のその場に残り、ほかの枠は同じ距離で周りに並ぶ。
+        /// 2 枚のときは、中心の点を境目にして左右に分ける（枠 0 をその場に残すなら、中心に <see cref="SeamOf"/> を渡す）。
         /// 入力は並びの順の板の大きさで、出力はその先頭から <see cref="MaxBoards"/> 枚までの姿勢（同じ並び）。
         /// </summary>
         public static (Vector3 position, Quaternion rotation)[] Arrange(
@@ -98,6 +100,13 @@ namespace ChatterMascot.Xr
             if (sizes.Count == 0) return new (Vector3, Quaternion)[0];
             var (yaw, elevation, distance) = ReferenceOf(viewer, centerPosition);
             return Fill(viewer, yaw, elevation, distance, sizes);
+        }
+
+        /// <summary>2 枚の並びで、枠 0 の板が <paramref name="position"/> に来る境目の点。</summary>
+        public static Vector3 SeamOf(Vector3 viewer, Vector3 position, Vector2 size)
+        {
+            var (yaw, elevation, distance) = ReferenceOf(viewer, position);
+            return viewer + DirectionOf(yaw - FromSeam(distance, elevation, size * 0.5f), elevation) * distance;
         }
 
         private static (Vector3 position, Quaternion rotation)[] Fill(
@@ -117,9 +126,11 @@ namespace ChatterMascot.Xr
 
         /// <summary>
         /// 枠 <paramref name="slot"/> の姿勢。枠 0 が中心（水平の角度 <paramref name="yaw"/>・仰角 <paramref name="elevation"/>）、
-        /// 枠 1 がその左隣、枠 2 が右隣、枠 3 が真上。どの板も見ている人から <paramref name="distance"/> の距離で、こちらを向く。
-        /// <paramref name="sizes"/> は枠の順の板の大きさ。自分の枠と、隣り合う枠の分だけ読む（無い枠は 0 として扱う）。
-        /// 真上の枠は、枠 0〜2 の板の上端の仰角の最大に、隙間とツールバーの張り出しと自分の高さの半分を足した仰角に置く。
+        /// 枠 1 がその左隣、枠 2 が右隣。上の段は、5 枚未満なら枠 3 が中央の真上、5 枚以上なら枠 3 が左上・枠 4 が右上で境目が中央の上。
+        /// 2 枚のときは、境目が <paramref name="yaw"/> になるよう枠 0 を右、枠 1 を左に置く。
+        /// どの板も見ている人から <paramref name="distance"/> の距離で、こちらを向く。
+        /// <paramref name="sizes"/> は枠の順の板の大きさ。自分の枠と、並びに関わる枠の分だけ読む（無い枠は 0 として扱う）。
+        /// 上の段は、枠 0〜2 の板の上端の仰角の最大に、隙間とツールバーの張り出しと自分の高さの半分を足した仰角に置く。
         /// その仰角が <see cref="XrBoardRules.MaxElevationDegrees"/> を越えるときは、同じ間隔で真下に置く。
         /// 横の角度は、中心の仰角で縮んだ水平の距離で出す。
         /// </summary>
@@ -131,28 +142,55 @@ namespace ChatterMascot.Xr
             var gap = Mathf.Atan(BoardGap / flat);
             var side = Mathf.Atan(HalfOf(sizes, 0).x / flat);
             var own = Mathf.Atan(HalfOf(sizes, slot).x / flat);
-            if (slot == 1) yaw -= side + gap + own;
-            if (slot == 2) yaw += side + gap + own;
-            if (slot == 3)
+            if (sizes.Count == 2)
+            {
+                var fromSeam = FromSeam(distance, elevation, HalfOf(sizes, slot));
+                yaw += slot == 0 ? fromSeam : -fromSeam;
+            }
+            else if (slot == 1) yaw -= side + gap + own;
+            else if (slot == 2) yaw += side + gap + own;
+            else if (slot >= 3)
             {
                 var top = 0f;
                 for (var i = 0; i < 3; i++) top = Mathf.Max(top, Mathf.Atan(HalfOf(sizes, i).y / distance));
                 // ツールバーが板の下へ張り出すぶんも隙間にする
-                var toolbarGap = Mathf.Atan((BoardGap + XrToolbarRules.Overhang) / distance);
-                var rise = top + toolbarGap + Mathf.Atan(HalfOf(sizes, slot).y / distance);
+                var below = top + Mathf.Atan((BoardGap + XrToolbarRules.Overhang) / distance);
+                var rise = below + Mathf.Atan(HalfOf(sizes, slot).y / distance);
+                // 上の段が片方だけ下へ行かないよう、高い方で決める
+                var tallest = below + Mathf.Atan(Mathf.Max(HalfOf(sizes, 3).y, HalfOf(sizes, 4).y) / distance);
                 // ★ 上限を越えて積むと天頂を回り込み、頭の後ろで逆さになる。越えるときは同じ間隔で真下に置く
-                elevation += elevation + rise <= XrBoardRules.MaxElevationDegrees * Mathf.Deg2Rad ? rise : -rise;
+                elevation += elevation + tallest <= XrBoardRules.MaxElevationDegrees * Mathf.Deg2Rad ? rise : -rise;
+                if (sizes.Count > 4)
+                {
+                    var fromSeam = FromSeam(distance, elevation, HalfOf(sizes, slot));
+                    yaw += slot == 3 ? -fromSeam : fromSeam;
+                }
             }
 
-            var direction = Quaternion.Euler(-elevation * Mathf.Rad2Deg, yaw * Mathf.Rad2Deg, 0f) * Vector3.forward;
+            var direction = DirectionOf(yaw, elevation);
             return (viewer + direction * distance, Quaternion.LookRotation(direction, Vector3.up));
+        }
+
+        private static Vector3 DirectionOf(float yaw, float elevation) =>
+            Quaternion.Euler(-elevation * Mathf.Rad2Deg, yaw * Mathf.Rad2Deg, 0f) * Vector3.forward;
+
+        /// <summary>
+        /// 左右に並ぶ 2 枚の境目から、板の中心までの水平の角度。
+        /// ★ 上や下を向いた板は、頭の軸に近い側の辺がより大きな角度を占める。中心の距離だけで出すと内側の角が重なる。
+        /// </summary>
+        private static float FromSeam(float distance, float elevation, Vector2 half)
+        {
+            var tilt = Mathf.Abs(elevation);
+            var flat = Mathf.Max(distance * Mathf.Cos(tilt), Epsilon);
+            var flatEdge = Mathf.Max(distance * Mathf.Cos(tilt) - half.y * Mathf.Sin(tilt), Epsilon);
+            return Mathf.Atan(BoardGap * 0.5f / flat) + Mathf.Atan(half.x / flatEdge);
         }
 
         private static Vector2 HalfOf(IReadOnlyList<Vector2> sizes, int index) =>
             index < sizes.Count ? sizes[index] * 0.5f : Vector2.zero;
 
         /// <summary>
-        /// 新しい板の置き場所。<paramref name="center"/>（枠 0）の周りの枠 1 → 2 → 3 のうち、
+        /// 新しい板の置き場所。<paramref name="center"/>（枠 0）の周りの枠 1 → 2 → 中央の真上 → 右上 → 左上のうち、
         /// <paramref name="others"/>（<paramref name="center"/> を含む、姿勢の決まっている板）と重ならない最初の枠。
         /// 中心の板の見ている人からの向きと距離に従い、中心の板は動かさない。全部の枠が埋まっていれば <see cref="NextTo"/> に回す。
         /// 重なりは、見ている人から見た水平の角度の範囲と仰角の範囲（どちらも隙間を含む）の両方が重なるかで見る。
@@ -162,14 +200,14 @@ namespace ChatterMascot.Xr
         {
             var (yaw, elevation, distance) = ReferenceOf(viewer, center.Position);
 
-            var sizes = new Vector2[MaxBoards];
-            sizes[0] = center.Size;
-            for (var slot = 1; slot < MaxBoards; slot++)
+            // 上の段は、4 枚の並び（中央の真上）が塞がっていれば、5 枚の並び（右上・左上）を試す
+            foreach (var (count, slot) in new[] { (4, 1), (4, 2), (4, 3), (5, 4), (5, 3) })
             {
                 // 大きさの分からない枠は 0 のまま（重なれば、下の判定で弾かれる）
+                var sizes = new Vector2[count];
+                sizes[0] = center.Size;
                 sizes[slot] = size;
                 var pose = Slot(viewer, yaw, elevation, distance, slot, sizes);
-                sizes[slot] = Vector2.zero;
                 if (!Overlaps(viewer, pose.position, size, others)) return pose;
             }
             return NextTo(viewer, center, size, others);

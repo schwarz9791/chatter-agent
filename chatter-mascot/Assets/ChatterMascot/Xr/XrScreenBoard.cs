@@ -78,10 +78,14 @@ namespace ChatterMascot.Xr
         private Vector2 _hoverLocal;
         private int _hoveredFrame = -1;
 
+        // 中身を最後に操作していたフレーム
+        private int _bodyHeldFrame = -1;
+
         private BoardPart _dragPart;
         private bool _hasDragBase;
         private BoardDrag _drag;
         private Vector3 _grabPoint;
+        private Vector3 _positionAtGrab;
         private Vector2 _sideAtGrab;
         private float _longSideAtGrab;
 
@@ -135,6 +139,12 @@ namespace ChatterMascot.Xr
 
         /// <summary>表示の倍率が変わったので、板の見た目を作り直す。</summary>
         internal void ApplyScale() => Apply();
+
+        /// <summary>つまんでいる最中か。中身を操作している間も含む（動かすと、押したままの指す先が飛ぶ）。</summary>
+        internal bool Held => _dragPart != BoardPart.None || _bodyHeldFrame == Time.frameCount;
+
+        /// <summary>中身をつまんでいる・ボタンを押している間、毎フレーム呼ぶ。</summary>
+        internal void HoldBody() => _bodyHeldFrame = Time.frameCount;
 
         /// <summary>板の長辺（m）。</summary>
         public float LongSide => _longSide;
@@ -310,11 +320,14 @@ namespace ChatterMascot.Xr
                 if (!_hasDragBase)
                 {
                     _hasDragBase = BoardDrag.TryBegin(ray, head, _position, out _drag);
+                    _positionAtGrab = _position;
                     return;
                 }
                 if (!_drag.TryMove(ray, head, depthOffset, out var position, out var rotation)) return;
                 _position = position;
                 _rotation = rotation;
+                // 触れただけの手の揺れでは、自動の並びを保つ。一時的な板は並びに入らないので数えない
+                if (!IsTransient && Vector3.Distance(_position, _positionAtGrab) > BoardGroupDrag.DepthSlop) _owner.NoteMoved();
                 // ★ 距離が変わると、板どうしが前後で入れ替わる。動かしている間も並べ直す
                 //   （前後が食い違うときだけ動く）
                 _owner.ArrangeLayers();
@@ -386,7 +399,8 @@ namespace ChatterMascot.Xr
         }
 
         /// <summary>つまんでいても外して、決まった姿勢へ置く。大きさは保つ。</summary>
-        internal void PlaceAt(Vector3 position, Quaternion rotation)
+        /// <param name="reason">ログに残す、置いた理由（英語）。</param>
+        internal void PlaceAt(Vector3 position, Quaternion rotation, string reason)
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
             _dragPart = BoardPart.None;
@@ -395,7 +409,7 @@ namespace ChatterMascot.Xr
             _rotation = rotation;
             _hasPose = true;
             Apply();
-            LogPose("position reset");
+            LogPose(reason);
 #endif
         }
 
@@ -429,7 +443,7 @@ namespace ChatterMascot.Xr
         // 離して大きさを送ってから、次の hello が届くまで
         private bool _awaitingSize;
 
-        // ウインドウ ID で覚えた長辺・姿勢の引き当ては、板の最初の hello で 1 回だけ行う（作り直しでは繰り返さない）
+        // ウインドウ ID で覚えた長辺の引き当ては、板の最初の hello で 1 回だけ行う（作り直しでは繰り返さない）
         private bool _memoryApplied;
 
         // 一時的な板の姿勢を決め直したか
@@ -592,17 +606,7 @@ namespace ChatterMascot.Xr
             if (info != null && info.id > 0 && !_memoryApplied)
             {
                 _memoryApplied = true;
-                var restore = _owner.ConsumeRestore(info.id);
-                if (_owner.TryRecall(info, out var memory))
-                {
-                    if (memory.LongSide > 0f) _longSide = memory.LongSide;
-                    if (restore && memory.HasPose)
-                    {
-                        _position = memory.Position;
-                        _rotation = memory.Rotation;
-                        _hasPose = true;
-                    }
-                }
+                if (_owner.TryRecall(info, out var memory) && memory.LongSide > 0f) _longSide = memory.LongSide;
             }
             if (info == null || !info.resizable)
             {
@@ -647,9 +651,9 @@ namespace ChatterMascot.Xr
                     (_position, _rotation) = XrBoardRules.TransientPose(
                         camera.transform.position, camera.transform.forward, _owner.NearestPlacedDistance(camera.transform.position));
                 }
-                else if (!_owner.TryPlaceAround(this, Size, out _position, out _rotation))
+                else if (!_owner.TryPlaceNew(this, Size, out _position, out _rotation))
                 {
-                    (_position, _rotation) = XrBoardRules.InitialPose(camera.transform.position, camera.transform.forward);
+                    return false;
                 }
                 _hasPose = true;
             }

@@ -163,6 +163,18 @@ namespace ChatterMascot.Vrm
         /// </summary>
         public float? RealHeightCm { get; private set; }
 
+        /// <summary>頭の骨から頭頂までの高さ（m、縮尺 1 のときの値）。<see cref="RealHeightCm"/> と同じく 1 回だけ測る。</summary>
+        private float _headTopRise;
+
+        /// <summary>いまのポーズでの頭頂（ワールド）。モデルが無い・頭の骨が無ければ false。</summary>
+        public bool TryGetHeadTop(out Vector3 position)
+        {
+            position = default;
+            if (_instance == null || !_instance.TryGetBoneTransform(HumanBodyBones.Head, out var head)) return false;
+            position = head.position + Vector3.up * (_headTopRise * _instance.transform.UniformedLossyScale());
+            return true;
+        }
+
         /// <summary>
         /// 読み込み完了を購読する。
         ///
@@ -399,6 +411,9 @@ namespace ChatterMascot.Vrm
             RealHeightCm = scale > 0f
                 ? VrmBounds.RealHeightCm(_bounds.size.y, scale, boneBoundsMarginMeters)
                 : (float?)null;
+            _headTopRise = scale > 0f && instance.TryGetBoneTransform(HumanBodyBones.Head, out var head)
+                ? (_bounds.max.y - head.position.y) / scale
+                : 0f;
 
             Model = instance.gameObject;
 

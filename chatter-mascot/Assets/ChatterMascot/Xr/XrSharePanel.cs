@@ -52,7 +52,6 @@ namespace ChatterMascot.Xr
         private const float NameFontSize = 13f;
 
         private const int RoundedRadiusPixels = 12;
-        private const int RoundedTextureSize = RoundedRadiusPixels * 2 + 2;
 
         private static readonly Color PanelColor = new Color(0.04f, 0.04f, 0.07f, 0.92f);
         private static readonly Color ShelfColor = new Color(1f, 1f, 1f, 0.07f);
@@ -95,7 +94,6 @@ namespace ChatterMascot.Xr
         private RectTransform _panelRect;
         private XrPanelPlacement _placement;
         private bool _built;
-        private Texture2D _roundTexture;
         private Sprite _roundSprite;
 
         private UiText _text;
@@ -209,8 +207,12 @@ namespace ChatterMascot.Xr
         private void OnDestroy()
         {
             FreeIcons();
-            if (_roundSprite != null) Destroy(_roundSprite);
-            if (_roundTexture != null) Destroy(_roundTexture);
+            if (_roundSprite != null)
+            {
+                var texture = _roundSprite.texture;
+                Destroy(_roundSprite);
+                Destroy(texture);
+            }
         }
 
         // ── 入力 ───────────────────────────────────────────────
@@ -385,34 +387,10 @@ namespace ChatterMascot.Xr
             transform.localScale = Vector3.one * PixelsToMeters;
             gameObject.AddComponent<Image>().color = PanelColor;
 
-            BuildRoundedSprite();
+            // 棚とアイコンのハイライトに使う
+            _roundSprite = XrRoundedSprite.Build(RoundedRadiusPixels);
             _displayIcon = Resources.Load<Sprite>("DisplayIcon");
             gameObject.SetActive(false);
-        }
-
-        /// <summary>角丸の 9 分割スプライト。棚とアイコンのハイライトに使う。</summary>
-        private void BuildRoundedSprite()
-        {
-            var size = RoundedTextureSize;
-            _roundTexture = new Texture2D(size, size, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp };
-            var pixels = new Color[size * size];
-            for (var y = 0; y < size; y++)
-            {
-                for (var x = 0; x < size; x++)
-                {
-                    // 角の円の中心からの距離で縁を滑らかにする
-                    var cx = Mathf.Clamp(x + 0.5f, RoundedRadiusPixels, size - RoundedRadiusPixels);
-                    var cy = Mathf.Clamp(y + 0.5f, RoundedRadiusPixels, size - RoundedRadiusPixels);
-                    var distance = Vector2.Distance(new Vector2(x + 0.5f, y + 0.5f), new Vector2(cx, cy));
-                    pixels[y * size + x] = new Color(1f, 1f, 1f, Mathf.Clamp01(RoundedRadiusPixels - distance + 0.5f));
-                }
-            }
-            _roundTexture.SetPixels(pixels);
-            _roundTexture.Apply();
-
-            _roundSprite = Sprite.Create(
-                _roundTexture, new Rect(0f, 0f, size, size), new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect,
-                new Vector4(RoundedRadiusPixels, RoundedRadiusPixels, RoundedRadiusPixels, RoundedRadiusPixels));
         }
 
         private void Rebuild()

@@ -137,6 +137,19 @@ jobs:
           done
           exit $status
 
+      - name: Verify every bundled widget is listed in WidgetSpec.cs
+        run: |
+          status=0
+          list=$(grep -F "IReadOnlyList<string> Bundled =" ../chatter-mascot/Assets/ChatterMascot/Runtime/Xr/WidgetSpec.cs)
+          for d in ../chatter-mascot/Assets/StreamingAssets/widgets/*/; do
+            entry="\"$(basename "$d")\""
+            if ! grep -qF "$entry" <<< "$list"; then
+              echo "::error::Missing from WidgetSpec.Bundled: $entry"
+              status=1
+            fi
+          done
+          exit $status
+
   test:
     name: Test
     runs-on: ubuntu-latest

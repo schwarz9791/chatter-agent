@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using ChatterMascot.Net;
 using ChatterMascot.Settings;
@@ -32,7 +33,7 @@ namespace ChatterMascot.Xr
 
         /// <summary>aim レイが指している設定まわりの対象。</summary>
         /// <remarks>手のひらのボタンの並びは <see cref="XrMenuRules.PalmSlot"/> と揃える（<see cref="PalmTarget"/>）。</remarks>
-        internal enum Target { None, Panel, SharePanel, Gear, PalmSettings, PalmMute, PalmHostDim, PalmHandControl, PalmShare }
+        internal enum Target { None, Panel, SharePanel, Gear, PalmSettings, PalmMute, PalmHostDim, PalmHandControl, PalmShare, PalmWidgets }
 
         private static Target PalmTarget(XrMenuRules.PalmSlot slot) => Target.PalmSettings + (int)slot;
 
@@ -57,6 +58,7 @@ namespace ChatterMascot.Xr
         private XrWalk _walk;
         private XrScreenLink _screens;
         private XrPlaneWires _planeWires;
+        private XrWidgets _widgets;
 
         private XrSettingsPanel _panel;
         private GameObject _gear;
@@ -88,7 +90,7 @@ namespace ChatterMascot.Xr
         private static Sprite _hoverSprite;
 
         private XrSharePanel _sharePanel;
-        private Sprite _settingsIcon, _muteIcon, _unmuteIcon, _shareIcon, _stopShareIcon;
+        private Sprite _settingsIcon, _muteIcon, _unmuteIcon, _shareIcon, _stopShareIcon, _widgetsIcon;
         private Sprite _hostDimOnIcon, _hostDimOffIcon, _handControlOnIcon, _handControlOffIcon;
 
         /// <summary>関節姿勢を読む唯一の場所（<see cref="XrHandTracking"/> の doc 参照）。</summary>
@@ -130,7 +132,9 @@ namespace ChatterMascot.Xr
 
         private MascotRunner _runner;
 
-        public void Begin(VrmStage stage, XROrigin origin, XrGrab grab, XrWalk walk, XrScreenLink screens, XrPlaneWires planeWires)
+        internal void Begin(
+            VrmStage stage, XROrigin origin, XrGrab grab, XrWalk walk, XrScreenLink screens, XrPlaneWires planeWires,
+            XrWidgets widgets)
         {
             _stage = stage;
             _origin = origin;
@@ -138,6 +142,7 @@ namespace ChatterMascot.Xr
             _walk = walk;
             _screens = screens;
             _planeWires = planeWires;
+            _widgets = widgets;
             // ★ XR で端末の言語を読むのはここだけ（→ UiText.For）
             _context.Text = UiText.For(Application.systemLanguage);
             _context.AppVersion = Application.version;
@@ -167,11 +172,13 @@ namespace ChatterMascot.Xr
             BuildPalmButton(XrMenuRules.PalmSlot.HostDim, "HostDimOffIcon", "☀");
             BuildPalmButton(XrMenuRules.PalmSlot.HandControl, "HandControlOnIcon", "✋");
             BuildPalmButton(XrMenuRules.PalmSlot.Share, "ScreenShareIcon", "⇪");
+            BuildPalmButton(XrMenuRules.PalmSlot.Widgets, "WidgetsIcon", "▦");
             _settingsIcon = Resources.Load<Sprite>("SettingsIcon");
             _muteIcon = Resources.Load<Sprite>("VolumeOffIcon");
             _unmuteIcon = Resources.Load<Sprite>("VolumeOnIcon");
             _shareIcon = Resources.Load<Sprite>("ScreenShareIcon");
             _stopShareIcon = Resources.Load<Sprite>("ScreenShareStopIcon");
+            _widgetsIcon = Resources.Load<Sprite>("WidgetsIcon");
             _hostDimOnIcon = Resources.Load<Sprite>("HostDimOnIcon");
             _hostDimOffIcon = Resources.Load<Sprite>("HostDimOffIcon");
             _handControlOnIcon = Resources.Load<Sprite>("HandControlOnIcon");
@@ -235,7 +242,7 @@ namespace ChatterMascot.Xr
         private Image HoverImage(Target target)
         {
             if (target == Target.Gear) return _gearHover;
-            if (target < Target.PalmSettings || target > Target.PalmShare) return null;
+            if (target < Target.PalmSettings || target > Target.PalmWidgets) return null;
             return _palm[target - Target.PalmSettings]?.Hover;
         }
 
@@ -614,6 +621,7 @@ namespace ChatterMascot.Xr
                 case Target.PalmHostDim:
                 case Target.PalmHandControl:
                 case Target.PalmShare:
+                case Target.PalmWidgets:
                     PressPalm((XrMenuRules.PalmSlot)(target - Target.PalmSettings));
                     break;
             }
@@ -644,6 +652,10 @@ namespace ChatterMascot.Xr
                     break;
                 case XrMenuRules.PalmSlot.Share:
                     ToggleShare("palm share button");
+                    break;
+                case XrMenuRules.PalmSlot.Widgets:
+                    _context.WidgetsOpen = true;
+                    OpenPanel();
                     break;
             }
         }
@@ -734,6 +746,7 @@ namespace ChatterMascot.Xr
         {
             CloseKeyboard();
             _context.PairingOpen = false;
+            _context.WidgetsOpen = false;
             _notices.Clear();
             Disarm();
         }
@@ -784,6 +797,7 @@ namespace ChatterMascot.Xr
             _context.ServerConnected = CurrentServerConnected(runner);
             _context.ServerUnreachable = CurrentServerUnreachable(runner);
             _context.ShareLink = CurrentShareLink();
+            _context.Widgets = _widgets.Specs.Select(s => (s.Id, s.Name(_context.Text), _widgets.IsPlaced(s.Id))).ToList();
             _lastServerAddress = _context.ServerAddress;
             _lastTailscaleUrl = CurrentTailscaleUrl();
             _lastServerConnected = _context.ServerConnected;
@@ -859,6 +873,12 @@ namespace ChatterMascot.Xr
                     // ★ ペアリング中にアドレスが変わると、受け取ったトークンが別の接続先のものとして保存される
                     if (key == SettingKeys.PairingOpen) CloseUrlKeyboard();
                     _context.PairingOpen = key == SettingKeys.PairingOpen;
+                    Refresh();
+                    return;
+
+                case SettingKeys.WidgetsOpen:
+                case SettingKeys.WidgetsBack:
+                    _context.WidgetsOpen = key == SettingKeys.WidgetsOpen;
                     Refresh();
                     return;
 
@@ -1024,9 +1044,27 @@ namespace ChatterMascot.Xr
                     return;
 
                 default:
+                    if (key.StartsWith(SettingKeys.WidgetPrefix, StringComparison.Ordinal))
+                    {
+                        ToggleWidget(key.Substring(SettingKeys.WidgetPrefix.Length), value);
+                        return;
+                    }
                     Debug.LogWarning($"[Mascot] XR settings: unknown settings key: \"{key}\"");
                     return;
             }
+        }
+
+        /// <summary>置いたらパネルを閉じる（目の前に出たものをつまめるように）。しまうときは開いたまま。</summary>
+        private void ToggleWidget(string id, string value)
+        {
+            if (SettingsPanelJson.ParseBool(value, _widgets.IsPlaced(id)))
+            {
+                _widgets.Place(id);
+                _panel.Close();
+                return;
+            }
+            _widgets.Remove(id);
+            Refresh();
         }
 
         /// <summary>
@@ -1271,6 +1309,7 @@ namespace ChatterMascot.Xr
                 case XrMenuRules.PalmSlot.Share: return link == ShareLink.Sharing ? _stopShareIcon : _shareIcon;
                 case XrMenuRules.PalmSlot.HostDim: return hostDim == true ? _hostDimOnIcon : _hostDimOffIcon;
                 case XrMenuRules.PalmSlot.HandControl: return current.XrHandControl ? _handControlOnIcon : _handControlOffIcon;
+                case XrMenuRules.PalmSlot.Widgets: return _widgetsIcon;
                 default: return _settingsIcon;
             }
         }
@@ -1300,6 +1339,8 @@ namespace ChatterMascot.Xr
             var collider = CharacterCollider();
             var anchorPosition = _stage.ModelAnchor.position;
             var topY = collider != null ? collider.bounds.max.y : anchorPosition.y;
+            // 頭に乗せたウィジェットに重ならないよう、その上へ逃がす
+            if (_widgets.TryGetRidersTop(out var ridersTopY)) topY = Mathf.Max(topY, ridersTopY);
 
             var h = collider != null ? collider.bounds.size.y : 0f;
             var k = XrMenuRules.GearScale(h);

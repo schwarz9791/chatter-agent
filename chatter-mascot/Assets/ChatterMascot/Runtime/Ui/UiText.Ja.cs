@@ -72,6 +72,7 @@ namespace ChatterMascot.Ui
         public override string SectionAudio => "音声";
         public override string SectionModel => "モデル";
         public override string SectionRoom => "環境";
+        public override string SectionWidgets => "ウィジェット";
         public override string Volume => "音量";
         public override string XrServerAddress => "接続先";
         public override string XrServerSearching => "探しています…";
@@ -113,6 +114,7 @@ namespace ChatterMascot.Ui
 
         public override string SectionPairing => "接続";
         public override string XrPairOpen => "ペアリング…";
+        public override string XrWidgetsOpen => "ウィジェット…";
         public override string XrPairingPin => "PIN";
         public override string XrPairKeyboard => "キーボードで入力";
         public override string XrPairKeyboardUnavailable => "キーボードを開けません";

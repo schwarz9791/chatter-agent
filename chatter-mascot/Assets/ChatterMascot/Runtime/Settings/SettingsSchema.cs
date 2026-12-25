@@ -87,6 +87,13 @@ namespace ChatterMascot.Settings
         /// <summary>PIN を送って繋ぎ直す。押した瞬間だけ意味を持つ</summary>
         public const string PairingClaim = "pairingClaim";
 
+        /// <summary>ウィジェットの一覧のサブページを開く／閉じる。XR の設定パネルだけに出す</summary>
+        public const string WidgetsOpen = "widgetsOpen";
+        public const string WidgetsBack = "widgetsBack";
+
+        /// <summary>一覧の行。後ろにウィジェットの id が付く</summary>
+        public const string WidgetPrefix = "widget:";
+
         public const string ResetPosition = "resetPosition";
         public const string ResetScreenPosition = "resetScreenPosition";
         public const string ResetAll = "resetAll";
@@ -117,6 +124,7 @@ namespace ChatterMascot.Settings
         {
             var c = context ?? new SettingsContext();
             if (c.PairingOpen) return BuildXrPairing(c);
+            if (c.WidgetsOpen) return BuildXrWidgets(c);
 
             var settings = c.Settings;
             var text = c.Text;
@@ -137,6 +145,9 @@ namespace ChatterMascot.Settings
             // ★ 「大きさ」だけでは何の大きさか読めないので、見出しで対象を示す
             items.Add(SettingSpec.Section(text.SectionModel));
             items.Add(BuildXrHeightSlider(c, settings));
+            // ★ 手の追跡が無くても一覧を開けるように、手のひらのボタンと別に置く。
+            //   接続・環境のタブはパネルの高さを決めるので、そちらには足さない
+            items.Add(SettingSpec.Button(SettingKeys.WidgetsOpen, text.XrWidgetsOpen));
 
             items.Add(SettingSpec.Section(text.SectionMotion));
             AddMotionPreview(items, c, settings);
@@ -294,6 +305,21 @@ namespace ChatterMascot.Settings
                 enabled: !c.PairingRunning,
                 note: c.PairingRunning ? text.XrPairing : text.XrPairNote));
             items.Add(SettingSpec.Button(SettingKeys.PairingBack, text.XrBack));
+            return items;
+        }
+
+        /// <summary>ウィジェットの一覧のサブページ。<see cref="SettingsContext.WidgetsOpen"/> のときの並び。</summary>
+        private static IReadOnlyList<SettingSpec> BuildXrWidgets(SettingsContext c)
+        {
+            var text = c.Text;
+            var items = new List<SettingSpec>();
+
+            items.Add(SettingSpec.Section(text.SectionWidgets));
+            foreach (var widget in c.Widgets)
+            {
+                items.Add(SettingSpec.Bool(SettingKeys.WidgetPrefix + widget.Id, widget.Name, widget.Placed));
+            }
+            items.Add(SettingSpec.Button(SettingKeys.WidgetsBack, text.XrBack));
             return items;
         }
 

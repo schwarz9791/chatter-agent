@@ -1,0 +1,6 @@
+{
+  "type": "battery",
+  "name": { "ja": "電池", "en": "Battery" },
+  "hover": 0.04,
+  "onHead": true
+}

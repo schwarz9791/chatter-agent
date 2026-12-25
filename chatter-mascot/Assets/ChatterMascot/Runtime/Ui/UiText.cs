@@ -92,6 +92,7 @@ namespace ChatterMascot.Ui
         public abstract string SectionAudio { get; }
         public abstract string SectionModel { get; }
         public abstract string SectionRoom { get; }
+        public abstract string SectionWidgets { get; }
         public abstract string Volume { get; }
         public abstract string XrServerAddress { get; }
         public abstract string XrServerSearching { get; }
@@ -133,6 +134,7 @@ namespace ChatterMascot.Ui
         // ── XR: 接続（ペアリング） ──────────────────────────────────
         public abstract string SectionPairing { get; }
         public abstract string XrPairOpen { get; }
+        public abstract string XrWidgetsOpen { get; }
         public abstract string XrPairingPin { get; }
         public abstract string XrPairKeyboard { get; }
         public abstract string XrPairKeyboardUnavailable { get; }

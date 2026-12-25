@@ -13,11 +13,11 @@ namespace ChatterMascot.Xr
 {
     /// <summary>
     /// 手でつまんで動かし、離したら平面へ置き直す。すぐ離したつまみはタップとして、歯車と歩行範囲を
-    /// 出すだけにする。掴む対象はモデル本体・歩行範囲の円のハンドル（<see cref="XrWalk"/>）・
-    /// Mac の画面の板（<see cref="XrScreenBoard"/>。映像ごとに 1 枚、集まりは <see cref="XrScreenLink"/>）のフチと角の3つ
+    /// 出すだけにする。掴む対象はモデル本体・置いたウィジェットとその回す円のハンドル（<see cref="XrWidgets"/>）・歩行範囲の円のハンドル（<see cref="XrWalk"/>）・
+    /// Mac の画面の板（<see cref="XrScreenBoard"/>。映像ごとに 1 枚、集まりは <see cref="XrScreenLink"/>）のフチと角
     /// （板の下のツールバーのボタンは掴まず、押すだけ。「整列」だけは掴んで全部の板を動かせ、
     /// 動かさずに離すと押したことになる）—— aim レイ・pinchValue のヒステリシス・
-    /// 掴みの排他はここに一本化したまま、先に設定パネル・歯車、次にハンドル、最後にモデルと板の
+    /// 掴みの排他はここに一本化したまま、先に設定パネル・歯車、次にハンドル、最後にモデル・ウィジェット・板の
     /// うち手前のものを見る。板の中身より奥の歯車とハンドルは見えないので飛ばす。
     /// 板の中身への操作（指す・つまむ・マウスのボタンとホイール）は、Mac の操作として板が送る。
     /// つまみが中身で始まったら、板を動かす掴みとは別に、離すまでその手（マウス）が Mac の操作を担う。
@@ -62,6 +62,7 @@ namespace ChatterMascot.Xr
         private XrWalk _walk;
         private XrSettingsBridge _settings;
         private XrScreenLink _screens;
+        private XrWidgets _widgets;
         private XrCursorView _cursor;
         private XrLandingGuide _landingGuide;
         private XrPlaneOffsetSlider _planeSlider;
@@ -120,6 +121,12 @@ namespace ChatterMascot.Xr
 
             /// <summary>板の中身。Mac の操作を担っていて、板も他の対象も動かさない。</summary>
             BoardBody,
+
+            /// <summary>置いたウィジェット（<see cref="_heldWidget"/>）。運び方はモデルと同じ。</summary>
+            Widget,
+
+            /// <summary>ウィジェットを回す円のハンドル。</summary>
+            WidgetHandle,
         }
 
         /// <summary>掴んでいる対象。<see cref="_grabbedHand"/> が null でない間だけ意味を持つ。</summary>
@@ -134,10 +141,13 @@ namespace ChatterMascot.Xr
         /// <summary>Mac に「中身を指している」と送ってある板。</summary>
         private XrScreenBoard _pointerBoard;
 
+        /// <summary>掴んでいるウィジェット（<see cref="Grabbed.Widget"/>）。しまわれると null になる。</summary>
+        private XrWidget _heldWidget;
+
         /// <summary>掴んだモデルや板をドラッグとして動かしているか。<see cref="TapMaxSeconds"/> が経つまでは false。</summary>
         private bool _dragging;
 
-        /// <summary>モデルや板を掴んだ時刻（<c>Time.unscaledTime</c>）。</summary>
+        /// <summary>モデル・ウィジェット・板を掴んだ時刻（<c>Time.unscaledTime</c>）。</summary>
         private float _grabbedAt;
 
         /// <summary>つまみが中身で始まったとき、Mac の操作に直す（手だけ）。</summary>
@@ -169,23 +179,25 @@ namespace ChatterMascot.Xr
         /// <summary>掴んだ瞬間の、レイに沿ったヒット距離。つまんでいる間の距離の基準。</summary>
         private float _heldDistance;
 
-        /// <summary>つまんでいる間の <c>ModelAnchor</c> の行き先。アンカーはここへ寄せて追う。</summary>
+        /// <summary>つまんでいる間の、掴んでいる対象（<see cref="HeldTransform"/>）の行き先。ここへ寄せて追う。</summary>
         private Vector3 _heldTarget;
 
-        /// <summary>ドラッグに入った瞬間の、レイ上の点から <c>ModelAnchor</c> へのオフセット。</summary>
+        /// <summary>ドラッグに入った瞬間の、レイ上の点から掴んでいる対象へのオフセット。</summary>
         private Vector3 _grabOffset;
 
         /// <summary>起動時に配置した直後の <c>ModelAnchor</c> の位置・向き。<see cref="ResetPosition"/> の行き先。</summary>
         private Vector3 _initialAnchorPosition;
         private Quaternion _initialAnchorRotation;
 
-        public void Begin(XROrigin origin, VrmStage stage, XrWalk walk, XrSettingsBridge settings, XrScreenLink screens)
+        internal void Begin(
+            XROrigin origin, VrmStage stage, XrWalk walk, XrSettingsBridge settings, XrScreenLink screens, XrWidgets widgets)
         {
             _origin = origin;
             _stage = stage;
             _walk = walk;
             _settings = settings;
             _screens = screens;
+            _widgets = widgets;
             _cursor = new GameObject("Aim Cursor").AddComponent<XrCursorView>();
             _landingGuide = new GameObject("Landing Guide").AddComponent<XrLandingGuide>();
             _planeSlider = new GameObject("Plane Offset Slider").AddComponent<XrPlaneOffsetSlider>();
@@ -201,7 +213,7 @@ namespace ChatterMascot.Xr
 
         /// <summary>
         /// 「位置をリセット」。<c>ModelAnchor</c> を起動時と同じ位置・向きへ戻し、歩行範囲も
-        /// 未配置・既定半径に戻す。つまんでいる最中なら、着地の判定はせずそのまま外す。
+        /// 未配置・既定半径に戻す。つまんでいる最中なら、着地の判定はせずそのまま外す。置いたウィジェットは動かさない。
         /// </summary>
         public void ResetPosition()
         {
@@ -218,7 +230,8 @@ namespace ChatterMascot.Xr
                 else if (_grabbed == Grabbed.BoardBody) CancelBoardBody();
                 else if (_grabbed == Grabbed.WalkHandle) _walk?.ReleaseHandle();
                 else if (_grabbed == Grabbed.PlaneOffset) EndPlaneOffsetDrag();
-                else _walk?.SetModelGrabbed(false);
+                else if (_grabbed == Grabbed.WidgetHandle) _widgets.ReleaseHandle();
+                else if (_grabbed == Grabbed.Model) _walk?.SetModelGrabbed(false);
                 _grabbedHand = null;
             }
 
@@ -445,6 +458,8 @@ namespace ChatterMascot.Xr
                               (!XrToolbarRules.IsToolbar(aim.BoardPart) || aim.BoardPart == BoardPart.ToolbarArrange)) ||
                              aim.Target == AimTarget.WalkHandle ||
                              aim.Target == AimTarget.PlaneOffset ||
+                             aim.Target == AimTarget.Widget ||
+                             aim.Target == AimTarget.WidgetHandle ||
                              (aim.Target == AimTarget.Model && !aim.WalksInstead));
             // ★ 板の中身で Mac を操作している間は、円ではなく先端が指す先に来る矢印を出す（映像の Mac のカーソルは
             //   消えているので、指す先は矢印だけが示す）。
@@ -606,6 +621,8 @@ namespace ChatterMascot.Xr
             PlaneOffset,
             Board,
             Model,
+            Widget,
+            WidgetHandle,
             WalkTo,
             Plane,
         }
@@ -623,7 +640,12 @@ namespace ChatterMascot.Xr
 
             /// <summary>当たった板。<see cref="AimTarget.Board"/> のとき。</summary>
             public XrScreenBoard Board;
-            public RaycastHit ModelHit;
+
+            /// <summary>モデルかウィジェットに当たった所。</summary>
+            public RaycastHit BodyHit;
+
+            /// <summary>当たったウィジェット。<see cref="AimTarget.Widget"/> のとき。</summary>
+            public XrWidget Widget;
 
             /// <summary>モデルの足元を指していて、掴まずに行き先の指示として扱う。</summary>
             public bool WalksInstead;
@@ -638,6 +660,8 @@ namespace ChatterMascot.Xr
         ///   奥を隠さず、キャラクターに譲る（床の行き先の指示よりは先）。
         /// ★ 補正の縦スライダーは、歩行範囲のハンドルの次・キャラクターより前に見る（出ている間だけ）。
         /// ★ 設定パネル・歯車を先に見る。当たっていればそちらを押して、キャラ・歩行範囲の掴みには進まない。
+        /// ★ ウィジェットは、キャラクターより手前のときだけキャラクターに勝つ。板の外周の帯はキャラクターと同じく譲る。
+        ///   回す円のハンドルは、歩行範囲のハンドルと同じくキャラクターより前に見る（出ている間だけ）。
         /// ★ 板の中身・角とキャラクターは手前の方を見る。板の中身へのつまみは Mac の操作になり、
         ///   板に当たったら「行き先の指示」には進まない。
         /// ★ どれにも当たらなくても、歩行範囲の中の床を指していれば <see cref="AimTarget.WalkTo"/>
@@ -697,9 +721,25 @@ namespace ChatterMascot.Xr
                 return aim;
             }
 
+            if (_widgets != null && _widgets.HitsHandle(ray, visibleReach, out var widgetHandlePoint))
+            {
+                aim.Target = AimTarget.WidgetHandle;
+                aim.Point = widgetHandlePoint;
+                return aim;
+            }
+
             var collider = SyncedModelCollider();
             RaycastHit hit = default;
             var modelHit = collider != null && collider.Raycast(ray, out hit, visibleReach);
+
+            if (_widgets != null && _widgets.Pick(ray, modelHit ? hit.distance : visibleReach, out var widgetHit, out var widget))
+            {
+                aim.Target = AimTarget.Widget;
+                aim.Widget = widget;
+                aim.BodyHit = widgetHit;
+                aim.Point = widgetHit.point;
+                return aim;
+            }
 
             // 板に隠れていないキャラに当たっていれば譲る（帯は手前にあっても譲る）。当たっていなければ床の行き先の指示より先に取る
             if (boardHit.Part != BoardPart.None && !modelHit)
@@ -716,7 +756,7 @@ namespace ChatterMascot.Xr
             if (modelHit)
             {
                 aim.Target = AimTarget.Model;
-                aim.ModelHit = hit;
+                aim.BodyHit = hit;
                 aim.Point = hit.point;
 
                 // ★ 足元に当たったつまみは、歩ける範囲の中なら行き先の指示を優先する。当たり判定は
@@ -807,7 +847,15 @@ namespace ChatterMascot.Xr
                     Debug.Log($"[Mascot] XR grab: grabbed the screen board part={aim.BoardPart} hand={hand.Name}");
                     return;
 
+                case AimTarget.WidgetHandle:
+                    _widgets.GrabHandle(ray);
+                    _grabbedHand = hand;
+                    _grabbed = Grabbed.WidgetHandle;
+                    Debug.Log($"[Mascot] XR grab: grabbed the widget handle hand={hand.Name}");
+                    return;
+
                 case AimTarget.Model:
+                case AimTarget.Widget:
                     break;
 
                 default:
@@ -824,16 +872,41 @@ namespace ChatterMascot.Xr
 
             if (aim.WalksInstead && _walk.TryWalkTo(ray) == WalkToResult.Started) return;
 
-            var hit = aim.ModelHit;
             _grabbedHand = hand;
-            _grabbed = Grabbed.Model;
-            _heldDistance = hit.distance;
+            _grabbed = aim.Target == AimTarget.Widget ? Grabbed.Widget : Grabbed.Model;
+            _heldWidget = aim.Widget;
+            _heldDistance = aim.BodyHit.distance;
             _depthOffset = 0f;
-            _heldTarget = _stage.ModelAnchor.position;
+            _heldTarget = HeldTransform.position;
             _dragging = false;
             _grabbedAt = Time.unscaledTime;
-            if (_settings != null) _settings.ShowGearForAWhile();
-            Debug.Log($"[Mascot] XR grab: grabbed hand={hand.Name}");
+            if (_grabbed == Grabbed.Model && _settings != null) _settings.ShowGearForAWhile();
+            Debug.Log($"[Mascot] XR grab: grabbed {(_grabbed == Grabbed.Widget ? _heldWidget.Spec.Id : "the model")} hand={hand.Name}");
+        }
+
+        /// <summary>掴んで運んでいる対象。<see cref="Grabbed.Model"/> と <see cref="Grabbed.Widget"/> のとき。</summary>
+        private Transform HeldTransform => _grabbed == Grabbed.Widget ? _heldWidget.transform : _stage.ModelAnchor;
+
+        /// <summary>
+        /// 掴んでいるものを <paramref name="feet"/> から離したときに降りる高さ。頭に乗せられるものは、
+        /// 平面より先に頭を見る —— 頭の近くにある平面に取られないように。
+        /// </summary>
+        private bool TryFindHeldLanding(Vector3 feet, float previousFeetY, out float groundY, out bool onHead)
+        {
+            groundY = 0f;
+            onHead = _grabbed == Grabbed.Widget && _widgets.TryHeadLanding(_heldWidget, feet, out groundY);
+            if (onHead) return true;
+            var collider = SyncedHeldCollider();
+            return collider != null &&
+                   TryFindLanding(feet, collider.bounds.max.y - HeldTransform.position.y, previousFeetY, out groundY);
+        }
+
+        /// <summary><see cref="HeldTransform"/> の当たり判定（→ <see cref="SyncedModelCollider"/>）。</summary>
+        private Collider SyncedHeldCollider()
+        {
+            if (_grabbed != Grabbed.Widget) return SyncedModelCollider();
+            Physics.SyncTransforms();
+            return _heldWidget.Collider;
         }
 
         private void PressToolbar(XrScreenBoard board, BoardPart part)
@@ -858,9 +931,22 @@ namespace ChatterMascot.Xr
 
         private void UpdateHeld(Ray ray)
         {
+            if (_grabbed == Grabbed.Widget && _heldWidget == null)
+            {
+                // 掴んでいる間にしまわれた
+                Release();
+                return;
+            }
+
             if (_grabbed == Grabbed.WalkHandle)
             {
                 _walk.DragHandle(ray);
+                return;
+            }
+
+            if (_grabbed == Grabbed.WidgetHandle)
+            {
+                _widgets.DragHandle(ray);
                 return;
             }
 
@@ -919,14 +1005,22 @@ namespace ChatterMascot.Xr
                 if (Time.unscaledTime - _grabbedAt < TapMaxSeconds) return;
                 _dragging = true;
                 BeginDepth(ray);
-                _walk?.SetModelGrabbed(true);
-                _planeSlider?.Hide();
-                _grabOffset = _stage.ModelAnchor.position - ray.GetPoint(_heldDistance);
+                if (_grabbed == Grabbed.Model)
+                {
+                    _walk?.SetModelGrabbed(true);
+                    _planeSlider?.Hide();
+                }
+                else
+                {
+                    _widgets.HideRing();
+                    _widgets.StopRiding(_heldWidget);
+                }
+                _grabOffset = HeldTransform.position - ray.GetPoint(_heldDistance);
             }
 
             // ★ 手の前後の動きで決めた奥行きの点（マウスは奥行きの入力が無いので掴んだ距離）に浮かせて
             //   運ぶ。指した面へは吸わせず、面へ降りるのは離したとき。
-            var anchor = _stage.ModelAnchor;
+            var held = HeldTransform;
             var distance = XrGrabRules.HeldDistance(_heldDistance, UpdateDepth(ray));
             var previousY = _heldTarget.y;
             _heldTarget = ray.GetPoint(distance) + _grabOffset;
@@ -935,9 +1029,7 @@ namespace ChatterMascot.Xr
             //   行き先は面の高さまで持ち上げ、案内も行き先に引く。
             // ★ 面が無い間は高さを縛らない。ランタイムが面を全部見失うことがあり、仮の床で縛ると、
             //   それより低い机へ下ろせなくなる。
-            var collider = SyncedModelCollider();
-            if (collider != null &&
-                TryFindLanding(_heldTarget, collider.bounds.max.y - anchor.position.y, previousY, out var groundY))
+            if (TryFindHeldLanding(_heldTarget, previousY, out var groundY, out _))
             {
                 if (_heldTarget.y < groundY) _heldTarget.y = groundY;
                 _landingGuide?.Show(_heldTarget, groundY, _origin.Camera.transform.position);
@@ -948,7 +1040,7 @@ namespace ChatterMascot.Xr
             }
 
             // ★ 目標は面の持ち上げや手の跳びで跳ぶので、寄せて追う
-            anchor.position = Vector3.Lerp(anchor.position, _heldTarget,
+            held.position = Vector3.Lerp(held.position, _heldTarget,
                 1f - Mathf.Exp(-HeldFollowRate * Time.unscaledDeltaTime));
         }
 
@@ -1092,6 +1184,13 @@ namespace ChatterMascot.Xr
                 return;
             }
 
+            if (_grabbed == Grabbed.WidgetHandle)
+            {
+                _widgets.ReleaseHandle();
+                Debug.Log("[Mascot] XR grab: released the widget handle");
+                return;
+            }
+
             if (_grabbed == Grabbed.Board)
             {
                 if (_grabbedBoardPart == BoardPart.ToolbarArrange)
@@ -1109,8 +1208,18 @@ namespace ChatterMascot.Xr
                 return;
             }
 
+            var isWidget = _grabbed == Grabbed.Widget;
+            // 掴んでいる間にしまわれた
+            if (isWidget && _heldWidget == null) return;
+
             if (!_dragging)
             {
+                if (isWidget)
+                {
+                    _widgets.ShowRing(_heldWidget);
+                    return;
+                }
+
                 // ★ タップ。歯車と歩行範囲を出すだけで、位置・向き・歩行範囲の中心は変えない
                 _walk?.ShowArea();
                 _planeSlider?.ShowForAWhile();
@@ -1119,24 +1228,39 @@ namespace ChatterMascot.Xr
                 return;
             }
 
-            _walk?.SetModelGrabbed(false);
+            if (!isWidget) _walk?.SetModelGrabbed(false);
 
             // ★ 寄せている途中で離したら、追いつき先に置く。指した所に着かせるため
-            var anchor = _stage.ModelAnchor;
+            var anchor = HeldTransform;
             anchor.position = _heldTarget;
-            var collider = SyncedModelCollider();
             var landed = "none";
             float? groundY = null;
-            if (collider != null &&
-                TryFindLanding(anchor.position, collider.bounds.max.y - anchor.position.y, anchor.position.y, out var foundGroundY))
+            var lands = TryFindHeldLanding(anchor.position, anchor.position.y, out var foundGroundY, out var onHead);
+            if (onHead)
+            {
+                _widgets.Ride(_heldWidget);
+                Debug.Log($"[Mascot] XR grab: released {_heldWidget.Spec.Id} on the head");
+                return;
+            }
+            if (lands)
             {
                 groundY = foundGroundY;
                 anchor.position = new Vector3(anchor.position.x, foundGroundY, anchor.position.z);
                 landed = foundGroundY.ToString("F3");
             }
 
-            var faced = XrGrabRules.TryYawToFace(anchor.position, _origin.Camera.transform.position, out var yaw);
+            // ★ 手で回せるものは、決めた向きを運んでも保つ
+            var yaw = 0f;
+            var faced = !(isWidget && _heldWidget.CanTurn) &&
+                        XrGrabRules.TryYawToFace(anchor.position, _origin.Camera.transform.position, out yaw);
             if (faced) anchor.rotation = Quaternion.Euler(0f, yaw, 0f);
+
+            if (isWidget)
+            {
+                _widgets.ShowRing(_heldWidget);
+                Debug.Log($"[Mascot] XR grab: released {_heldWidget.Spec.Id} plane={landed}");
+                return;
+            }
 
             // ★ 平面への落下と向け直しは瞬間移動なので、揺れものが移動を慣性として拾わないよう戻す。
             _stage.ResetSpringBones();

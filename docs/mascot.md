@@ -60,7 +60,7 @@ Assets/StreamingAssets/
   vita.vrm                          同梱モデル（CC0。→ ../NOTICE）
   idle_loop.vrma                    同梱アイドル
   animations/<category>/*.vrma      同梱モーション（自作。CC0。→ 同梱モーションを作り直す）
-  widgets/<id>/                     同梱のウィジェット（widget.json と、3D モデルなら model.glb。→「ウィジェット」）
+  widgets/<id>/                     同梱のウィジェット（widget.json と、3D モデルなら model.glb。椅子は自作で CC0。→「ウィジェット」）
 
 motions/                            同梱モーションの生成スクリプト（Blender）
 

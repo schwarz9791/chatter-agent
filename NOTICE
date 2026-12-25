@@ -427,6 +427,11 @@ the `.app` / `.apk` as well.
       The scripts themselves are under the Apache License, Version 2.0,
       like the rest of the repository.
 
+  - widgets/chair/model.glb — a chair made for this project
+      Placed under `chatter-mascot/Assets/StreamingAssets/widgets/`.
+      Dedicated to the public domain under **CC0 1.0 Universal**.
+      https://creativecommons.org/publicdomain/zero/1.0/
+
   - NOTICE.txt — **a copy of this very file** (→ issue #76).
       It exists so that the notice ships inside the `.app` / `.apk`.
       ★ **An EditMode test (NoticeTests) pins the two together.**

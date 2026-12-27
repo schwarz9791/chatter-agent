@@ -16,24 +16,45 @@ namespace ChatterMascot.Xr
         /// <returns>根の座標でのカードの範囲（m）。ローカル −Z が正面。</returns>
         public static Rect Build(WidgetType type, float hover, Transform root)
         {
+            var size = type == WidgetType.Clock
+                ? Create<XrClockCard>(root, 0.16f, hover)
+                : Create<XrBatteryCard>(root, 0.105f, hover);
+            return new Rect(-size.x / 2f, hover, size.x, size.y);
+        }
+
+        /// <summary>
+        /// 手のひらの輪の中央に出す、時刻と電池。原点は輪の中心で、当たり判定は持たない。
+        /// ★ 輪のボタンと、指したときの背の円に重ならない大きさにする（<see cref="XrMenuRules.PalmSlotOffset"/>）。
+        /// </summary>
+        public static GameObject BuildPalmStatus()
+        {
+            var root = new GameObject("XR Palm Status");
+            Create<XrPalmClockCard>(root.transform, 0.096f, -0.005f);
+            Create<XrBatteryCard>(root.transform, 0.025f, -0.0148f);
+            return root;
+        }
+
+        /// <param name="bottom">親の原点から下端までの高さ（m）。</param>
+        /// <returns>カードの大きさ（m）。</returns>
+        private static Vector2 Create<T>(Transform parent, float width, float bottom) where T : XrWidgetCard
+        {
             var go = new GameObject("Card", typeof(RectTransform), typeof(Canvas));
             go.GetComponent<Canvas>().renderMode = RenderMode.WorldSpace;
             var rect = (RectTransform)go.transform;
-            rect.SetParent(root, false);
+            rect.SetParent(parent, false);
 
-            var clock = type == WidgetType.Clock;
-            var pixels = clock ? new Vector2(640f, 320f) : new Vector2(210f, 96f);
-            var scale = (clock ? 0.16f : 0.105f) / pixels.x;
+            var card = go.AddComponent<T>();
+            var scale = width / card.Pixels.x;
             rect.pivot = new Vector2(0.5f, 0f);
-            rect.sizeDelta = pixels;
-            rect.localPosition = Vector3.up * hover;
+            rect.sizeDelta = card.Pixels;
+            rect.localPosition = Vector3.up * bottom;
             rect.localScale = Vector3.one * scale;
-
-            XrWidgetCard card = clock ? go.AddComponent<XrClockCard>() : (XrWidgetCard)go.AddComponent<XrBatteryCard>();
             card.Compose();
-            var size = pixels * scale;
-            return new Rect(-size.x / 2f, hover, size.x, size.y);
+            return card.Pixels * scale;
         }
+
+        /// <summary>デザインの大きさ（px）。</summary>
+        protected abstract Vector2 Pixels { get; }
 
         protected abstract void Compose();
 
@@ -72,24 +93,29 @@ namespace ChatterMascot.Xr
         }
     }
 
-    internal sealed class XrClockCard : XrWidgetCard
+    internal class XrClockCard : XrWidgetCard
     {
         private Text _time;
         private Text _date;
         private float _nextCheckAt;
         private long _shownMinute = -1;
 
+        protected override Vector2 Pixels => new Vector2(640f, 320f);
+
         protected override void Compose()
         {
             Box(0f, 0f, 640f, 320f, 80, 20);
-            var font = Resources.Load<Font>("Nunito-SemiBold");
-            if (font == null) font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-            _time = Label(font, 128, 36f, 174f);
-            _date = Label(font, 64, 194f, 88f);
+            _time = Label(128, 36f, 174f);
+            _date = Label(64, 194f, 88f);
         }
 
-        private Text Label(Font font, int size, float top, float height)
+        /// <summary>時刻だけ。枠も日付も出さない。</summary>
+        protected void ComposeTimeOnly() => _time = Label(128, 0f, Pixels.y);
+
+        private Text Label(int size, float top, float height)
         {
+            var font = Resources.Load<Font>("Nunito-SemiBold");
+            if (font == null) font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
             var text = Part("Text", 0f, top, 640f, height).gameObject.AddComponent<Text>();
             text.font = font;
             text.fontSize = size;
@@ -112,8 +138,15 @@ namespace ChatterMascot.Xr
             if (minute == _shownMinute) return;
             _shownMinute = minute;
             _time.text = WidgetRules.Time(now);
-            _date.text = WidgetRules.Date(now);
+            if (_date != null) _date.text = WidgetRules.Date(now);
         }
+    }
+
+    internal sealed class XrPalmClockCard : XrClockCard
+    {
+        protected override Vector2 Pixels => new Vector2(640f, 174f);
+
+        protected override void Compose() => ComposeTimeOnly();
     }
 
     internal sealed class XrBatteryCard : XrWidgetCard
@@ -129,6 +162,8 @@ namespace ChatterMascot.Xr
         private float _nextReadAt;
         private float _level = float.NaN;
         private BatteryStatus _status;
+
+        protected override Vector2 Pixels => new Vector2(210f, 96f);
 
         protected override void Compose()
         {
@@ -153,7 +188,7 @@ namespace ChatterMascot.Xr
             var status = SystemInfo.batteryStatus;
             var first = float.IsNaN(_level);
             if (level == _level && status == _status) return;
-            // 端末が何を返すかは機種によるので、置くたびに 1 回だけ出す
+            // 端末が何を返すかは機種によるので、組み立てるたびに 1 回だけ出す
             if (first) Debug.Log($"[Mascot] XR widgets: battery level={level:F2} status={status}");
             _level = level;
             _status = status;

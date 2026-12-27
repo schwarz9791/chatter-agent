@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using ChatterMascot.Xr;
 using NUnit.Framework;
 using UnityEngine;
@@ -378,6 +379,157 @@ namespace ChatterMascot.Tests
             var angle = (float)(random.NextDouble() * (Math.PI * 2.0));
             var r = radius * Mathf.Sqrt((float)random.NextDouble());
             return new Vector2(Mathf.Sin(angle), Mathf.Cos(angle)) * r;
+        }
+
+        private const float ObstacleRadius = 0.2f;
+        private const float BodyRadius = 0.25f * WidgetRules.BodyRadiusRatio;
+        private static readonly Vector2 ChairHalf = new Vector2(0.069f, 0.070f) / 2f;
+        private static readonly Vector2 ClockHalf = new Vector2(0.16f, 0.02f) / 2f;
+
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(true, true)]
+        public void WalksAroundObstaclesToEveryReachableTarget(bool chair, bool clock)
+        {
+            const float dt = 1f / 72f;
+            const int cases = 500;
+            var speed = Wander.Speed(0.53f, 2, 1.30f, 0.147f);
+            var random = new System.Random(20261227);
+            var path = new WalkPath();
+            var obstacles = new List<WalkObstacle>();
+            var unreachable = 0;
+
+            for (var i = 0; i < cases; i++)
+            {
+                obstacles.Clear();
+                if (chair) obstacles.Add(RandomObstacle(ChairHalf, random));
+                if (clock) obstacles.Add(RandomObstacle(ClockHalf, random));
+                var start = RandomFreePoint(obstacles, random);
+                var target = RandomFreePoint(obstacles, random);
+
+                var wander = new Wander(start, (float)(random.NextDouble() * 360.0));
+                if (!path.TryNext(start, target, obstacles, Origin, ObstacleRadius, out _))
+                {
+                    unreachable++;
+                    continue;
+                }
+                wander.GoTo(0.0, target);
+
+                var now = 0.0;
+                var stalled = 0f;
+                while (wander.Phase == WanderPhase.Walking && now < Wander.MaxWalkSeconds)
+                {
+                    var before = wander.Position;
+                    var hasNext = path.TryNext(before, target, obstacles, Origin, ObstacleRadius, out var next);
+                    now += dt;
+                    wander.Update(now, false, true, Origin, ObstacleRadius, speed, CameraXz, () => 0.5, obstacles);
+
+                    var step = wander.Position - before;
+                    var forward = Wander.Forward(wander.YawDegrees);
+                    Assert.That(Mathf.Abs(step.x * forward.y - step.y * forward.x), Is.LessThanOrEqualTo(1e-6f), $"slid, case {i}");
+                    Assert.That(Vector2.Dot(step, forward), Is.GreaterThanOrEqualTo(-1e-6f), $"backed, case {i}");
+                    foreach (var obstacle in obstacles)
+                    {
+                        Assert.That(obstacle.Contains(wander.Position), Is.False, $"inside an obstacle, case {i}");
+                    }
+
+                    var slow = hasNext && next != target && Vector2.Angle(forward, next - before) < 5f &&
+                               step.magnitude < speed * 0.5f * dt;
+                    stalled = slow ? stalled + dt : 0f;
+                    Assert.That(stalled, Is.LessThan(0.3f), $"stalled, case {i}");
+                }
+
+                Assert.That(now, Is.LessThan(Wander.MaxWalkSeconds), $"timed out, case {i}");
+                Assert.That(Vector2.Distance(wander.Position, target), Is.LessThanOrEqualTo(Wander.ArrivalMeters), $"case {i}");
+            }
+
+            Assert.That(unreachable, Is.LessThan(cases * 0.02f));
+        }
+
+        [Test]
+        public void AvoidsAnObstacleAddedWhileWalking()
+        {
+            var speed = Wander.Speed(0.53f, 2, 1.30f, 0.147f);
+            var wander = new Wander(new Vector2(0f, -0.15f), 180f);
+            var target = new Vector2(0f, 0.15f);
+            var obstacles = new List<WalkObstacle>();
+            var clock = new WalkObstacle(Origin, ClockHalf, 0f, BodyRadius);
+            wander.GoTo(0.0, target);
+
+            var now = 0.0;
+            while (wander.Phase == WanderPhase.Walking && now < Wander.MaxWalkSeconds)
+            {
+                now += 1.0 / 72.0;
+                if (obstacles.Count == 0 && wander.Position.y > -0.1f) obstacles.Add(clock);
+                wander.Update(now, false, true, Origin, ObstacleRadius, speed, CameraXz, () => 0.5, obstacles);
+                Assert.That(clock.Contains(wander.Position), Is.False);
+            }
+
+            Assert.That(obstacles, Is.Not.Empty);
+            Assert.That(Vector2.Distance(wander.Position, target), Is.LessThanOrEqualTo(Wander.ArrivalMeters));
+        }
+
+        /// <summary>原点から離れた座標の丸めで、角を回った後に止まらない。</summary>
+        [Test]
+        public void KeepsWalkingPastACornerFarFromTheOrigin() => AssertArrives(
+            new Vector2(1.5f, 2.5f), new Vector2(1.516f, 2.686f), 231f, new Vector2(1.335f, 2.449f),
+            new WalkObstacle(new Vector2(1.378f, 2.363f), ChairHalf, 292f, BodyRadius),
+            new WalkObstacle(new Vector2(1.558f, 2.528f), ClockHalf, 12f, BodyRadius));
+
+        [Test]
+        public void LeavesAnObstacleWithoutHeadingIntoAnother() => AssertArrives(
+            Origin, new Vector2(0.091f, -0.012f), 161f, new Vector2(-0.069f, 0.174f),
+            new WalkObstacle(new Vector2(0.002f, -0.01f), ChairHalf, 134f, BodyRadius),
+            new WalkObstacle(new Vector2(0.099f, -0.025f), ClockHalf, 87f, BodyRadius));
+
+        [Test]
+        public void DoesNotGoBackAndForthBetweenWaypoints() => AssertArrives(
+            Origin, new Vector2(-0.152f, 0.074f), 192f, new Vector2(-0.034f, -0.181f),
+            new WalkObstacle(new Vector2(0.001f, -0.008f), ChairHalf, 66f, BodyRadius),
+            new WalkObstacle(new Vector2(-0.097f, -0.033f), ClockHalf, 235f, BodyRadius));
+
+        private static void AssertArrives(
+            Vector2 center, Vector2 start, float yaw, Vector2 target, params WalkObstacle[] obstacles)
+        {
+            var speed = Wander.Speed(0.53f, 2, 1.30f, 0.147f);
+            var wander = new Wander(start, yaw);
+            wander.GoTo(0.0, target);
+
+            var now = 0.0;
+            while (wander.Phase == WanderPhase.Walking && now < Wander.MaxWalkSeconds)
+            {
+                now += 1.0 / 72.0;
+                wander.Update(now, false, true, center, ObstacleRadius, speed, CameraXz, () => 0.5, obstacles);
+            }
+
+            Assert.That(Vector2.Distance(wander.Position, target), Is.LessThanOrEqualTo(Wander.ArrivalMeters));
+        }
+
+        [Test]
+        public void StopsWhenAnObstacleIsPutOnTheDestination()
+        {
+            var wander = new Wander(Origin, 180f);
+            var target = new Vector2(0f, 0.15f);
+            wander.GoTo(0.0, target);
+            var obstacles = new[] { new WalkObstacle(target, ChairHalf, 0f, BodyRadius) };
+
+            wander.Update(0.1, false, true, Origin, ObstacleRadius, 0.1f, CameraXz, () => 0.5, obstacles);
+
+            Assert.That(wander.Phase, Is.EqualTo(WanderPhase.Facing));
+            Assert.That(wander.Position, Is.EqualTo(Origin));
+        }
+
+        private static WalkObstacle RandomObstacle(Vector2 half, System.Random random) =>
+            new WalkObstacle(
+                RandomPointInCircle(ObstacleRadius, random), half, (float)(random.NextDouble() * 360.0), BodyRadius);
+
+        private static Vector2 RandomFreePoint(List<WalkObstacle> obstacles, System.Random random)
+        {
+            while (true)
+            {
+                var point = RandomPointInCircle(ObstacleRadius, random);
+                if (!obstacles.Exists(o => o.Contains(point))) return point;
+            }
         }
 
         [Test]

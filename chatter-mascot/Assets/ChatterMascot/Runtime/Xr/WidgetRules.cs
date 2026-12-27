@@ -4,7 +4,7 @@ using UnityEngine;
 
 namespace ChatterMascot.Xr
 {
-    /// <summary>ウィジェットの表示の文字列とモデルの縮尺。<b>純粋。</b></summary>
+    /// <summary>ウィジェットの表示の文字列・モデルの縮尺・歩行の障害物。<b>純粋。</b></summary>
     public static class WidgetRules
     {
         // ★ 端末の言語によらず同じ表記にする
@@ -17,6 +17,25 @@ namespace ChatterMascot.Xr
         {
             if (!fitHeight.HasValue || !float.IsFinite(characterHeightMeters) || characterHeightMeters <= 0f) return 1f;
             return characterHeightMeters / fitHeight.Value;
+        }
+
+        /// <summary>キャラの身長に対する体の半径。</summary>
+        public const float BodyRadiusRatio = 0.12f;
+
+        /// <summary>置いたものの当たり（ワールド）が歩くキャラの体の高さに掛かるなら、床の上の障害物にする。</summary>
+        public static bool TryObstacle(
+            Vector3 boxCenter, Vector3 boxSize, float yawDegrees, float floorY, float characterHeightMeters,
+            out WalkObstacle obstacle)
+        {
+            obstacle = default;
+            if (!float.IsFinite(characterHeightMeters) || characterHeightMeters <= 0f) return false;
+            var half = boxSize / 2f;
+            if (boxCenter.y + half.y <= floorY || boxCenter.y - half.y >= floorY + characterHeightMeters) return false;
+
+            obstacle = new WalkObstacle(
+                new Vector2(boxCenter.x, boxCenter.z), new Vector2(half.x, half.z), yawDegrees,
+                characterHeightMeters * BodyRadiusRatio);
+            return true;
         }
 
         /// <summary>頭に乗せる範囲の半径の下限（m）。小さいキャラクターでも狙えるように。</summary>

@@ -294,13 +294,15 @@ namespace ChatterMascot.Xr
                 walk.Begin(_origin, _stage);
                 var screens = _origin.gameObject.AddComponent<XrScreenLink>();
                 screens.Begin(_origin);
+                var widgets = _origin.gameObject.AddComponent<XrWidgets>();
+                widgets.Begin(_origin, _stage);
                 var grab = _origin.gameObject.AddComponent<XrGrab>();
                 var planeWires = _origin.gameObject.AddComponent<XrPlaneWires>();
                 _origin.gameObject.AddComponent<XrPlaneWatch>();
                 _origin.gameObject.AddComponent<TailscaleMemo>();
                 var settings = _origin.gameObject.AddComponent<XrSettingsBridge>();
-                settings.Begin(_stage, _origin, grab, walk, screens, planeWires);
-                grab.Begin(_origin, _stage, walk, settings, screens);
+                settings.Begin(_stage, _origin, grab, walk, screens, planeWires, widgets);
+                grab.Begin(_origin, _stage, walk, settings, screens, widgets);
 
                 // ★ 目で追う（XR 版）。CursorProvider は Desktop 側と同じ注入の形——
                 //   手を追跡できていなければ null を返すだけで、ON/OFF の分岐はここに書かない

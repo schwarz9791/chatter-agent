@@ -72,6 +72,7 @@ namespace ChatterMascot.Ui
         public override string SectionAudio => "Audio";
         public override string SectionModel => "Model";
         public override string SectionRoom => "Room";
+        public override string SectionWidgets => "Widgets";
         public override string Volume => "Volume";
         public override string XrServerAddress => "Server";
         public override string XrServerSearching => "Searching…";
@@ -113,6 +114,7 @@ namespace ChatterMascot.Ui
 
         public override string SectionPairing => "Connection";
         public override string XrPairOpen => "Pair…";
+        public override string XrWidgetsOpen => "Widgets…";
         public override string XrPairingPin => "PIN";
         public override string XrPairKeyboard => "Type with keyboard";
         public override string XrPairKeyboardUnavailable => "Couldn't open the keyboard.";
@@ -152,5 +154,7 @@ namespace ChatterMascot.Ui
         public override string XrMicPermissionDenied =>
             "Microphone permission is off, so it can't be forwarded to the host.\nAllow it in the device settings.";
         public override string XrPlanesLost => "Can't detect planes\nRestart the app.";
+        public override string XrWidgetModelFailed(string name) =>
+            $"Can't load the model for \"{name}\"\nCheck its model.glb.";
     }
 }

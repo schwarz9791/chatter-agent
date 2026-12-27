@@ -40,16 +40,11 @@ namespace ChatterMascot.Xr
         private readonly ButtonView _apps;
         private readonly ButtonView _arrange;
         private readonly ButtonView _close;
-        private readonly Texture2D _texture;
         private readonly Sprite _sprite;
 
         public XrBoardToolbar()
         {
-            _texture = BuildRoundedTexture();
-            _sprite = Sprite.Create(
-                _texture, new Rect(0f, 0f, _texture.width, _texture.height), new Vector2(0.5f, 0.5f), 100f, 0,
-                SpriteMeshType.FullRect,
-                new Vector4(RoundedRadiusPixels, RoundedRadiusPixels, RoundedRadiusPixels, RoundedRadiusPixels));
+            _sprite = XrRoundedSprite.Build(RoundedRadiusPixels);
 
             _root = new GameObject("ScreenBoardToolbar", typeof(RectTransform), typeof(Canvas), typeof(CanvasGroup));
             _root.GetComponent<Canvas>().renderMode = RenderMode.WorldSpace;
@@ -113,9 +108,10 @@ namespace ChatterMascot.Xr
 
         public void Destroy()
         {
+            var texture = _sprite.texture;
             Object.Destroy(_root);
             Object.Destroy(_sprite);
-            Object.Destroy(_texture);
+            Object.Destroy(texture);
         }
 
         private static void Place(
@@ -149,26 +145,6 @@ namespace ChatterMascot.Xr
             image.type = Image.Type.Sliced;
             image.rectTransform.sizeDelta = size;
             return image;
-        }
-
-        private static Texture2D BuildRoundedTexture()
-        {
-            var size = RoundedRadiusPixels * 2 + 2;
-            var texture = new Texture2D(size, size, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp };
-            var pixels = new Color[size * size];
-            for (var y = 0; y < size; y++)
-            {
-                for (var x = 0; x < size; x++)
-                {
-                    var cx = Mathf.Clamp(x + 0.5f, RoundedRadiusPixels, size - RoundedRadiusPixels);
-                    var cy = Mathf.Clamp(y + 0.5f, RoundedRadiusPixels, size - RoundedRadiusPixels);
-                    var distance = Vector2.Distance(new Vector2(x + 0.5f, y + 0.5f), new Vector2(cx, cy));
-                    pixels[y * size + x] = new Color(1f, 1f, 1f, Mathf.Clamp01(RoundedRadiusPixels - distance + 0.5f));
-                }
-            }
-            texture.SetPixels(pixels);
-            texture.Apply();
-            return texture;
         }
     }
 }

@@ -58,6 +58,7 @@ namespace ChatterMascot.Tests
                 Xr(c => c.MotionClips = new SettingChoice[0]),
                 Xr(c => c.Settings = c.Settings.WithIdleMotion(false)),
                 Xr(c => c.PairingOpen = true),
+                Xr(c => c.WidgetsOpen = true),
                 Xr(c => { c.PairingOpen = true; c.PairingRunning = true; }),
             };
 

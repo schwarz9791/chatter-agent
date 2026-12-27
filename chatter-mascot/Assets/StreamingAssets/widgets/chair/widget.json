@@ -1,0 +1,6 @@
+{
+  "type": "model",
+  "name": { "ja": "椅子", "en": "Chair" },
+  "fitHeight": 1.7,
+  "seat": [0, 0.455, -0.06]
+}

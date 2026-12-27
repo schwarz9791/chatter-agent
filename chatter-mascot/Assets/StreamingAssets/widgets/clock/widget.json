@@ -1,0 +1,6 @@
+{
+  "type": "clock",
+  "name": { "ja": "時計", "en": "Clock" },
+  "hover": 0.024,
+  "onHead": true
+}

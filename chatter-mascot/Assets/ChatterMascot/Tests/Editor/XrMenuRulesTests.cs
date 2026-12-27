@@ -211,7 +211,7 @@ namespace ChatterMascot.Tests
             var order = new[]
             {
                 XrMenuRules.PalmSlot.Settings, XrMenuRules.PalmSlot.Mute, XrMenuRules.PalmSlot.HostDim,
-                XrMenuRules.PalmSlot.HandControl, XrMenuRules.PalmSlot.Share,
+                XrMenuRules.PalmSlot.HandControl, XrMenuRules.PalmSlot.Widgets, XrMenuRules.PalmSlot.Share,
             };
             for (var i = 0; i < order.Length; i++)
             {
@@ -233,14 +233,6 @@ namespace ChatterMascot.Tests
         }
 
         [Test]
-        public void HandControlIsStraightBelowTheCentre()
-        {
-            var offset = XrMenuRules.PalmSlotOffset(XrMenuRules.PalmSlot.HandControl);
-            Assert.That(offset.x, Is.EqualTo(0f).Within(1e-6f));
-            Assert.That(offset.y, Is.LessThan(XrMenuRules.PalmRingLiftMeters));
-        }
-
-        [Test]
         public void TheRingIsCentredAboveTheReferencePoint()
         {
             var sum = Vector2.zero;
@@ -251,14 +243,25 @@ namespace ChatterMascot.Tests
         }
 
         [Test]
-        public void ShareAndHostDimMirrorBelowTheTopPair()
+        public void ShareAndHostDimMirrorAtTheHeightOfTheCentre()
         {
             var share = XrMenuRules.PalmSlotOffset(XrMenuRules.PalmSlot.Share);
             var hostDim = XrMenuRules.PalmSlotOffset(XrMenuRules.PalmSlot.HostDim);
             Assert.That(share.x, Is.LessThan(0f));
             Assert.That(hostDim.x, Is.EqualTo(-share.x).Within(1e-6f));
             Assert.That(hostDim.y, Is.EqualTo(share.y).Within(1e-6f));
-            Assert.That(share.y, Is.LessThan(XrMenuRules.PalmSlotOffset(XrMenuRules.PalmSlot.Settings).y));
+            Assert.That(share.y, Is.EqualTo(XrMenuRules.PalmRingLiftMeters).Within(1e-6f));
+        }
+
+        [Test]
+        public void WidgetsAndHandControlMirrorBelowTheCentre()
+        {
+            var widgets = XrMenuRules.PalmSlotOffset(XrMenuRules.PalmSlot.Widgets);
+            var handControl = XrMenuRules.PalmSlotOffset(XrMenuRules.PalmSlot.HandControl);
+            Assert.That(widgets.x, Is.LessThan(0f));
+            Assert.That(handControl.x, Is.EqualTo(-widgets.x).Within(1e-6f));
+            Assert.That(handControl.y, Is.EqualTo(widgets.y).Within(1e-6f));
+            Assert.That(widgets.y, Is.LessThan(XrMenuRules.PalmRingLiftMeters));
         }
 
         [Test]

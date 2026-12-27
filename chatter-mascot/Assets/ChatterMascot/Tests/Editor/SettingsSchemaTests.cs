@@ -351,7 +351,7 @@ namespace ChatterMascot.Tests
             Assert.That(keys, Is.EqualTo(new[]
             {
                 null, null, SettingKeys.Mute, SettingKeys.Volume,
-                null, SettingKeys.XrHeight,
+                null, SettingKeys.XrHeight, SettingKeys.WidgetsOpen,
                 null, SettingKeys.MotionPreview, SettingKeys.MotionPreviewPlay,
                 SettingKeys.Walk, SettingKeys.CursorGaze, SettingKeys.Blink,
                 null, SettingKeys.AssetSync, SettingKeys.AssetSyncNow,
@@ -629,6 +629,23 @@ namespace ChatterMascot.Tests
             var labels = SettingsSchema.BuildXr(context).Where(s => s.Kind == SettingKind.Section).Select(s => s.Label);
 
             Assert.That(labels, Has.None.EqualTo(UiText.Ja.SectionRoom));
+        }
+
+        [Test]
+        public void XrWidgetsPageListsEveryWidgetWithItsStateAndBack()
+        {
+            var context = XrContext();
+            context.WidgetsOpen = true;
+            context.Widgets = new[] { ("clock", "時計", true), ("chair", "椅子", false) };
+
+            var items = SettingsSchema.BuildXr(context);
+
+            Assert.That(items.Select(s => s.Key), Is.EqualTo(new[]
+            {
+                null, SettingKeys.WidgetPrefix + "clock", SettingKeys.WidgetPrefix + "chair", SettingKeys.WidgetsBack,
+            }));
+            Assert.That(items[1].Value, Is.EqualTo("true"));
+            Assert.That(items[2].Value, Is.EqualTo("false"));
         }
 
         [Test]

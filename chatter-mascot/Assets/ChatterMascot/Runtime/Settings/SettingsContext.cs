@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using ChatterMascot.Ui;
 using ChatterMascot.Xr;
@@ -93,5 +94,12 @@ namespace ChatterMascot.Settings
 
         /// <summary>ペアリングの要求が走っているか</summary>
         public bool PairingRunning { get; set; }
+
+        /// <summary>ウィジェットの一覧のサブページを開いているか。★ <b>保存しない</b>。</summary>
+        public bool WidgetsOpen { get; set; }
+
+        /// <summary>置けるウィジェット。XR だけが使う。</summary>
+        public IReadOnlyList<(string Id, string Name, bool Placed)> Widgets { get; set; } =
+            Array.Empty<(string, string, bool)>();
     }
 }

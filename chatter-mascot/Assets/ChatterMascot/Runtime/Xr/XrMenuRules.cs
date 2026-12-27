@@ -144,24 +144,25 @@ namespace ChatterMascot.Xr
         }
 
         /// <summary>手のひらのボタンの置き場所。値は <see cref="PalmSlotOffset"/> と配列の添字に使う。</summary>
-        public enum PalmSlot { Settings = 0, Mute = 1, HostDim = 2, HandControl = 3, Share = 4 }
+        public enum PalmSlot { Settings = 0, Mute = 1, HostDim = 2, HandControl = 3, Share = 4, Widgets = 5 }
 
         /// <summary><see cref="PalmSlot"/> の数。</summary>
-        public const int PalmSlotCount = 5;
+        public const int PalmSlotCount = 6;
 
         /// <summary>隣り合うボタンの中心の間隔（m）。既定値。</summary>
         public const float PalmButtonSpacingMeters = 0.048f;
 
-        /// <summary>真上から時計回りに測った、各置き場所の角度（度）。頂点が下を向く正五角形。</summary>
+        /// <summary>真上から時計回りに測った、各置き場所の角度（度）。上下が平らな正六角形。</summary>
         private static float SlotAngleDegrees(PalmSlot slot)
         {
             switch (slot)
             {
-                case PalmSlot.Settings: return -36f;
-                case PalmSlot.Mute: return 36f;
-                case PalmSlot.HostDim: return 108f;
-                case PalmSlot.HandControl: return 180f;
-                default: return -108f;
+                case PalmSlot.Settings: return -30f;
+                case PalmSlot.Mute: return 30f;
+                case PalmSlot.HostDim: return 90f;
+                case PalmSlot.HandControl: return 150f;
+                case PalmSlot.Widgets: return -150f;
+                default: return -90f;
             }
         }
 
@@ -176,7 +177,7 @@ namespace ChatterMascot.Xr
         /// </summary>
         public static Vector2 PalmSlotOffset(PalmSlot slot)
         {
-            var radius = PalmButtonSpacingMeters / (2f * Mathf.Sin(36f * Mathf.Deg2Rad));
+            var radius = PalmButtonSpacingMeters / (2f * Mathf.Sin(Mathf.PI / PalmSlotCount));
             var angle = SlotAngleDegrees(slot) * Mathf.Deg2Rad;
             return new Vector2(Mathf.Sin(angle), Mathf.Cos(angle)) * radius + new Vector2(0f, PalmRingLiftMeters);
         }
@@ -212,7 +213,7 @@ namespace ChatterMascot.Xr
         /// <summary>
         /// 手のひらのボタンの見た目の大きさ（m）。既定値。
         ///
-        /// ★ 歯車より小さくする。5 つを輪にすると、歯車と同じ大きさでは手のひらから大きくはみ出す。
+        /// ★ 歯車より小さくする。6 つを輪にすると、歯車と同じ大きさでは手のひらから大きくはみ出す。
         /// </summary>
         public const float PalmButtonWorldSizeMeters = 0.028f;
 

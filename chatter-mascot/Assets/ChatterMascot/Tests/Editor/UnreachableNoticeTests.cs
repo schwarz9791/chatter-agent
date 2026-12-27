@@ -63,7 +63,7 @@ namespace ChatterMascot.Tests
                     text.PairingNeededToast, text.ServerUnreachableToast, text.ServerNotFoundToast,
                     text.AddressUnreachableToast, text.TargetUnreachableToast, text.UpdateAvailableToast("1.2.3"), text.XrScreenCertChanged,
                     text.XrScreenApprove("123456"), text.XrMicOn, text.XrMicOff, text.XrMicPermissionDenied,
-                    text.XrPairing, text.XrPairDone,
+                    text.XrPairing, text.XrPairDone, text.XrWidgetModelFailed("sample"),
                 };
                 foreach (var toast in toasts)
                 {

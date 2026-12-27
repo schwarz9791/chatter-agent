@@ -51,23 +51,14 @@ namespace ChatterMascot.Xr
         public Vector2 Corner(int index) =>
             ToWorld(new Vector2((index & 1) == 0 ? _waypoint.x : -_waypoint.x, (index & 2) == 0 ? _waypoint.y : -_waypoint.y));
 
-        /// <summary>中の点から外へ出る点を、近い辺の順に 4 つ <paramref name="into"/> へ書く。</summary>
-        public void Exits(Vector2 point, Vector2[] into)
+        /// <summary>中の点から、辺ごとの出口（0〜3）。</summary>
+        public Vector2 Exit(Vector2 point, int index)
         {
             var local = ToLocal(point);
-            var x = local.x < 0f ? -_waypoint.x : _waypoint.x;
-            var y = local.y < 0f ? -_waypoint.y : _waypoint.y;
-            var xFirst = _blocked.x - Mathf.Abs(local.x) <= _blocked.y - Mathf.Abs(local.y);
-
-            var nearX = ToWorld(new Vector2(x, local.y));
-            var nearY = ToWorld(new Vector2(local.x, y));
-            var farX = ToWorld(new Vector2(-x, local.y));
-            var farY = ToWorld(new Vector2(local.x, -y));
-            into[0] = xFirst ? nearX : nearY;
-            into[1] = xFirst ? nearY : nearX;
-            // 反対側の 2 辺は、向かいの辺が近いほど遠い
-            into[2] = xFirst ? farY : farX;
-            into[3] = xFirst ? farX : farY;
+            var side = (index & 1) == 0 ? 1f : -1f;
+            return ToWorld((index & 2) == 0
+                ? new Vector2(side * _waypoint.x, local.y)
+                : new Vector2(local.x, side * _waypoint.y));
         }
 
         private Vector2 ToLocal(Vector2 point)
@@ -102,10 +93,12 @@ namespace ChatterMascot.Xr
         /// <summary>これより近い経由点は着いたものとして扱う（m）。</summary>
         private const float ReachedMeters = 0.001f;
 
+        /// <summary>障害物の中から外へ出る区間の重み。全体の長さより、近い所から外へ出ることを優先する。</summary>
+        private const float ExitWeight = 100f;
+
         private const int Goal = 0;
         private const int Start = 1;
 
-        private readonly Vector2[] _exits = new Vector2[4];
         private Vector2[] _nodes = new Vector2[2];
         private float[] _cost = new float[2];
         private int[] _towardGoal = new int[2];
@@ -118,12 +111,8 @@ namespace ChatterMascot.Xr
             if (obstacles == null || obstacles.Count == 0) return true;
             if (Blocked(to, obstacles)) return false;
 
-            for (var i = 0; i < obstacles.Count; i++)
-            {
-                if (obstacles[i].Contains(from)) return TryExit(from, obstacles[i], obstacles, center, radius, out next);
-            }
-
-            if (Clear(from, to, obstacles)) return true;
+            var inside = Blocked(from, obstacles);
+            if (!inside && Clear(from, to, obstacles)) return true;
 
             var count = CollectNodes(from, to, obstacles, center, radius);
             // 目的地側から解き、始点に届いた時点の手前の点が次の点になる
@@ -147,7 +136,10 @@ namespace ChatterMascot.Xr
                 if (current < 0) return false;
                 if (current == Start)
                 {
-                    next = _nodes[_towardGoal[Start]];
+                    // 着いた経由点は飛ばす。候補から外すと、少し離れるたびに経路が切り替わって往復する
+                    var node = _towardGoal[Start];
+                    while (node != Goal && Vector2.Distance(_nodes[node], from) <= ReachedMeters) node = _towardGoal[node];
+                    next = _nodes[node];
                     return true;
                 }
                 _done[current] = true;
@@ -155,7 +147,8 @@ namespace ChatterMascot.Xr
                 for (var i = 0; i < count; i++)
                 {
                     if (_done[i]) continue;
-                    var cost = best + Vector2.Distance(_nodes[current], _nodes[i]);
+                    var length = Vector2.Distance(_nodes[current], _nodes[i]);
+                    var cost = best + (inside && i == Start ? length * ExitWeight : length);
                     if (cost >= _cost[i] || !Clear(_nodes[current], _nodes[i], obstacles)) continue;
                     _cost[i] = cost;
                     _towardGoal[i] = current;
@@ -166,7 +159,7 @@ namespace ChatterMascot.Xr
         private int CollectNodes(
             Vector2 from, Vector2 to, IReadOnlyList<WalkObstacle> obstacles, Vector2 center, float radius)
         {
-            var capacity = 2 + obstacles.Count * 4;
+            var capacity = 2 + obstacles.Count * 8;
             if (_nodes.Length < capacity)
             {
                 _nodes = new Vector2[capacity];
@@ -180,30 +173,23 @@ namespace ChatterMascot.Xr
             var count = 2;
             for (var i = 0; i < obstacles.Count; i++)
             {
-                for (var corner = 0; corner < 4; corner++)
+                var exits = obstacles[i].Contains(from);
+                for (var side = 0; side < 4; side++)
                 {
-                    var point = obstacles[i].Corner(corner);
-                    var offset = point - center;
-                    if (offset.magnitude > radius) point = center + offset.normalized * (radius * RimInsetRatio);
-                    if (Vector2.Distance(point, from) <= ReachedMeters || Blocked(point, obstacles)) continue;
-                    _nodes[count++] = point;
+                    count = AddNode(count, obstacles[i].Corner(side), obstacles, center, radius);
+                    if (exits) count = AddNode(count, obstacles[i].Exit(from, side), obstacles, center, radius);
                 }
             }
             return count;
         }
 
-        private bool TryExit(
-            Vector2 from, WalkObstacle inside, IReadOnlyList<WalkObstacle> obstacles, Vector2 center, float radius,
-            out Vector2 next)
+        private int AddNode(int count, Vector2 point, IReadOnlyList<WalkObstacle> obstacles, Vector2 center, float radius)
         {
-            inside.Exits(from, _exits);
-            foreach (var exit in _exits)
-            {
-                next = exit;
-                if (Vector2.Distance(exit, center) <= radius && !Blocked(exit, obstacles)) return true;
-            }
-            next = from;
-            return false;
+            var offset = point - center;
+            if (offset.magnitude > radius) point = center + offset.normalized * (radius * RimInsetRatio);
+            if (Blocked(point, obstacles)) return count;
+            _nodes[count] = point;
+            return count + 1;
         }
 
         private static bool Blocked(Vector2 point, IReadOnlyList<WalkObstacle> obstacles)
@@ -215,11 +201,12 @@ namespace ChatterMascot.Xr
             return false;
         }
 
+        /// <summary>障害物を横切らずに行けるか。<paramref name="to"/> を含む障害物は、中から外へ出られるように見ない。</summary>
         private static bool Clear(Vector2 from, Vector2 to, IReadOnlyList<WalkObstacle> obstacles)
         {
             for (var i = 0; i < obstacles.Count; i++)
             {
-                if (obstacles[i].Crosses(from, to)) return false;
+                if (!obstacles[i].Contains(to) && obstacles[i].Crosses(from, to)) return false;
             }
             return true;
         }

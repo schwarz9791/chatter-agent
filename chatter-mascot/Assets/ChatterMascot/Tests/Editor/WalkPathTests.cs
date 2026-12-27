@@ -71,6 +71,46 @@ namespace ChatterMascot.Tests
         }
 
         [Test]
+        public void LeavesOverlappingObstaclesInAnyOrder()
+        {
+            var chair = new WalkObstacle(new Vector2(-0.196f, 0.003f), new Vector2(0.0345f, 0.035f), 230f, BodyRadius);
+            var clock = new WalkObstacle(new Vector2(-0.148f, -0.089f), new Vector2(0.08f, 0.01f), 105f, BodyRadius);
+            var from = new Vector2(-0.162f, -0.035f);
+            var to = new Vector2(0.1f, 0.1f);
+            var path = new WalkPath();
+
+            Assert.That(path.TryNext(from, to, new[] { chair, clock }, Center, Radius, out var next), Is.True);
+            Assert.That(path.TryNext(from, to, new[] { clock, chair }, Center, Radius, out var swapped), Is.True);
+            Assert.That(swapped, Is.EqualTo(next));
+        }
+
+        [Test]
+        public void LeavesTowardTheSideThatReachesTheDestination()
+        {
+            var clock = new WalkObstacle(new Vector2(0f, 0.15f), new Vector2(0.08f, 0.01f), 0f, BodyRadius);
+
+            var found = new WalkPath().TryNext(
+                new Vector2(0f, 0.17f), new Vector2(0f, -0.1f), new[] { clock }, Center, Radius, out var next);
+
+            Assert.That(found, Is.True);
+            Assert.That(next.y, Is.LessThan(0.15f));
+        }
+
+        [Test]
+        public void LeavesThroughTheOppositeSideWhenTheNearestIsBlocked()
+        {
+            var lid = new WalkObstacle(new Vector2(0f, 0.08f), new Vector2(0.03f, 0.01f), 0f, BodyRadius);
+            var from = new Vector2(0f, 0.001f);
+
+            var found = new WalkPath().TryNext(
+                from, new Vector2(0f, -0.15f), new[] { Clock, lid }, Center, Radius, out var next);
+
+            Assert.That(found, Is.True);
+            Assert.That(next.x, Is.EqualTo(from.x).Within(1e-5f));
+            Assert.That(next.y, Is.LessThan(from.y));
+        }
+
+        [Test]
         public void FailsWhenAWallClosesTheCircle()
         {
             var wall = new WalkObstacle(Center, new Vector2(0.3f, 0.01f), 0f, BodyRadius);

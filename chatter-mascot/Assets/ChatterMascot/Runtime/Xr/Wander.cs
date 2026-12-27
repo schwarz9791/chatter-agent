@@ -226,24 +226,27 @@ namespace ChatterMascot.Xr
                 if (next != _target) turnPace *= 0.5f / Mathf.Abs(Mathf.Sin(bearing));
                 var pace = Mathf.Min(speed, turnPace) * Mathf.Max(0f, Mathf.Cos(bearing));
                 var moved = Advance(Position, Position + Forward(YawDegrees) * (pace * dt), center, radius);
-                if (!Blocks(Position, moved, next, obstacles)) Position = moved;
+                if (!Blocks(Position, moved, next, YawDegrees != targetYaw, obstacles)) Position = moved;
             }
 
             if (Vector2.Distance(Position, _target) <= ArrivalMeters) Phase = WanderPhase.Facing;
         }
 
         /// <summary>
-        /// 捨てる一歩か。障害物に入る一歩と、見えていた次の点を障害物の陰にする一歩（旋回の弧が角の内側へ
+        /// 捨てる一歩か。障害物に入る一歩と、向き直りながら次の点を障害物の陰にする一歩（旋回の弧が角の内側へ
         /// 流れて同じ場所を回り続ける）。今いる場所を含む障害物は、外へ出られるように見ない。
+        ///
+        /// ★ <b>向き終わったら陰は見ない。</b> 次の点へまっすぐ進む一歩も座標の丸めで陰に入ることがあり、
+        ///   捨てると位置も向きも変わらないまま止まり続ける。
         /// </summary>
-        private static bool Blocks(Vector2 from, Vector2 to, Vector2 next, IReadOnlyList<WalkObstacle> obstacles)
+        private static bool Blocks(Vector2 from, Vector2 to, Vector2 next, bool turning, IReadOnlyList<WalkObstacle> obstacles)
         {
             if (obstacles == null) return false;
             for (var i = 0; i < obstacles.Count; i++)
             {
                 var obstacle = obstacles[i];
                 if (obstacle.Contains(from)) continue;
-                if (obstacle.Contains(to) || (!obstacle.Crosses(from, next) && obstacle.Crosses(to, next))) return true;
+                if (obstacle.Contains(to) || (turning && !obstacle.Crosses(from, next) && obstacle.Crosses(to, next))) return true;
             }
             return false;
         }

@@ -469,6 +469,42 @@ namespace ChatterMascot.Tests
             Assert.That(Vector2.Distance(wander.Position, target), Is.LessThanOrEqualTo(Wander.ArrivalMeters));
         }
 
+        /// <summary>原点から離れた座標の丸めで、角を回った後に止まらない。</summary>
+        [Test]
+        public void KeepsWalkingPastACornerFarFromTheOrigin() => AssertArrives(
+            new Vector2(1.5f, 2.5f), new Vector2(1.516f, 2.686f), 231f, new Vector2(1.335f, 2.449f),
+            new WalkObstacle(new Vector2(1.378f, 2.363f), ChairHalf, 292f, BodyRadius),
+            new WalkObstacle(new Vector2(1.558f, 2.528f), ClockHalf, 12f, BodyRadius));
+
+        [Test]
+        public void LeavesAnObstacleWithoutHeadingIntoAnother() => AssertArrives(
+            Origin, new Vector2(0.091f, -0.012f), 161f, new Vector2(-0.069f, 0.174f),
+            new WalkObstacle(new Vector2(0.002f, -0.01f), ChairHalf, 134f, BodyRadius),
+            new WalkObstacle(new Vector2(0.099f, -0.025f), ClockHalf, 87f, BodyRadius));
+
+        [Test]
+        public void DoesNotGoBackAndForthBetweenWaypoints() => AssertArrives(
+            Origin, new Vector2(-0.152f, 0.074f), 192f, new Vector2(-0.034f, -0.181f),
+            new WalkObstacle(new Vector2(0.001f, -0.008f), ChairHalf, 66f, BodyRadius),
+            new WalkObstacle(new Vector2(-0.097f, -0.033f), ClockHalf, 235f, BodyRadius));
+
+        private static void AssertArrives(
+            Vector2 center, Vector2 start, float yaw, Vector2 target, params WalkObstacle[] obstacles)
+        {
+            var speed = Wander.Speed(0.53f, 2, 1.30f, 0.147f);
+            var wander = new Wander(start, yaw);
+            wander.GoTo(0.0, target);
+
+            var now = 0.0;
+            while (wander.Phase == WanderPhase.Walking && now < Wander.MaxWalkSeconds)
+            {
+                now += 1.0 / 72.0;
+                wander.Update(now, false, true, center, ObstacleRadius, speed, CameraXz, () => 0.5, obstacles);
+            }
+
+            Assert.That(Vector2.Distance(wander.Position, target), Is.LessThanOrEqualTo(Wander.ArrivalMeters));
+        }
+
         [Test]
         public void StopsWhenAnObstacleIsPutOnTheDestination()
         {

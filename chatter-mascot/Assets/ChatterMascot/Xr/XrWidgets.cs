@@ -156,6 +156,23 @@ namespace ChatterMascot.Xr
             Debug.Log($"[Mascot] XR widgets: removed {id}");
         }
 
+        /// <summary>歩くキャラが避けるもの。頭に乗っているものは含めない。</summary>
+        public void CollectObstacles(float floorY, float characterHeight, List<WalkObstacle> into)
+        {
+            into.Clear();
+            foreach (var widget in _placed.Values)
+            {
+                if (widget == null || _riders.Contains(widget)) continue;
+                var root = widget.transform;
+                if (WidgetRules.TryObstacle(
+                        root.TransformPoint(widget.Collider.center), Vector3.Scale(widget.Collider.size, root.localScale),
+                        root.eulerAngles.y, floorY, characterHeight, out var obstacle))
+                {
+                    into.Add(obstacle);
+                }
+            }
+        }
+
         /// <summary>レイが当たる、いちばん近いウィジェット。</summary>
         public bool Pick(Ray ray, float maxDistance, out RaycastHit hit, out XrWidget widget)
         {

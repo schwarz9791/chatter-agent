@@ -65,6 +65,9 @@ namespace ChatterMascot.Xr
         private SphereCollider _gearCollider;
         private readonly PalmButton[] _palm = new PalmButton[XrMenuRules.PalmSlotCount];
 
+        /// <summary>輪の中央の時刻と電池。押せない。</summary>
+        private GameObject _palmStatus;
+
         private Image _gearHover;
 
         /// <summary>カーソルが指している呼び出し口と、それを記録したフレーム。</summary>
@@ -173,6 +176,8 @@ namespace ChatterMascot.Xr
             BuildPalmButton(XrMenuRules.PalmSlot.HandControl, "HandControlOnIcon", "✋");
             BuildPalmButton(XrMenuRules.PalmSlot.Share, "ScreenShareIcon", "⇪");
             BuildPalmButton(XrMenuRules.PalmSlot.Widgets, "WidgetsIcon", "▦");
+            _palmStatus = XrWidgetCard.BuildPalmStatus();
+            _palmStatus.SetActive(false);
             _settingsIcon = Resources.Load<Sprite>("SettingsIcon");
             _muteIcon = Resources.Load<Sprite>("VolumeOffIcon");
             _unmuteIcon = Resources.Load<Sprite>("VolumeOnIcon");
@@ -1250,6 +1255,7 @@ namespace ChatterMascot.Xr
             else
             {
                 foreach (var button in _palm) button.Go.SetActive(false);
+                _palmStatus.SetActive(false);
             }
 
             var gearVisible = _stage.Model != null &&
@@ -1280,6 +1286,10 @@ namespace ChatterMascot.Xr
             var connected = link != ShareLink.Disconnected;
 
             var rotation = _hands.ButtonRotation;
+            _palmStatus.transform.SetPositionAndRotation(
+                _hands.ButtonPosition + rotation * new Vector3(0f, XrMenuRules.PalmRingLiftMeters, 0f), rotation);
+            _palmStatus.SetActive(true);
+
             var host = MascotSettingsHost.Instance;
             var current = host != null ? host.Current : MascotSettings.Defaults;
             for (var i = 0; i < _palm.Length; i++)

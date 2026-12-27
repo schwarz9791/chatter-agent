@@ -38,6 +38,35 @@ namespace ChatterMascot.Tests
             Assert.That(WidgetRules.IsOverHead(top + new Vector3(side, up, 0f), top, 0.2f), Is.EqualTo(expected));
         }
 
+        [TestCase(-0.5f)] // 床より下
+        [TestCase(0.7f)]  // 別の机の上
+        public void ABoxOffTheBodyHeightIsNotAnObstacle(float centerY)
+        {
+            var box = new Vector3(0.1f, 0.1f, 0.1f);
+            Assert.That(WidgetRules.TryObstacle(new Vector3(0f, centerY, 0f), box, 0f, 0f, 0.25f, out _), Is.False);
+        }
+
+        [TestCase(0f)]
+        [TestCase(-1f)]
+        [TestCase(float.NaN)]
+        public void WithoutACharacterHeightThereIsNoObstacle(float height)
+        {
+            Assert.That(WidgetRules.TryObstacle(Vector3.zero, Vector3.one, 0f, 0f, height, out _), Is.False);
+        }
+
+        [Test]
+        public void ABoxAtBodyHeightBecomesAnObstacleWidenedByTheBody()
+        {
+            var found = WidgetRules.TryObstacle(
+                new Vector3(1f, 0.1f, 2f), new Vector3(0.2f, 0.1f, 0.02f), 0f, 0f, 0.25f, out var obstacle);
+
+            Assert.That(found, Is.True);
+            // 半分の寸法 (0.1, 0.01) に体の半径 0.03 を足した範囲
+            Assert.That(obstacle.Contains(new Vector2(1.129f, 2.039f)), Is.True);
+            Assert.That(obstacle.Contains(new Vector2(1.131f, 2f)), Is.False);
+            Assert.That(obstacle.Contains(new Vector2(1f, 2.041f)), Is.False);
+        }
+
         [Test]
         public void TheColumnGrowsWithTheCharacter()
         {

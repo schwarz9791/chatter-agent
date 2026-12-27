@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using ChatterMascot.Vrm;
 using Unity.XR.CoreUtils;
 using UnityEngine;
@@ -68,9 +69,14 @@ namespace ChatterMascot.Xr
         private bool _modelHeld;
 
         private Wander _wander;
+        private XrWidgets _widgets;
 
-        public void Begin(XROrigin origin, VrmStage stage)
+        /// <summary>置いたもののうち避けるもの。<see cref="Update"/> で集め直す。</summary>
+        private readonly List<WalkObstacle> _obstacles = new List<WalkObstacle>();
+
+        internal void Begin(XROrigin origin, VrmStage stage, XrWidgets widgets)
         {
+            _widgets = widgets;
             _origin = origin;
             _stage = stage;
             _character = stage.ModelAnchor.GetComponent<VrmCharacter>();
@@ -263,7 +269,7 @@ namespace ChatterMascot.Xr
         }
 
         /// <summary>
-        /// 歩行の準備と範囲だけを見る。<c>Started</c> は「ここまでは通った」の意味で、
+        /// 歩行の準備と範囲、置いたものに重ならないかだけを見る。<c>Started</c> は「ここまでは通った」の意味で、
         /// 発話中・他のモーション中かは呼び出し側が見る。
         /// </summary>
         private WalkToResult ClassifyWalkAim(Ray ray, out Vector2 point)
@@ -272,6 +278,10 @@ namespace ChatterMascot.Xr
             if (!Active || _wander == null || _character == null) return WalkToResult.Rejected;
             if (!TryFloorPoint(ray, out point)) return WalkToResult.Rejected;
             if (Vector2.Distance(point, _center) > _radius * Wander.AreaScale(ColliderHeightMeters())) return WalkToResult.OutOfRange;
+            foreach (var obstacle in _obstacles)
+            {
+                if (obstacle.Contains(point)) return WalkToResult.Rejected;
+            }
             return WalkToResult.Started;
         }
 
@@ -351,10 +361,11 @@ namespace ChatterMascot.Xr
             var held = _handleHeld || _modelHeld;
             var speed = Wander.Speed(StrideMeters, StepsPerCycle, CycleSeconds, _stage.ModelAnchor.localScale.x);
             var cameraXz = CameraPositionXz();
+            _widgets.CollectObstacles(_floorY, height, _obstacles);
 
             _wander.Update(
                 now, _character.Speaking, _character.CanWalk && !held,
-                _center, _radius * areaScale, speed, cameraXz, RandomDouble);
+                _center, _radius * areaScale, speed, cameraXz, RandomDouble, _obstacles);
 
             // ★★ <b>状態とモーションは毎フレーム突き合わせる。遷移した瞬間だけを見ない。</b>
             //   遷移だけを見ると、外から目的地を指された回（Wander.GoTo）を取りこぼし、

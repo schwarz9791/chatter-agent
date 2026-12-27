@@ -291,11 +291,11 @@ namespace ChatterMascot.Xr
                 // ★ 配置の後にすること。配置前につまむと、XrPlacement.Solve が動く前の
                 //   （まだ正しくない）アンカーを掴ませてしまう
                 var walk = _origin.gameObject.AddComponent<XrWalk>();
-                walk.Begin(_origin, _stage);
-                var screens = _origin.gameObject.AddComponent<XrScreenLink>();
-                screens.Begin(_origin);
                 var widgets = _origin.gameObject.AddComponent<XrWidgets>();
                 widgets.Begin(_origin, _stage);
+                walk.Begin(_origin, _stage, widgets);
+                var screens = _origin.gameObject.AddComponent<XrScreenLink>();
+                screens.Begin(_origin);
                 var grab = _origin.gameObject.AddComponent<XrGrab>();
                 var planeWires = _origin.gameObject.AddComponent<XrPlaneWires>();
                 _origin.gameObject.AddComponent<XrPlaneWatch>();

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace ChatterMascot.Xr
@@ -61,6 +62,7 @@ namespace ChatterMascot.Xr
         public Vector2 Position { get; private set; }
         public float YawDegrees { get; private set; }
 
+        private readonly WalkPath _path = new WalkPath();
         private Vector2 _target;
         private double _walkStartedAt;
 
@@ -122,10 +124,11 @@ namespace ChatterMascot.Xr
         /// <param name="speed">移動速度（m/s）。<see cref="Speed"/> で求める</param>
         /// <param name="cameraPositionXz">向き直る先（カメラの xz）</param>
         /// <param name="random">0以上1未満の乱数源</param>
+        /// <param name="obstacles">回り込む障害物。null なら無し</param>
         public void Update(
             double now, bool speaking, bool canWalk,
             Vector2 center, float radius, float speed,
-            Vector2 cameraPositionXz, Func<double> random)
+            Vector2 cameraPositionXz, Func<double> random, IReadOnlyList<WalkObstacle> obstacles = null)
         {
             var dt = _hasLastUpdate ? Mathf.Max(0f, (float)(now - _lastUpdateAt)) : 0f;
             _lastUpdateAt = now;
@@ -149,10 +152,10 @@ namespace ChatterMascot.Xr
             switch (Phase)
             {
                 case WanderPhase.Resting:
-                    UpdateResting(now, center, radius, speed, random);
+                    UpdateResting(now, center, radius, speed, random, obstacles);
                     break;
                 case WanderPhase.Walking:
-                    UpdateWalking(now, dt, center, radius, speed);
+                    UpdateWalking(now, dt, center, radius, speed, obstacles);
                     break;
                 case WanderPhase.Facing:
                     UpdateFacing(dt, cameraPositionXz);
@@ -160,7 +163,8 @@ namespace ChatterMascot.Xr
             }
         }
 
-        private void UpdateResting(double now, Vector2 center, float radius, float speed, Func<double> random)
+        private void UpdateResting(double now, Vector2 center, float radius, float speed, Func<double> random,
+            IReadOnlyList<WalkObstacle> obstacles)
         {
             if (!_nextWanderArmed)
             {
@@ -177,6 +181,7 @@ namespace ChatterMascot.Xr
             {
                 var destination = PickDestination(center, radius, random);
                 if (Vector2.Distance(destination, Position) < minTravel) continue;
+                if (!_path.TryNext(Position, destination, obstacles, center, radius, out _)) continue;
 
                 _target = destination;
                 Phase = WanderPhase.Walking;
@@ -188,7 +193,8 @@ namespace ChatterMascot.Xr
             _nextWanderAt = now + RandomWaitSeconds(random);
         }
 
-        private void UpdateWalking(double now, float dt, Vector2 center, float radius, float speed)
+        private void UpdateWalking(double now, float dt, Vector2 center, float radius, float speed,
+            IReadOnlyList<WalkObstacle> obstacles)
         {
             if (now - _walkStartedAt > MaxWalkSeconds)
             {
@@ -196,23 +202,50 @@ namespace ChatterMascot.Xr
                 return;
             }
 
-            // ★★ <b>進むのは「目的地の方向」ではなく「体の正面」。</b> 目的地へ直接寄せると、
+            // 経路は毎フレーム解き直すので、歩いている途中で障害物が変わっても追従する
+            if (!_path.TryNext(Position, _target, obstacles, center, radius, out var next))
+            {
+                Phase = WanderPhase.Facing;
+                return;
+            }
+
+            // ★★ <b>進むのは「次の点の方向」ではなく「体の正面」。</b> 点へ直接寄せると、
             //   向き直っている間は正面と進行方向がずれて横へ滑って見える。正面へ進めば、
             //   回りながら歩いてもカーブを描くだけで滑らない。
             // ★ <b>一歩の速さは旋回速度×残りの距離で頭打ちにする。</b> 並進で生じる方位角の
             //   変化を旋回の速さ以下に抑えることで、向きが方位に追いつき続ける
             //   ——真横・背後の目的地では歩幅が縮んでその場に近い足踏みになり
             //   （歩行クリップは流し続ける）、向き直りが済むにつれて歩幅も伸びる。
-            if (TryHorizontalYaw(Position, _target, out var targetYaw))
+            if (TryHorizontalYaw(Position, next, out var targetYaw))
             {
                 YawDegrees = Mathf.MoveTowardsAngle(YawDegrees, targetYaw, TurnDegreesPerSecond * dt);
                 var bearing = Mathf.DeltaAngle(YawDegrees, targetYaw) * Mathf.Deg2Rad;
-                var distance = Vector2.Distance(Position, _target);
-                var pace = Mathf.Min(speed, TurnDegreesPerSecond * Mathf.Deg2Rad * distance) * Mathf.Max(0f, Mathf.Cos(bearing));
-                Position = Advance(Position, Position + Forward(YawDegrees) * (pace * dt), center, radius);
+                var turnPace = TurnDegreesPerSecond * Mathf.Deg2Rad * Vector2.Distance(Position, next);
+                // ★ 経由点では手前で止まりかけないよう、方位のずれに応じてだけ抑える。並進で方位が
+                //   変わる速さを旋回の半分以下に収めるので、点の周りを回り続けない
+                if (next != _target) turnPace *= 0.5f / Mathf.Abs(Mathf.Sin(bearing));
+                var pace = Mathf.Min(speed, turnPace) * Mathf.Max(0f, Mathf.Cos(bearing));
+                var moved = Advance(Position, Position + Forward(YawDegrees) * (pace * dt), center, radius);
+                if (!Blocks(Position, moved, next, obstacles)) Position = moved;
             }
 
             if (Vector2.Distance(Position, _target) <= ArrivalMeters) Phase = WanderPhase.Facing;
+        }
+
+        /// <summary>
+        /// 捨てる一歩か。障害物に入る一歩と、見えていた次の点を障害物の陰にする一歩（旋回の弧が角の内側へ
+        /// 流れて同じ場所を回り続ける）。今いる場所を含む障害物は、外へ出られるように見ない。
+        /// </summary>
+        private static bool Blocks(Vector2 from, Vector2 to, Vector2 next, IReadOnlyList<WalkObstacle> obstacles)
+        {
+            if (obstacles == null) return false;
+            for (var i = 0; i < obstacles.Count; i++)
+            {
+                var obstacle = obstacles[i];
+                if (obstacle.Contains(from)) continue;
+                if (obstacle.Contains(to) || (!obstacle.Crosses(from, next) && obstacle.Crosses(to, next))) return true;
+            }
+            return false;
         }
 
         private void UpdateFacing(float dt, Vector2 cameraPositionXz)

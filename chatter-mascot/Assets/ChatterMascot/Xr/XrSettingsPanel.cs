@@ -188,7 +188,7 @@ namespace ChatterMascot.Xr
 
         /// <summary>
         /// 選んでいるタブのラベル。<b>ラベルで覚える</b>ので、パネルを閉じて開き直しても、
-        /// タブの無いページ（ペアリング）から戻っても保たれる。並びに無ければ先頭のタブを見せる。
+        /// タブの無いページ（ペアリング・ウィジェット）から戻っても保たれる。並びに無ければ先頭のタブを見せる。
         /// </summary>
         private string _selectedTab;
 
@@ -198,7 +198,7 @@ namespace ChatterMascot.Xr
         private int _hoveredTab = -1;
         private int _selectedTabIndex = -1;
 
-        /// <summary>直近のタブのあるページの高さ。タブの無いページ（ペアリング）も、この高さで縮尺を決める。</summary>
+        /// <summary>直近のタブのあるページの高さ。タブの無いページ（ペアリング・ウィジェット）も、この高さで縮尺を決める。</summary>
         private float _tabbedPanelHeight;
 
         /// <summary>

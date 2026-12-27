@@ -145,8 +145,7 @@ namespace ChatterMascot.Settings
             // ★ 「大きさ」だけでは何の大きさか読めないので、見出しで対象を示す
             items.Add(SettingSpec.Section(text.SectionModel));
             items.Add(BuildXrHeightSlider(c, settings));
-            // ★ 手の追跡が無くても一覧を開けるように、手のひらのボタンと別に置く。
-            //   接続・環境のタブはパネルの高さを決めるので、そちらには足さない
+            // ★ 手の追跡が無くても一覧を開けるように、手のひらのボタンと別に置く
             items.Add(SettingSpec.Button(SettingKeys.WidgetsOpen, text.XrWidgetsOpen));
 
             items.Add(SettingSpec.Section(text.SectionMotion));

@@ -654,8 +654,10 @@ namespace ChatterMascot.Xr
                     ToggleShare("palm share button");
                     break;
                 case XrMenuRules.PalmSlot.Widgets:
-                    _context.WidgetsOpen = true;
+                    // ★ 先にタブのページを組んでから替える。タブの無いページの縮尺は、タブのページの高さで決まる
                     OpenPanel();
+                    _context.WidgetsOpen = true;
+                    Refresh();
                     break;
             }
         }

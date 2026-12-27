@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using ChatterMascot.Ui;
 using ChatterMascot.Vrm;
 using Unity.XR.CoreUtils;
 using UnityEngine;
@@ -87,7 +88,7 @@ namespace ChatterMascot.Xr
                 {
                     foreach (var folder in folders)
                     {
-                        var spec = await ReadSpecAsync(id, folder);
+                        var spec = await ReadSpecAsync(id, folder, folders);
                         if (spec == null) continue;
                         _specs.Add(spec);
                         break;
@@ -117,11 +118,11 @@ namespace ChatterMascot.Xr
             }
         }
 
-        private async Task<WidgetSpec> ReadSpecAsync(string id, string folder)
+        private async Task<WidgetSpec> ReadSpecAsync(string id, string folder, IReadOnlyList<string> folders)
         {
             var loaded = await ReadAsync(folder, WidgetSpec.JsonFile);
             if (loaded.IsEmpty) return null;
-            if (WidgetSpec.TryParse(id, folder, Encoding.UTF8.GetString(loaded.Bytes), out var spec, out var error)) return spec;
+            if (WidgetSpec.TryParse(id, folders, Encoding.UTF8.GetString(loaded.Bytes), out var spec, out var error)) return spec;
             Debug.LogWarning($"[Mascot] XR widgets: ignoring {loaded.Candidate.Path}: {error}");
             return null;
         }
@@ -305,8 +306,7 @@ namespace ChatterMascot.Xr
             {
                 try
                 {
-                    var loaded = await ReadAsync(spec.Folder, WidgetSpec.ModelFile);
-                    if (!loaded.IsEmpty) model = await GlbLoader.LoadAsync(loaded.Bytes, loaded.Candidate.Path);
+                    model = await LoadModelAsync(spec);
                 }
                 catch (OperationCanceledException)
                 {
@@ -323,6 +323,8 @@ namespace ChatterMascot.Xr
             if (spec.Type == WidgetType.Model && model == null)
             {
                 Debug.LogWarning($"[Mascot] XR widgets: could not place {spec.Id}");
+                var text = UiText.For(Application.systemLanguage);
+                DeviceToast.Show(text.XrWidgetModelFailed(spec.Name(text)));
                 _placed.Remove(spec.Id);
                 return;
             }
@@ -331,6 +333,19 @@ namespace ChatterMascot.Xr
             _placed[spec.Id] = widget;
             PutInFront(widget);
             Debug.Log($"[Mascot] XR widgets: placed {spec.Id}");
+        }
+
+        /// <summary>読めた最初のモデル。どのフォルダにも無ければ null。</summary>
+        private async Task<GameObject> LoadModelAsync(WidgetSpec spec)
+        {
+            foreach (var folder in spec.Folders)
+            {
+                var loaded = await ReadAsync(folder, WidgetSpec.ModelFile);
+                if (loaded.IsEmpty) continue;
+                var model = await GlbLoader.LoadAsync(loaded.Bytes, loaded.Candidate.Path);
+                if (model != null || this == null) return model;
+            }
+            return null;
         }
 
         private XrWidget Build(WidgetSpec spec, GameObject model)

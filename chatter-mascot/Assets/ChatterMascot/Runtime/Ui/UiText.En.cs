@@ -154,5 +154,7 @@ namespace ChatterMascot.Ui
         public override string XrMicPermissionDenied =>
             "Microphone permission is off, so it can't be forwarded to the host.\nAllow it in the device settings.";
         public override string XrPlanesLost => "Can't detect planes\nRestart the app.";
+        public override string XrWidgetModelFailed(string name) =>
+            $"Can't load the model for \"{name}\"\nCheck its model.glb.";
     }
 }

@@ -148,7 +148,7 @@ Package Manager.
       License, Version 1.1.
       Used for the XR clock widget:
       `chatter-mascot/Assets/ChatterMascot/Resources/Nunito-SemiBold.ttf`.
-      A static instance (weight 400) generated from the variable font.
+      A static instance (weight 600) generated from the variable font.
 
       --- Full text of the Nunito license ---
 

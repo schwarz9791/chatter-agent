@@ -16,9 +16,11 @@ namespace ChatterMascot.Tests
     {
         private static string Root => Path.Combine(Application.dataPath, "StreamingAssets", WidgetSpec.FolderName);
 
+        private static readonly string[] Folders = { "/data/widgets/sample", "/streaming/widgets/sample" };
+
         private static WidgetSpec Parse(string json)
         {
-            Assert.That(WidgetSpec.TryParse("sample", "/w/sample", json, out var spec, out var error), Is.True, error);
+            Assert.That(WidgetSpec.TryParse("sample", Folders, json, out var spec, out var error), Is.True, error);
             return spec;
         }
 
@@ -37,7 +39,7 @@ namespace ChatterMascot.Tests
             {
                 var folder = Path.Combine(Root, id);
                 var json = File.ReadAllText(Path.Combine(folder, WidgetSpec.JsonFile));
-                Assert.That(WidgetSpec.TryParse(id, folder, json, out var spec, out var error), Is.True, id + ": " + error);
+                Assert.That(WidgetSpec.TryParse(id, new[] { folder }, json, out var spec, out var error), Is.True, id + ": " + error);
                 if (spec.Type != WidgetType.Model) continue;
                 Assert.That(File.Exists(Path.Combine(folder, WidgetSpec.ModelFile)), Is.True, id);
             }
@@ -60,7 +62,7 @@ namespace ChatterMascot.Tests
         [TestCase("{\"type\":\"clock\",\"hover\":\"0.01\"}")]
         public void RejectsWithAReason(string json)
         {
-            Assert.That(WidgetSpec.TryParse("sample", "/w/sample", json, out var spec, out var error), Is.False);
+            Assert.That(WidgetSpec.TryParse("sample", Folders, json, out var spec, out var error), Is.False);
             Assert.That(spec, Is.Null);
             Assert.That(error, Is.Not.Empty);
         }
@@ -98,6 +100,13 @@ namespace ChatterMascot.Tests
             Assert.That(Parse("{\"type\":\"clock\",\"name\":{\"ja\":\"時計\"}}").Name(UiText.En), Is.EqualTo("時計"));
             Assert.That(Parse("{\"type\":\"clock\",\"name\":\"Watch\"}").Name(UiText.Ja), Is.EqualTo("Watch"));
             Assert.That(Parse("{\"type\":\"clock\"}").Name(UiText.Ja), Is.EqualTo("sample"));
+        }
+
+        /// <summary>設定を手置きから読んでも、モデルは同梱からも探せる。</summary>
+        [Test]
+        public void KeepsEveryFolderToLookForTheModelIn()
+        {
+            Assert.That(Parse("{\"type\":\"model\"}").Folders, Is.EqualTo(Folders));
         }
 
         [Test]

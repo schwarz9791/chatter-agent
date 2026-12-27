@@ -49,17 +49,17 @@ namespace ChatterMascot.Xr
         /// <summary>キャラクターの頭に乗せられるか。</summary>
         public bool OnHead { get; }
 
-        /// <summary>定義を読んだフォルダ。</summary>
-        public string Folder { get; }
+        /// <summary>このウィジェットのファイルを探すフォルダ。試す順。</summary>
+        public IReadOnlyList<string> Folders { get; }
 
-        private WidgetSpec(string id, WidgetType type, float? fitHeight, float hover, bool onHead, string folder, string nameJa, string nameEn)
+        private WidgetSpec(string id, WidgetType type, float? fitHeight, float hover, bool onHead, IReadOnlyList<string> folders, string nameJa, string nameEn)
         {
             Id = id;
             Type = type;
             FitHeight = fitHeight;
             Hover = hover;
             OnHead = onHead;
-            Folder = folder;
+            Folders = folders;
             _nameJa = nameJa;
             _nameEn = nameEn;
         }
@@ -74,7 +74,7 @@ namespace ChatterMascot.Xr
         }
 
         /// <summary>解釈できなければ false と理由。知らないキーは無視する。</summary>
-        public static bool TryParse(string id, string folder, string json, out WidgetSpec spec, out string error)
+        public static bool TryParse(string id, IReadOnlyList<string> folders, string json, out WidgetSpec spec, out string error)
         {
             spec = null;
             JObject root;
@@ -126,7 +126,7 @@ namespace ChatterMascot.Xr
             var localized = name as JObject;
             var single = StringOf(name);
             spec = new WidgetSpec(
-                id, type, fitHeight, hover ?? 0f, onHead != null && (bool)onHead, folder,
+                id, type, fitHeight, hover ?? 0f, onHead != null && (bool)onHead, folders,
                 localized != null ? StringOf(localized["ja"]) : single,
                 localized != null ? StringOf(localized["en"]) : single);
             error = null;
@@ -135,7 +135,7 @@ namespace ChatterMascot.Xr
 
         /// <summary>
         /// 表示順の候補。並びは同梱の順、その後に手置きだけのもの。<c>Folders</c> は試す順（手置き → 同梱）で、
-        /// 読めて解釈できた最初のものを採る。id に使えない名前は飛ばす。
+        /// ファイルごとに、読めて解釈できた最初のものを採る。id に使えない名前は飛ばす。
         /// </summary>
         public static IReadOnlyList<(string Id, IReadOnlyList<string> Folders)> Candidates(
             IEnumerable<string> userNames, string persistentDataPath, string streamingAssetsPath)
